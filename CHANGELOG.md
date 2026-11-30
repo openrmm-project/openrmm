@@ -30,10 +30,10 @@ tag.
 ### Changed
 
 - **A scheduled task no longer starts again over its previous run.** On a
-  device where the task's last run waits for delivery, or was sent and may still
-  be running (its timeout, at least 10 minutes, plus 5 minutes for the result),
-  the scheduler waits for that run to finish. A task whose timeout is longer
-  than its interval no longer stacks up runs.
+  device where the task's last run is unfinished and may still be running (it
+  was queued or sent less than its timeout, at least 10 minutes, plus 5 minutes
+  ago), the scheduler waits for that run to finish. A task whose timeout is
+  longer than its interval no longer stacks up runs.
 - **A running job holds back the agent's self-update,** for up to 24 hours, so
   an update no longer cuts a long job short. Needs the agent update.
 - **The agent holds at most 4 MiB of a running script's output in memory** per

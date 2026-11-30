@@ -1862,18 +1862,20 @@ func (s *Store) LastTaskRunTime(ctx context.Context, taskID, agentID string) (ti
 
 // HasActiveTaskJob reports whether a task's previous run on an agent may still
 // be going, so the scheduler does not start the next one over it when the
-// task's timeout is longer than its interval. A pending run counts until it is
-// delivered. A sent one counts only while it could still be running: its
-// timeout (or the ten minutes an older agent keeps) from when it was last sent,
-// plus a margin for the result to arrive. A run whose result never came back
-// stops holding the task after that, instead of holding it forever.
+// task's timeout is longer than its interval. An unfinished run counts only
+// while it could still be running: its timeout (or the ten minutes an older
+// agent keeps) from when it was last queued or sent, plus a margin for the
+// result to arrive. Past that it stops holding the task, instead of holding it
+// forever: a result that never came back, or a pending run the agent's full
+// queue refused, which is re-sent only when the agent reconnects. The scheduler
+// only runs tasks on connected agents, so a run waiting for an offline one
+// does not stack up behind it either way.
 func (s *Store) HasActiveTaskJob(ctx context.Context, taskID, agentID string) (bool, error) {
 	var active bool
 	err := s.pool.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM jobs WHERE task_id=$1 AND agent_id=$2 AND (
-		     status='pending'
-		     OR (status IN ('sent','running')
-		         AND updated_at > now() - make_interval(secs => GREATEST(timeout_sec, $3) + $4))))`,
+		`SELECT EXISTS (SELECT 1 FROM jobs WHERE task_id=$1 AND agent_id=$2
+		     AND status IN ('pending','sent','running')
+		     AND updated_at > now() - make_interval(secs => GREATEST(timeout_sec, $3) + $4))`,
 		taskID, agentID, models.DefaultJobTimeoutSec, int(taskRunResultMargin/time.Second)).Scan(&active)
 	return active, err
 }

@@ -12,11 +12,11 @@ import (
 )
 
 // Runs in the PostgreSQL CI job. A task whose timeout is longer than its
-// interval must not start again over its previous run on the same device. A
-// pending run holds the task until it is delivered. A sent one holds it only
-// while it could still be running: its timeout (at least the ten minutes an
-// older agent keeps) from when it was last sent, plus a margin for the result.
-// Past that, a run whose result never came back stops holding the task.
+// interval must not start again over its previous run on the same device. An
+// unfinished run holds it only while it could still be running: its timeout (at
+// least the ten minutes an older agent keeps) from when it was last queued or
+// sent, plus a margin for the result. Past that, a run whose result never came
+// back, or a pending one the agent's full queue refused, stops holding it.
 func TestHasActiveTaskJobIntegration(t *testing.T) {
 	url := os.Getenv("RMM_TEST_DATABASE_URL")
 	if url == "" {
@@ -102,10 +102,24 @@ func TestHasActiveTaskJobIntegration(t *testing.T) {
 	}
 	finish(id)
 
-	// A pending run holds the task however old it is, until it is delivered.
-	id = run(models.JobPending, 600, 72*time.Hour)
+	// A pending run holds the task within the same time. One the agent's full
+	// queue refused is re-sent only on reconnect, and must not stop the task
+	// on a device that stays connected.
+	id = run(models.JobPending, 600, time.Minute)
 	if !active(a.ID) {
-		t.Fatal("a pending run does not hold the task")
+		t.Fatal("a recently queued run does not hold the task")
 	}
 	finish(id)
+	id = run(models.JobPending, 600, 72*time.Hour)
+	if active(a.ID) {
+		t.Fatal("a pending run stranded for days still holds the task")
+	}
+	finish(id)
+
+	// The scheduler's question is answered from the index of unfinished jobs.
+	var indexed bool
+	must(st.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'idx_jobs_task_unfinished')`).Scan(&indexed))
+	if !indexed {
+		t.Fatal("idx_jobs_task_unfinished is missing")
+	}
 }

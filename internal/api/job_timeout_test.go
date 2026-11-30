@@ -201,10 +201,19 @@ func TestJobAndTaskTimeoutsE2E(t *testing.T) {
 		t.Fatalf("run-now job timeout_sec = %+v, want 7200", agentJobs)
 	}
 	// The run is on record as the person's, with the limit it runs under.
+	// The detail is stored as jsonb, which Postgres hands back reformatted, so
+	// it is compared decoded.
 	entries, _, err := st.ListAudit(ctx, store.AuditFilter{Action: "task.start", Target: task.ID, Limit: 5})
 	must(err)
-	if len(entries) != 1 || entries[0].Actor != u.ID || !strings.Contains(string(entries[0].Detail), `"timeout_sec":7200`) {
-		t.Fatalf("task.start audit = %+v, want one entry by %s with timeout_sec 7200", entries, u.ID)
+	var startDetail struct {
+		TimeoutSec int `json:"timeout_sec"`
+		Queued     int `json:"queued"`
+	}
+	if len(entries) != 1 {
+		t.Fatalf("task.start audit = %+v, want one entry", entries)
+	}
+	if entries[0].Actor != u.ID || json.Unmarshal(entries[0].Detail, &startDetail) != nil || startDetail.TimeoutSec != 7200 || startDetail.Queued != 1 {
+		t.Fatalf("task.start audit by %s detail %s, want by %s with timeout_sec 7200 and queued 1", entries[0].Actor, entries[0].Detail, u.ID)
 	}
 	// The run waits for the offline agent, so the scheduler must not start the
 	// task again over it.

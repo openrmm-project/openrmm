@@ -184,12 +184,14 @@ wire field and keep their 10-minute default; updated agents enforce the task's
 timeout and report `[timed out after <duration>]` on `stderr` if exceeded.
 
 **One run at a time per device.** The scheduler does not start a task on a
-device while its previous run there may still be going: one waiting to be
-delivered, or one sent less than its timeout (at least the 10 minutes an older
-agent keeps) plus 5 minutes ago. A task whose timeout is longer than its
-interval therefore does not stack up runs; it runs again once the previous run
-finishes. A run whose result never arrives stops holding the task after that
-time. **Run now** is not held back.
+device while its previous run there may still be going: an unfinished run
+queued or sent less than its timeout (at least the 10 minutes an older agent
+keeps) plus 5 minutes ago. A task whose timeout is longer than its interval
+therefore does not stack up runs; it runs again once the previous run
+finishes. A run whose result never arrives, or one the agent's full queue
+refused (re-sent only when it reconnects), stops holding the task after that
+time. Tasks run only on connected devices, so nothing stacks up for an offline
+one. **Run now** is not held back.
 
 **Run on demand.** `POST /api/tasks/{id}/run` (`tasks.manage`) enqueues the task
 immediately on all its current target agents, outside the schedule (offline

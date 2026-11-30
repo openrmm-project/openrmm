@@ -185,7 +185,7 @@ none.
 { "agent_id": "...", "shell": "bash", "script": "...",
   "description": "...", "timeout_sec": 600, "require_approval": true }
 ```
-`timeout_sec` is optional (`5`–`86400` seconds, default `600`; out-of-range values return **400**). `require_approval` defaults to `true`. `false` is honored only when the instance
+`timeout_sec` is optional (`5`–`86400` whole seconds, default `600`). An explicit `null`, a fraction, a string or an out-of-range value returns **400** rather than the default. `require_approval` defaults to `true`. `false` is honored only when the instance
 allows it (`jobs.allow_unapproved` in `PUT /api/config`, off by default) **and**
 the caller holds both `jobs.manage` and `settings.manage`; otherwise the request
 remains approval-gated. AI proposal tools never use this bypass.
@@ -503,7 +503,7 @@ Two profiles; details in [20-email-notifications](20-email-notifications.md).
 | GET | `/api/tasks/{id}/targets` | `tasks.view` | Count of agents a run would hit (in caller scope) |
 | POST | `/api/tasks` | `tasks.manage` | Create (`name, script_id` or `shell+script`, `schedule_kind` + `interval_sec` / `run_at_minute` / `days_of_week`+`run_at_minutes`, `timezone`, optional `timeout_sec` 5–86400 default 600, and `attachments` or the `agent_id` / `policy_id` shorthand, as for checks). `timezone` is the IANA zone the times of day are in (default `UTC`); anything else, `Local` included, is a **400** |
 | PUT | `/api/tasks/{id}` | `tasks.manage` | Update. Without `timezone`, the task keeps its zone; without `timeout_sec`, the task keeps its timeout |
-| POST | `/api/tasks/{id}/run` | `tasks.manage` | Run now on every device it reaches through any attachment, once each, in the caller's scope (returns `{queued}`) |
+| POST | `/api/tasks/{id}/run` | `tasks.manage` | Run now on every device it reaches through any attachment, once each, in the caller's scope (returns `{queued}`). Audited as `task.start` |
 | GET | `/api/edit-proposals?kind=&status=` | the object's view permission | Edits the AI proposed (`kind`: script, check, task, policy, patch_policy; `status`: pending, applied, rejected, stale, superseded, failed), only for objects the caller may see |
 | GET | `/api/edit-proposals/{id}` | the object's view permission | `{proposal, current, proposed, stale, names}`: the object now and as the proposal would leave it |
 | POST | `/api/edit-proposals/{id}/apply` | the permission an edit by hand takes | Apply it as the caller through the console's own handlers. **409** when it is stale (the object changed), no longer pending, or a step is refused (status `failed`, the outcome names the step) |

@@ -1595,12 +1595,12 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		AgentID         string `json:"agent_id"`
-		Shell           string `json:"shell"`
-		Script          string `json:"script"`
-		Description     string `json:"description"`
-		TimeoutSec      *int   `json:"timeout_sec"`
-		RequireApproval *bool  `json:"require_approval"`
+		AgentID         string                    `json:"agent_id"`
+		Shell           string                    `json:"shell"`
+		Script          string                    `json:"script"`
+		Description     string                    `json:"description"`
+		TimeoutSec      models.OptionalTimeoutSec `json:"timeout_sec"`
+		RequireApproval *bool                     `json:"require_approval"`
 		// Variables are script variable names the job receives, as a library
 		// run's do. Only a caller who could bind them to a saved script may ask.
 		Variables []string `json:"variables"`
@@ -1609,11 +1609,7 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	timeoutSec, err := models.NormalizeJobTimeoutPtr(in.TimeoutSec)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
+	timeoutSec := in.TimeoutSec.Resolve(models.DefaultJobTimeoutSec)
 	if !s.requireAgent(w, r, in.AgentID) {
 		return
 	}
@@ -1693,25 +1689,25 @@ func (s *Server) mayRunUnapproved(r *http.Request) bool {
 // it runs from one device's page.
 func (s *Server) createBulkJob(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		AgentIDs    []string       `json:"agent_ids"`
-		GroupID     string         `json:"group_id"`
-		SiteID      string         `json:"site_id"`
-		Shell       string         `json:"shell"`
-		Script      string         `json:"script"`
-		ScriptID    string         `json:"script_id"`
-		Params      map[string]any `json:"params"`
-		Description string         `json:"description"`
-		TimeoutSec  *int           `json:"timeout_sec"`
+		AgentIDs    []string                  `json:"agent_ids"`
+		GroupID     string                    `json:"group_id"`
+		SiteID      string                    `json:"site_id"`
+		Shell       string                    `json:"shell"`
+		Script      string                    `json:"script"`
+		ScriptID    string                    `json:"script_id"`
+		Params      map[string]any            `json:"params"`
+		Description string                    `json:"description"`
+		TimeoutSec  models.OptionalTimeoutSec `json:"timeout_sec"`
 	}
 	if err := decode(r, &in); err != nil {
+		if timeoutErr := (*models.TimeoutSecError)(nil); errors.As(err, &timeoutErr) {
+			writeErr(w, http.StatusBadRequest, timeoutErr.Error())
+			return
+		}
 		writeErr(w, http.StatusBadRequest, "invalid body")
 		return
 	}
-	timeoutSec, err := models.NormalizeJobTimeoutPtr(in.TimeoutSec)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
+	timeoutSec := in.TimeoutSec.Resolve(models.DefaultJobTimeoutSec)
 	var library *models.Script
 	var params map[string]string
 	switch {
@@ -1804,6 +1800,7 @@ func (s *Server) createBulkJob(w http.ResponseWriter, r *http.Request) {
 	// company and creates ONE batch per company (so a "deploy to all companies"
 	// request fans out into one batch per company). Same engine as the AI tool.
 	var batches []jobs.BatchInfo
+	var err error
 	if library != nil {
 		batches, err = s.jobs.ProposeBulkScript(r.Context(), ids, library, params, in.Description, actorOf(r), timeoutSec)
 	} else {

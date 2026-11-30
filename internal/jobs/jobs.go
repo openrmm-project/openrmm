@@ -299,7 +299,7 @@ func (s *Service) StartAutonomous(ctx context.Context, j *models.Job, basis, rel
 	if err != nil {
 		return nil, err
 	}
-	detail := map[string]any{"agent": created.AgentID, "host": a.Hostname, "autonomy": created.Autonomy, "basis": basis}
+	detail := map[string]any{"agent": created.AgentID, "host": a.Hostname, "autonomy": created.Autonomy, "basis": basis, "timeout_sec": created.TimeoutSec}
 	if created.ScriptID != nil {
 		detail["script_id"] = *created.ScriptID
 	}
@@ -884,6 +884,11 @@ func (s *Service) dispatch(ctx context.Context, j *models.Job) {
 	msg := protocol.JobMsg{JobID: j.ID, Type: j.Type, Shell: j.Shell, Script: j.Script, TimeoutSec: j.TimeoutSec, Params: j.Params}
 	revision, err := s.attachVars(ctx, &msg, j)
 	if err != nil {
+		if j.Status == models.JobSent {
+			// Already delivered to the agent; it may still be executing across a
+			// brief reconnect. Do not fail it and discard its eventual result.
+			return
+		}
 		_ = s.store.SetJobResult(ctx, j.ID, models.JobFailed, 2, "", err.Error())
 		return
 	}
@@ -896,6 +901,9 @@ func (s *Service) dispatch(ctx context.Context, j *models.Job) {
 		sent, err = s.store.(scriptVariableStore).WithScriptVariablesDispatch(ctx, j.AgentID, revision, send)
 	}
 	if err != nil {
+		if j.Status == models.JobSent {
+			return // as above: the delivered run stands
+		}
 		_ = s.store.SetJobResult(ctx, j.ID, models.JobFailed, 2, "", "device scope changed before script variable dispatch")
 		return
 	}

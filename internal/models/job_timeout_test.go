@@ -2,6 +2,7 @@ package models
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -15,19 +16,11 @@ func TestJobTimeoutValidation(t *testing.T) {
 		if err != nil || got != valid {
 			t.Errorf("NormalizeJobTimeout(%d) = (%d, %v), want (%d, nil)", valid, got, err, valid)
 		}
-		v := valid
-		gotPtr, err := NormalizeJobTimeoutPtr(&v)
-		if err != nil || gotPtr != valid {
-			t.Errorf("NormalizeJobTimeoutPtr(&%d) = (%d, %v), want (%d, nil)", valid, gotPtr, err, valid)
-		}
 	}
 
 	// Omitted values default to DefaultJobTimeoutSec (600s).
 	if got, err := NormalizeJobTimeout(0); err != nil || got != DefaultJobTimeoutSec {
 		t.Errorf("NormalizeJobTimeout(0) = (%d, %v), want (%d, nil)", got, err, DefaultJobTimeoutSec)
-	}
-	if got, err := NormalizeJobTimeoutPtr(nil); err != nil || got != DefaultJobTimeoutSec {
-		t.Errorf("NormalizeJobTimeoutPtr(nil) = (%d, %v), want (%d, nil)", got, err, DefaultJobTimeoutSec)
 	}
 
 	// Explicit 0 and out-of-range values are rejected.
@@ -35,14 +28,70 @@ func TestJobTimeoutValidation(t *testing.T) {
 		if err := ValidateJobTimeout(bad); err == nil {
 			t.Errorf("ValidateJobTimeout(%d) expected error, got nil", bad)
 		}
-		v := bad
-		if _, err := NormalizeJobTimeoutPtr(&v); err == nil {
-			t.Errorf("NormalizeJobTimeoutPtr(&%d) expected error, got nil", bad)
-		}
 		if bad != 0 {
 			if _, err := NormalizeJobTimeout(bad); err == nil {
 				t.Errorf("NormalizeJobTimeout(%d) expected error, got nil", bad)
 			}
+		}
+	}
+}
+
+// An optional timeout_sec in a request body: omitted takes the caller's
+// fallback; anything present must be valid, and an explicit null, 0, fraction
+// or string is refused rather than turned into the default.
+func TestOptionalTimeoutSecJSON(t *testing.T) {
+	type body struct {
+		Name       string             `json:"name"`
+		TimeoutSec OptionalTimeoutSec `json:"timeout_sec"`
+	}
+	decode := func(raw string) (body, error) {
+		var b body
+		err := json.Unmarshal([]byte(raw), &b)
+		return b, err
+	}
+
+	b, err := decode(`{"name":"x"}`)
+	if err != nil || b.TimeoutSec.Set || b.TimeoutSec.Resolve(DefaultJobTimeoutSec) != DefaultJobTimeoutSec {
+		t.Fatalf("omitted: %+v, %v; want unset, falling back to the default", b.TimeoutSec, err)
+	}
+	if got := b.TimeoutSec.Resolve(14400); got != 14400 {
+		t.Fatalf("omitted resolves to %d, want the caller's fallback 14400", got)
+	}
+	for raw, want := range map[string]int{
+		`{"timeout_sec":5}`:             5,
+		`{"timeout_sec":7200}`:          7200,
+		`{"timeout_sec":86400}`:         86400,
+		`{"TIMEOUT_SEC":3600}`:          3600, // Go matches keys regardless of case
+		`{"timeout_sec": 600 }`:         600,
+		`{"name":"x","timeout_sec":60}`: 60,
+	} {
+		b, err := decode(raw)
+		if err != nil || !b.TimeoutSec.Set || b.TimeoutSec.Resolve(DefaultJobTimeoutSec) != want {
+			t.Errorf("%s: %+v, %v; want %d", raw, b.TimeoutSec, err, want)
+		}
+	}
+	for _, raw := range []string{
+		`{"timeout_sec":null}`,
+		`{"timeout_sec":0}`,
+		`{"timeout_sec":-1}`,
+		`{"timeout_sec":4}`,
+		`{"timeout_sec":86401}`,
+		`{"timeout_sec":600.5}`,
+		`{"timeout_sec":1800.0}`, // whole seconds as integers, as edit proposals require
+		`{"timeout_sec":1.2e3}`,
+		`{"timeout_sec":"600"}`,
+		`{"timeout_sec":true}`,
+		`{"timeout_sec":[600]}`,
+		`{"timeout_sec":{"v":600}}`,
+		`{"TIMEOUT_SEC":0}`,
+		`{"TIMEOUT_SEC":999999}`,
+		`{"timeout_sec":600,"timeout_sec":600}`,
+		`{"timeout_sec":60,"TIMEOUT_SEC":86400}`,
+	} {
+		_, err := decode(raw)
+		var timeoutErr *TimeoutSecError
+		if !errors.As(err, &timeoutErr) {
+			t.Errorf("%s: err = %v, want a TimeoutSecError", raw, err)
 		}
 	}
 }

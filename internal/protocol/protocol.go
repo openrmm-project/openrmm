@@ -163,8 +163,8 @@ type JobMsg struct {
 	ExpiresAt time.Time `json:"expires_at,omitzero"`
 	JobID     string    `json:"job_id"`
 	Type      string    `json:"type"`
-	Shell  string `json:"shell"`
-	Script string `json:"script"`
+	Shell     string    `json:"shell"`
+	Script    string    `json:"script"`
 	// TimeoutSec is the maximum execution time in seconds for this job (5..86400).
 	// Agents that predate this field ignore it and keep their 10-minute default;
 	// updated agents enforce it and fall back to 10 minutes when 0 or out of range.

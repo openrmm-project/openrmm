@@ -174,7 +174,9 @@ after the fleet has the ticket-aware sidecar.
 The agent periodically checks `/dl/rmm-agent-<os>-<arch>` (HEAD, ETag) and, when
 the published build changes, downloads it, verifies its detached Ed25519
 signature when configured, validates it, atomically swaps the binary, and reloads
-(re-exec on Unix; a detached service restart on Windows). Disable with
+(re-exec on Unix; a detached service restart on Windows). A running job holds
+the reload back to a later check, for up to 24 hours (the longest a job may
+run); past that the agent updates anyway. Disable with
 `RMM_AUTO_UPDATE=0`; tune the cadence with `RMM_UPDATE_INTERVAL` (default 30m).
 Use `RMM_UPDATE_VERIFY=strict` and `RMM_UPDATE_PUBLIC_KEY` for production. See
 [02-getting-started](02-getting-started.md#updating-agents-self-update) and

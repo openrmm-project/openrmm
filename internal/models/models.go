@@ -242,17 +242,50 @@ func NormalizeJobTimeout(sec int) (int, error) {
 	return sec, nil
 }
 
-// NormalizeJobTimeoutPtr resolves an optional JSON timeout_sec pointer: nil
-// falls back to DefaultJobTimeoutSec; any explicit value (including 0) must
-// fall within MinJobTimeoutSec..MaxJobTimeoutSec.
-func NormalizeJobTimeoutPtr(sec *int) (int, error) {
-	if sec == nil {
-		return DefaultJobTimeoutSec, nil
+// TimeoutSecError is an explicit timeout_sec a request body carried and that
+// was refused. Handlers that answer other decode failures with a generic
+// "invalid body" report this one as is, so the caller learns the bounds.
+type TimeoutSecError struct{ msg string }
+
+func (e *TimeoutSecError) Error() string { return e.msg }
+
+// OptionalTimeoutSec is an optional timeout_sec field in a request body. An
+// omitted field leaves Set false and the caller's fallback applies; anything
+// present must be a whole number of seconds within the bounds. An explicit
+// null, 0, a fraction or a string is refused instead of falling back to the
+// default, and so is a second timeout_sec key (Go matches keys without regard
+// to case, so "TIMEOUT_SEC" counts as the same field).
+type OptionalTimeoutSec struct {
+	Set   bool
+	Value int
+}
+
+func (o *OptionalTimeoutSec) UnmarshalJSON(data []byte) error {
+	if o.Set {
+		return &TimeoutSecError{msg: "timeout_sec given more than once"}
 	}
-	if err := ValidateJobTimeout(*sec); err != nil {
-		return 0, err
+	o.Set = true
+	bounds := &TimeoutSecError{msg: fmt.Sprintf("timeout_sec must be a whole number of seconds between %d and %d", MinJobTimeoutSec, MaxJobTimeoutSec)}
+	if strings.TrimSpace(string(data)) == "null" {
+		return bounds
 	}
-	return *sec, nil
+	var v int
+	if err := json.Unmarshal(data, &v); err != nil {
+		return bounds
+	}
+	if ValidateJobTimeout(v) != nil {
+		return bounds
+	}
+	o.Value = v
+	return nil
+}
+
+// Resolve returns the explicit timeout, or fallback when the field was omitted.
+func (o OptionalTimeoutSec) Resolve(fallback int) int {
+	if o.Set {
+		return o.Value
+	}
+	return fallback
 }
 
 // Job is a unit of work targeted at an agent (currently: run a script).

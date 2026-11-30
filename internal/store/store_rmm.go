@@ -1860,6 +1860,28 @@ func (s *Store) LastTaskRunTime(ctx context.Context, taskID, agentID string) (ti
 	return *t, nil
 }
 
+// HasActiveTaskJob reports whether a task's previous run on an agent may still
+// be going, so the scheduler does not start the next one over it when the
+// task's timeout is longer than its interval. A pending run counts until it is
+// delivered. A sent one counts only while it could still be running: its
+// timeout (or the ten minutes an older agent keeps) from when it was last sent,
+// plus a margin for the result to arrive. A run whose result never came back
+// stops holding the task after that, instead of holding it forever.
+func (s *Store) HasActiveTaskJob(ctx context.Context, taskID, agentID string) (bool, error) {
+	var active bool
+	err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM jobs WHERE task_id=$1 AND agent_id=$2 AND (
+		     status='pending'
+		     OR (status IN ('sent','running')
+		         AND updated_at > now() - make_interval(secs => GREATEST(timeout_sec, $3) + $4))))`,
+		taskID, agentID, models.DefaultJobTimeoutSec, int(taskRunResultMargin/time.Second)).Scan(&active)
+	return active, err
+}
+
+// taskRunResultMargin is how long after a sent run's timeout the scheduler
+// still waits for its result before it may start the task again.
+const taskRunResultMargin = 5 * time.Minute
+
 // ===================== Alerts =====================
 
 // RaiseAlert opens an alert if one is not already open for this source, and

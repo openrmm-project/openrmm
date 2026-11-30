@@ -410,11 +410,12 @@ function RunOnDevice({ script, devMap, onClose, onDone }) {
   const run = async () => {
     setBusy(true);
     try {
-      const customTimeout = String(timeoutSec).trim() !== '' && Number(timeoutSec) !== 600 ? Number(timeoutSec) : undefined;
+      // The default limit is left out, as before limits could be set.
+      const timeout = Number(timeoutSec) !== 600 ? { timeout_sec: Number(timeoutSec) } : {};
       // With declared parameters the stored script runs, by id, with the values
       // as data; the server checks them against the declaration.
-      if (declared.length > 0 || (script.variables || []).length > 0) await (customTimeout !== undefined ? api.runLibraryScript(dev, script.id, values, { timeout_sec: customTimeout }) : api.runLibraryScript(dev, script.id, values));
-      else await api.runScript(dev, { shell: script.shell, script: script.body, description: t('script.runDesc', { name: script.name }), name: script.name, ...(customTimeout !== undefined ? { timeout_sec: customTimeout } : {}) });
+      if (declared.length > 0 || (script.variables || []).length > 0) await (timeout.timeout_sec ? api.runLibraryScript(dev, script.id, values, timeout) : api.runLibraryScript(dev, script.id, values));
+      else await api.runScript(dev, { shell: script.shell, script: script.body, description: t('script.runDesc', { name: script.name }), name: script.name, ...timeout });
       toast.success(t('run.created'), t('script.queuedOn', { host: devMap[dev].hostname })); onClose(); onDone();
     }
     catch (e) { toast.error(t('common.failed'), e.message); } finally { setBusy(false); }
@@ -432,13 +433,8 @@ function RunOnDevice({ script, devMap, onClose, onDone }) {
               : <Input className="mono" value={values[p.name]} onChange={(e) => setValues((v) => ({ ...v, [p.name]: e.target.value }))} placeholder={p.pattern} />}
           </Field>
         ))}
-        <Field label={t('jobs.timeoutLabel')} hint={t('jobs.timeoutHint')} className="mt-3">
-          <div className="flex items-center gap-2">
-            <Input type="number" min="5" max="86400" aria-label={t('jobs.timeoutLabel')} value={timeoutSec} onChange={(e) => setTimeoutSec(e.target.value)} className="w-32" />
-            {Number.isInteger(Number(timeoutSec)) && Number(timeoutSec) >= 5 && Number(timeoutSec) <= 86400 && typeof fmtInterval === 'function' && <span className="text-[12px] text-faint tabular">{fmtInterval(Number(timeoutSec))}</span>}
-          </div>
-        </Field>
-        <div className="flex justify-end gap-2 mt-5"><Button variant="ghost" onClick={onClose}>{t('action.cancel')}</Button><Button variant="primary" icon="plus" loading={busy} disabled={!dev || missing} onClick={run}>{t('script.createJob')}</Button></div>
+        <JobTimeoutField value={timeoutSec} onChange={setTimeoutSec} className="mt-3" />
+        <div className="flex justify-end gap-2 mt-5"><Button variant="ghost" onClick={onClose}>{t('action.cancel')}</Button><Button variant="primary" icon="plus" loading={busy} disabled={!dev || missing || !jobTimeoutValid(timeoutSec)} onClick={run}>{t('script.createJob')}</Button></div>
       </div>
     </Modal>
   );
@@ -820,7 +816,7 @@ function PolicyDetail({ policy, onClose, onSaved }) {
             {tasks.length ? <div className="space-y-2">{tasks.map((task) => (
               <div key={task.id} className="flex items-center gap-3 rounded-xl border border-line bg-card px-3.5 py-3">
                 <Icon name="tasks" size={15} className="text-muted" />
-                <div className="flex-1 min-w-0"><div className="flex items-center gap-2"><span className="text-[13px] text-ink font-medium truncate">{task.name}</span>{sharedBadge(task)}</div><div className="text-[11px] text-faint">{window.taskSchedule(task)}{task.timeout_sec && task.timeout_sec !== 600 ? ' · ' + t('jobs.timeoutValue', { duration: fmtInterval(task.timeout_sec) }) : ''}</div></div>
+                <div className="flex-1 min-w-0"><div className="flex items-center gap-2"><span className="text-[13px] text-ink font-medium truncate">{task.name}</span>{sharedBadge(task)}</div><div className="text-[11px] text-faint">{window.taskSchedule(task)}{task.timeout_sec && task.timeout_sec !== 600 ? ' · ' + t('jobs.timeoutValue', { duration: fmtDuration(task.timeout_sec) }) : ''}</div></div>
                 <Toggle checked={task.enabled} onChange={() => (!task.enabled && awaitingReview(task) ? setReviewTask(task) : setConfirmToggleTask(task))} disabled={!canTasks} />
                 {canTasks && <Button size="sm" variant="ghost" icon="edit" onClick={() => setEditTask(task)}>{t('action.edit')}</Button>}
               </div>))}</div>

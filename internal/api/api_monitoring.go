@@ -96,27 +96,24 @@ func enabledDefaultTrue(body []byte) bool {
 	return probe.Enabled == nil || *probe.Enabled
 }
 
-// taskTimeoutFromBody extracts an explicit timeout_sec from a JSON request body.
-// present is false when the key was omitted (so createTask falls back to 600s
-// and updateTask preserves the existing task's timeout). When the key IS present
-// — including 0 or null — present is true and the value must fall within 5..86400.
-func taskTimeoutFromBody(body []byte) (val int, present bool, err error) {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(body, &raw); err != nil {
-		return 0, false, nil
+// decodeTaskPayload decodes a task body. timeout_sec is read by the outer
+// field, which shadows the task's own, so an omitted one takes fallbackTimeout
+// (the default on create, the task's current limit on update) and an explicit
+// one is validated however its key is spelled.
+func decodeTaskPayload(body []byte, fallbackTimeout int) (models.Task, error) {
+	var req struct {
+		models.Task
+		TimeoutSec models.OptionalTimeoutSec `json:"timeout_sec"`
 	}
-	field, ok := raw["timeout_sec"]
-	if !ok {
-		return 0, false, nil
+	if err := json.Unmarshal(body, &req); err != nil {
+		if timeoutErr := (*models.TimeoutSecError)(nil); errors.As(err, &timeoutErr) {
+			return models.Task{}, timeoutErr
+		}
+		return models.Task{}, errors.New("invalid body")
 	}
-	var v *int
-	if err := json.Unmarshal(field, &v); err != nil || v == nil {
-		return 0, true, fmt.Errorf("timeout_sec must be between %d and %d", models.MinJobTimeoutSec, models.MaxJobTimeoutSec)
-	}
-	if err := models.ValidateJobTimeout(*v); err != nil {
-		return 0, true, err
-	}
-	return *v, true, nil
+	t := req.Task
+	t.TimeoutSec = req.TimeoutSec.Resolve(fallbackTimeout)
+	return t, nil
 }
 
 // ---------- checks ----------
@@ -434,16 +431,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid body")
 		return
 	}
-	var t models.Task
-	if err := json.Unmarshal(body, &t); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid body")
-		return
-	}
-	if timeout, present, err := taskTimeoutFromBody(body); err != nil {
+	t, err := decodeTaskPayload(body, models.DefaultJobTimeoutSec)
+	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
-	} else if present {
-		t.TimeoutSec = timeout
 	}
 	atts, ok := s.requestedAttachments(w, r, t.Attachments, t.SingleAgentID, t.SinglePolicyID)
 	if !ok {
@@ -497,19 +488,11 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid body")
 		return
 	}
-	var t models.Task
-	if err := json.Unmarshal(body, &t); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid body")
-		return
-	}
-	if timeout, present, err := taskTimeoutFromBody(body); err != nil {
+	// Older API clients that omit timeout_sec preserve the task's current limit.
+	t, err := decodeTaskPayload(body, existing.TimeoutSec)
+	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
-	} else if present {
-		t.TimeoutSec = timeout
-	} else {
-		// Older API clients that omit timeout_sec preserve the task's current limit.
-		t.TimeoutSec = existing.TimeoutSec
 	}
 	if !unchangedTargets(t.Attachments, t.SingleAgentID, t.SinglePolicyID, existing.Attachments) {
 		writeErr(w, http.StatusBadRequest, "change where a task applies through /api/tasks/{id}/attachments")
@@ -529,7 +512,7 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if existing.ProposedBy != "" && existing.ApprovedBy == "" && t.ApprovedBy != "" {
-		_ = s.store.AddAudit(r.Context(), actorOf(r), "task.approve", id, auditLabel("name", t.Name))
+		_ = s.store.AddAudit(r.Context(), actorOf(r), "task.approve", id, alertAuditDetail(map[string]any{"name": t.Name, "timeout_sec": t.TimeoutSec}))
 	}
 	s.writeTask(w, r, t.ID, http.StatusOK)
 }
@@ -617,6 +600,9 @@ func (s *Server) runTask(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		queued++
+	}
+	if queued > 0 {
+		_ = s.store.AddAudit(r.Context(), actorOf(r), "task.start", t.ID, alertAuditDetail(map[string]any{"name": t.Name, "queued": queued, "timeout_sec": t.TimeoutSec}))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"queued": queued})
 }

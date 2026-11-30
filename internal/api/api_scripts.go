@@ -378,20 +378,24 @@ func (s *Server) runLibraryScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		ScriptID        string         `json:"script_id"`
-		RequireApproval *bool          `json:"require_approval"`
-		Params          map[string]any `json:"params"`
-		TimeoutSec      *int           `json:"timeout_sec"`
+		ScriptID        string                    `json:"script_id"`
+		RequireApproval *bool                     `json:"require_approval"`
+		Params          map[string]any            `json:"params"`
+		TimeoutSec      models.OptionalTimeoutSec `json:"timeout_sec"`
 	}
-	if err := decode(r, &in); err != nil || in.ScriptID == "" {
+	if err := decode(r, &in); err != nil {
+		if timeoutErr := (*models.TimeoutSecError)(nil); errors.As(err, &timeoutErr) {
+			writeErr(w, http.StatusBadRequest, timeoutErr.Error())
+			return
+		}
 		writeErr(w, http.StatusBadRequest, "script_id required")
 		return
 	}
-	timeoutSec, err := models.NormalizeJobTimeoutPtr(in.TimeoutSec)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	if in.ScriptID == "" {
+		writeErr(w, http.StatusBadRequest, "script_id required")
 		return
 	}
+	timeoutSec := in.TimeoutSec.Resolve(models.DefaultJobTimeoutSec)
 	sc, err := s.store.GetScript(r.Context(), in.ScriptID)
 	if err != nil {
 		writeErr(w, httpStatusFor(err), err.Error())

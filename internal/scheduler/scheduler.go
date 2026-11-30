@@ -482,6 +482,14 @@ func (s *Scheduler) dispatchTasks(ctx context.Context, agentID string, siteID, c
 	}
 	for i := range tasks {
 		t := &tasks[i]
+		active, err := s.store.HasActiveTaskJob(ctx, t.ID, agentID)
+		if err != nil {
+			log.Printf("scheduler: check active task %s on %s: %v", t.ID, agentID, err)
+			continue
+		}
+		if active {
+			continue
+		}
 		last, _ := s.store.LastTaskRunTime(ctx, t.ID, agentID)
 		if !s.taskDue(t, last, now) {
 			continue

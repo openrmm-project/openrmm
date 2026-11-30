@@ -122,3 +122,35 @@ func TestJobTimeoutFlowsThroughServiceAndDispatch(t *testing.T) {
 		}
 	}
 }
+
+// A sent job may still be running when its agent reconnects and the job is
+// offered again. If its variables cannot be resolved this time, the run the
+// agent already has stands: failing the job would drop its result when it
+// arrives, perhaps hours later.
+func TestRedispatchOfSentJobDoesNotFailIt(t *testing.T) {
+	ctx := context.Background()
+	st := newFakeStore()
+	h := &recordingSender{}
+	s := New(st, h)
+	job := models.Job{AgentID: "a1", Type: models.JobRunScript, Shell: models.ShellBash, Script: "backup.sh", Variables: []string{"BACKUP_KEY"}, TimeoutSec: 7200}
+
+	sent := job
+	sent.ID, sent.Status = "j-sent", models.JobSent
+	st.jobs[sent.ID] = &sent
+	s.dispatch(ctx, &sent)
+	if got := st.jobs["j-sent"].Status; got != models.JobSent {
+		t.Fatalf("re-dispatched sent job status = %q, want it left %q", got, models.JobSent)
+	}
+	if len(h.sent["a1"]) != 0 {
+		t.Fatalf("a job was re-sent without its variables: %d frames", len(h.sent["a1"]))
+	}
+
+	// One not yet delivered fails as before: nothing is running it.
+	pending := job
+	pending.ID, pending.Status = "j-pending", models.JobPending
+	st.jobs[pending.ID] = &pending
+	s.dispatch(ctx, &pending)
+	if got := st.jobs["j-pending"].Status; got != models.JobFailed {
+		t.Fatalf("undeliverable pending job status = %q, want %q", got, models.JobFailed)
+	}
+}

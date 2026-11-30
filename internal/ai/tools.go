@@ -564,20 +564,16 @@ func listPatches(ctx context.Context, tc ToolContext, args json.RawMessage) (any
 
 func proposeScript(ctx context.Context, tc ToolContext, args json.RawMessage) ToolResult {
 	var in struct {
-		AgentID     string `json:"agent_id"`
-		Shell       string `json:"shell"`
-		Script      string `json:"script"`
-		Description string `json:"description"`
-		TimeoutSec  *int   `json:"timeout_sec"`
+		AgentID     string                    `json:"agent_id"`
+		Shell       string                    `json:"shell"`
+		Script      string                    `json:"script"`
+		Description string                    `json:"description"`
+		TimeoutSec  models.OptionalTimeoutSec `json:"timeout_sec"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return ToolResult{Output: fmt.Sprintf(`{"error":%q}`, err.Error())}
 	}
-	timeoutSec, err := models.NormalizeJobTimeoutPtr(in.TimeoutSec)
-	if err != nil {
-		return errResult(err.Error())
-	}
-	return proposeJobWithTimeout(ctx, tc, in.AgentID, in.Shell, in.Script, in.Description, timeoutSec)
+	return proposeJobWithTimeout(ctx, tc, in.AgentID, in.Shell, in.Script, in.Description, in.TimeoutSec.Resolve(models.DefaultJobTimeoutSec))
 }
 
 // proposeJob creates an approval-gated job from a tool and returns the standard
@@ -613,21 +609,18 @@ func proposeJobWithTimeout(ctx context.Context, tc ToolContext, agentID, shell, 
 // one approval-gated batch per company. Nothing runs until a human approves.
 func proposeBulkDeploy(ctx context.Context, tc ToolContext, args json.RawMessage) ToolResult {
 	var in struct {
-		AgentIDs    []string `json:"agent_ids"`
-		SiteID      string   `json:"site_id"`
-		GroupID     string   `json:"group_id"`
-		Shell       string   `json:"shell"`
-		Script      string   `json:"script"`
-		Description string   `json:"description"`
-		TimeoutSec  *int     `json:"timeout_sec"`
+		AgentIDs    []string                  `json:"agent_ids"`
+		SiteID      string                    `json:"site_id"`
+		GroupID     string                    `json:"group_id"`
+		Shell       string                    `json:"shell"`
+		Script      string                    `json:"script"`
+		Description string                    `json:"description"`
+		TimeoutSec  models.OptionalTimeoutSec `json:"timeout_sec"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return errResult(err.Error())
 	}
-	timeoutSec, err := models.NormalizeJobTimeoutPtr(in.TimeoutSec)
-	if err != nil {
-		return errResult(err.Error())
-	}
+	timeoutSec := in.TimeoutSec.Resolve(models.DefaultJobTimeoutSec)
 	if in.Script == "" {
 		return errResult("script is required")
 	}

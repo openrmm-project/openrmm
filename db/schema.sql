@@ -1459,3 +1459,20 @@ ALTER TABLE agents
     ADD COLUMN IF NOT EXISTS device_key_issue_count INTEGER NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS device_key_changed_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS device_key_changed_by TEXT NOT NULL DEFAULT '';
+
+-- Migration 045: configurable execution timeout for scheduled tasks and jobs.
+ALTER TABLE tasks
+    ADD COLUMN IF NOT EXISTS timeout_sec INTEGER NOT NULL DEFAULT 600;
+ALTER TABLE tasks
+    DROP CONSTRAINT IF EXISTS tasks_timeout_valid;
+ALTER TABLE tasks
+    ADD CONSTRAINT tasks_timeout_valid
+    CHECK (timeout_sec BETWEEN 5 AND 86400);
+
+ALTER TABLE jobs
+    ADD COLUMN IF NOT EXISTS timeout_sec INTEGER NOT NULL DEFAULT 600;
+ALTER TABLE jobs
+    DROP CONSTRAINT IF EXISTS jobs_timeout_valid;
+ALTER TABLE jobs
+    ADD CONSTRAINT jobs_timeout_valid
+    CHECK (timeout_sec BETWEEN 5 AND 86400);

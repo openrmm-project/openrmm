@@ -518,10 +518,24 @@ var runJobScript = runScriptCtx
 // runJobScriptEnv runs a released script with its parameters in the
 // environment. A variable for tests, like runJobScript.
 var runJobScriptEnv = runScriptCtxEnv
+// runJobScriptVars runs a script with script variables and secret redaction.
 var runJobScriptVars = runScriptCtxEnvSecrets
 
+// jobTimeout resolves a job's execution timeout (replaceable in tests).
+var jobTimeout = jobExecutionTimeout
+
+func jobExecutionTimeout(timeoutSec int) time.Duration {
+	if timeoutSec < 5 || timeoutSec > 86400 {
+		// Older servers did not send a timeout. Keep the historical 10-minute
+		// limit while bounding malformed values from a compromised controller.
+		return 10 * time.Minute
+	}
+	return time.Duration(timeoutSec) * time.Second
+}
+
 func (a *agent) runJob(job protocol.JobMsg) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	timeout := jobTimeout(job.TimeoutSec)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	// Claiming the id in running and checking it happen under one lock, so two
 	// copies of the same job arriving together cannot both start.
 	a.mu.Lock()
@@ -576,11 +590,17 @@ func (a *agent) runJob(job protocol.JobMsg) {
 			}
 		}
 	default:
-		log.Printf("running job %s (%s)", job.JobID, job.Shell)
+		log.Printf("running job %s (%s, timeout %s)", job.JobID, job.Shell, timeout)
 		exitCode, stdout, stderr = runJobScript(ctx, job.Shell, job.Script)
 	}
-	if ctx.Err() == context.Canceled {
+	switch ctx.Err() {
+	case context.Canceled:
 		stderr = strings.TrimSpace(stderr + "\n[canceled by operator]")
+		if exitCode == 0 {
+			exitCode = -1
+		}
+	case context.DeadlineExceeded:
+		stderr = strings.TrimSpace(stderr + fmt.Sprintf("\n[timed out after %s]", timeout))
 		if exitCode == 0 {
 			exitCode = -1
 		}

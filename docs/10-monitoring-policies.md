@@ -177,6 +177,12 @@ Weekly is due-computed in `scheduler.taskDue` by finding the most recent
 comparing it to the last run — so every day/time slot fires once and a missed
 slot still runs on the next tick.
 
+**Execution timeout.** `timeout_sec` sets how long each job created by the task
+may run on an agent (`5`–`86400` seconds, default `600` / 10 minutes), covering
+both scheduled runs and manual **Run now** runs. Older agents ignore the new
+wire field and keep their 10-minute default; updated agents enforce the task's
+timeout and report `[timed out after <duration>]` on `stderr` if exceeded.
+
 **Run on demand.** `POST /api/tasks/{id}/run` (`tasks.manage`) enqueues the task
 immediately on all its current target agents, outside the schedule (offline
 agents get it on reconnect); `GET /api/tasks/{id}/targets` returns the agent

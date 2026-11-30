@@ -495,7 +495,7 @@ func (s *Scheduler) dispatchTasks(ctx context.Context, agentID string, siteID, c
 			}
 		}
 		tid := t.ID
-		if _, err := s.jobs.RunAutomated(ctx, agentID, shell, script, "task: "+t.Name, &tid, library); err != nil {
+		if _, err := s.jobs.RunAutomatedWithTimeout(ctx, agentID, shell, script, "task: "+t.Name, &tid, t.TimeoutSec, library); err != nil {
 			log.Printf("scheduler: run task %s: %v", t.ID, err)
 		}
 	}

@@ -1,0 +1,124 @@
+package jobs
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/p1ngu/rmm/internal/models"
+	"github.com/p1ngu/rmm/internal/protocol"
+)
+
+func decodeDispatchedJob(t *testing.T, frames [][]byte) protocol.JobMsg {
+	t.Helper()
+	if len(frames) == 0 {
+		t.Fatal("expected a dispatched job frame, got none")
+	}
+	var env protocol.Envelope
+	if err := json.Unmarshal(frames[len(frames)-1], &env); err != nil {
+		t.Fatalf("unmarshal envelope: %v", err)
+	}
+	if env.Type != protocol.MsgJob {
+		t.Fatalf("frame type = %q, want %q", env.Type, protocol.MsgJob)
+	}
+	var msg protocol.JobMsg
+	if err := json.Unmarshal(env.Data, &msg); err != nil {
+		t.Fatalf("unmarshal JobMsg: %v", err)
+	}
+	return msg
+}
+
+type recordingSender struct {
+	sent map[string][][]byte
+}
+
+func (r *recordingSender) Send(agentID string, data []byte) bool {
+	if r.sent == nil {
+		r.sent = map[string][][]byte{}
+	}
+	cp := make([]byte, len(data))
+	copy(cp, data)
+	r.sent[agentID] = append(r.sent[agentID], cp)
+	return true
+}
+
+func TestJobTimeoutFlowsThroughServiceAndDispatch(t *testing.T) {
+	ctx := context.Background()
+	fs := newFakeStore()
+	fs.agents["a1"] = true
+	fs.agents["a2"] = true
+	fh := &recordingSender{}
+	svc := New(fs, fh)
+
+	// 1. Default Propose uses 600s.
+	jDef, err := svc.Propose(ctx, "a1", "bash", "echo 1", "default", "admin", false)
+	if err != nil {
+		t.Fatalf("default Propose: %v", err)
+	}
+	if jDef.TimeoutSec != models.DefaultJobTimeoutSec {
+		t.Fatalf("default TimeoutSec = %d, want %d", jDef.TimeoutSec, models.DefaultJobTimeoutSec)
+	}
+	if got := decodeDispatchedJob(t, fh.sent["a1"]); got.TimeoutSec != models.DefaultJobTimeoutSec {
+		t.Fatalf("dispatched default TimeoutSec = %d, want %d", got.TimeoutSec, models.DefaultJobTimeoutSec)
+	}
+
+	// 2. Custom Propose persists and dispatches custom timeout after approval.
+	jCustom, err := svc.Propose(ctx, "a1", "bash", "backup.sh", "backup", "ai:u1", true, 7200)
+	if err != nil {
+		t.Fatalf("custom Propose: %v", err)
+	}
+	if jCustom.TimeoutSec != 7200 {
+		t.Fatalf("custom TimeoutSec = %d, want 7200", jCustom.TimeoutSec)
+	}
+	if !strings.Contains(fs.auditDetail["job.propose"], `"timeout_sec":7200`) {
+		t.Fatalf("audit detail missing timeout_sec: %s", fs.auditDetail["job.propose"])
+	}
+	if _, err := svc.Approve(ctx, jCustom.ID, "admin"); err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+	if got := decodeDispatchedJob(t, fh.sent["a1"]); got.JobID != jCustom.ID || got.TimeoutSec != 7200 {
+		t.Fatalf("approved dispatch = %+v, want JobID=%s TimeoutSec=7200", got, jCustom.ID)
+	}
+
+	// 3. RunAutomatedWithTimeout forwards the task's timeout onto the job and wire frame.
+	tid := "task-1"
+	jTask, err := svc.RunAutomatedWithTimeout(ctx, "a2", "bash", "pg_dump", "task: Nightly backup", &tid, 14400)
+	if err != nil {
+		t.Fatalf("RunAutomatedWithTimeout: %v", err)
+	}
+	if jTask.TimeoutSec != 14400 {
+		t.Fatalf("task job TimeoutSec = %d, want 14400", jTask.TimeoutSec)
+	}
+	if got := decodeDispatchedJob(t, fh.sent["a2"]); got.JobID != jTask.ID || got.TimeoutSec != 14400 {
+		t.Fatalf("task dispatch = %+v, want JobID=%s TimeoutSec=14400", got, jTask.ID)
+	}
+
+	// 4. ProposeBulk carries custom timeout to every job in the batch.
+	batches, err := svc.ProposeBulk(ctx, []string{"a1", "a2"}, "bash", "sync.sh", "bulk backup", "admin", 3600)
+	if err != nil {
+		t.Fatalf("ProposeBulk: %v", err)
+	}
+	if len(batches) != 1 || len(batches[0].JobIDs) != 2 {
+		t.Fatalf("unexpected batches: %+v", batches)
+	}
+	for _, id := range batches[0].JobIDs {
+		j, err := fs.GetJob(ctx, id)
+		if err != nil || j.TimeoutSec != 3600 {
+			t.Fatalf("bulk job %s TimeoutSec = %d (err=%v), want 3600", id, j.TimeoutSec, err)
+		}
+	}
+
+	// 5. Out-of-range timeouts are rejected across entry points.
+	for _, bad := range []int{-5, 4, 86401} {
+		if _, err := svc.Propose(ctx, "a1", "bash", "echo", "bad", "admin", true, bad); err == nil {
+			t.Errorf("Propose(timeout=%d) expected error", bad)
+		}
+		if _, err := svc.RunAutomatedWithTimeout(ctx, "a1", "bash", "echo", "bad", nil, bad); err == nil {
+			t.Errorf("RunAutomatedWithTimeout(timeout=%d) expected error", bad)
+		}
+		if _, err := svc.ProposeBulk(ctx, []string{"a1"}, "bash", "echo", "bad", "admin", bad); err == nil {
+			t.Errorf("ProposeBulk(timeout=%d) expected error", bad)
+		}
+	}
+}

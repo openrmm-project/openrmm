@@ -1599,12 +1599,18 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 		Shell           string `json:"shell"`
 		Script          string `json:"script"`
 		Description     string `json:"description"`
+		TimeoutSec      *int   `json:"timeout_sec"`
 		RequireApproval *bool  `json:"require_approval"`
 		// Variables are script variable names the job receives, as a library
 		// run's do. Only a caller who could bind them to a saved script may ask.
 		Variables []string `json:"variables"`
 	}
 	if err := decode(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	timeoutSec, err := models.NormalizeJobTimeoutPtr(in.TimeoutSec)
+	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -1622,10 +1628,10 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 		require = false
 	}
 	if len(in.Variables) > 0 {
-		s.createJobWithVariables(w, r, in.AgentID, in.Shell, in.Script, in.Description, in.Variables, require)
+		s.createJobWithVariables(w, r, in.AgentID, in.Shell, in.Script, in.Description, in.Variables, require, timeoutSec)
 		return
 	}
-	job, err := s.jobs.Propose(r.Context(), in.AgentID, in.Shell, in.Script, in.Description, actorOf(r), require)
+	job, err := s.jobs.Propose(r.Context(), in.AgentID, in.Shell, in.Script, in.Description, actorOf(r), require, timeoutSec)
 	if err != nil {
 		writeErr(w, httpStatusFor(err), err.Error())
 		return
@@ -1642,7 +1648,7 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 // for approval like any job, unless require is false: the instance allows
 // skipping approval and this caller may (mayRunUnapproved), as for a library
 // run with variables.
-func (s *Server) createJobWithVariables(w http.ResponseWriter, r *http.Request, agentID, shell, script, description string, variables []string, require bool) {
+func (s *Server) createJobWithVariables(w http.ResponseWriter, r *http.Request, agentID, shell, script, description string, variables []string, require bool, timeoutSec int) {
 	if !hasPermission(r, models.PermScriptsManage) || !hasPermission(r, models.PermScriptsVariables) {
 		writeErr(w, http.StatusForbidden, "passing script variables to a job requires scripts.manage and scripts.variables")
 		return
@@ -1655,7 +1661,7 @@ func (s *Server) createJobWithVariables(w http.ResponseWriter, r *http.Request, 
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	job, err := s.jobs.ProposeWithVariables(r.Context(), agentID, shell, script, description, actorOf(r), names, require)
+	job, err := s.jobs.ProposeWithVariables(r.Context(), agentID, shell, script, description, actorOf(r), names, require, timeoutSec)
 	if err != nil {
 		writeErr(w, httpStatusFor(err), err.Error())
 		return
@@ -1695,9 +1701,15 @@ func (s *Server) createBulkJob(w http.ResponseWriter, r *http.Request) {
 		ScriptID    string         `json:"script_id"`
 		Params      map[string]any `json:"params"`
 		Description string         `json:"description"`
+		TimeoutSec  *int           `json:"timeout_sec"`
 	}
 	if err := decode(r, &in); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	timeoutSec, err := models.NormalizeJobTimeoutPtr(in.TimeoutSec)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	var library *models.Script
@@ -1792,11 +1804,10 @@ func (s *Server) createBulkJob(w http.ResponseWriter, r *http.Request) {
 	// company and creates ONE batch per company (so a "deploy to all companies"
 	// request fans out into one batch per company). Same engine as the AI tool.
 	var batches []jobs.BatchInfo
-	var err error
 	if library != nil {
-		batches, err = s.jobs.ProposeBulkScript(r.Context(), ids, library, params, in.Description, actorOf(r))
+		batches, err = s.jobs.ProposeBulkScript(r.Context(), ids, library, params, in.Description, actorOf(r), timeoutSec)
 	} else {
-		batches, err = s.jobs.ProposeBulk(r.Context(), ids, in.Shell, in.Script, in.Description, actorOf(r))
+		batches, err = s.jobs.ProposeBulk(r.Context(), ids, in.Shell, in.Script, in.Description, actorOf(r), timeoutSec)
 	}
 	if err != nil {
 		writeErr(w, httpStatusFor(err), err.Error())

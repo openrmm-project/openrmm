@@ -125,6 +125,7 @@ type proposedTaskArgs struct {
 	DaysOfWeek   int    `json:"days_of_week"`
 	RunAtMinutes []int  `json:"run_at_minutes"`
 	Timezone     string `json:"timezone"`
+	TimeoutSec   *int   `json:"timeout_sec"`
 }
 
 // task builds the proposed task, switched off and attributed, through the
@@ -140,11 +141,15 @@ func (in proposedTaskArgs) task(tc ToolContext) (*models.Task, error) {
 	if !models.SupportedShell(in.Shell) {
 		return nil, fmt.Errorf("unsupported shell %q", in.Shell)
 	}
+	timeoutSec, err := models.NormalizeJobTimeoutPtr(in.TimeoutSec)
+	if err != nil {
+		return nil, err
+	}
 	t := &models.Task{
 		Name: strings.TrimSpace(in.Name), Shell: in.Shell, Script: in.Script,
 		ScheduleKind: in.ScheduleKind, IntervalSec: in.IntervalSec,
 		RunAtMinute: in.RunAtMinute, DaysOfWeek: in.DaysOfWeek, RunAtMinutes: in.RunAtMinutes,
-		Timezone: in.Timezone,
+		Timezone: in.Timezone, TimeoutSec: timeoutSec,
 		// Not negotiable, and not a default the model can override: the schema
 		// itself refuses an enabled proposal that nobody has reviewed.
 		Enabled:    false,

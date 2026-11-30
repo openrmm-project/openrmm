@@ -381,9 +381,15 @@ func (s *Server) runLibraryScript(w http.ResponseWriter, r *http.Request) {
 		ScriptID        string         `json:"script_id"`
 		RequireApproval *bool          `json:"require_approval"`
 		Params          map[string]any `json:"params"`
+		TimeoutSec      *int           `json:"timeout_sec"`
 	}
 	if err := decode(r, &in); err != nil || in.ScriptID == "" {
 		writeErr(w, http.StatusBadRequest, "script_id required")
+		return
+	}
+	timeoutSec, err := models.NormalizeJobTimeoutPtr(in.TimeoutSec)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	sc, err := s.store.GetScript(r.Context(), in.ScriptID)
@@ -412,7 +418,7 @@ func (s *Server) runLibraryScript(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		job, err := s.jobs.RunScriptWithParams(r.Context(), chi.URLParam(r, "id"), sc, params, "library: "+sc.Name, actorOf(r), require)
+		job, err := s.jobs.RunScriptWithParams(r.Context(), chi.URLParam(r, "id"), sc, params, "library: "+sc.Name, actorOf(r), require, timeoutSec)
 		if err != nil {
 			writeErr(w, httpStatusFor(err), err.Error())
 			return
@@ -420,7 +426,7 @@ func (s *Server) runLibraryScript(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusCreated, job)
 		return
 	}
-	job, err := s.jobs.Propose(r.Context(), chi.URLParam(r, "id"), sc.Shell, sc.Body, "library: "+sc.Name, actorOf(r), require)
+	job, err := s.jobs.Propose(r.Context(), chi.URLParam(r, "id"), sc.Shell, sc.Body, "library: "+sc.Name, actorOf(r), require, timeoutSec)
 	if err != nil {
 		writeErr(w, httpStatusFor(err), err.Error())
 		return

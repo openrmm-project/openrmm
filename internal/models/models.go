@@ -3,6 +3,7 @@ package models
 
 import (
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -211,6 +212,49 @@ const (
 	DeviceKeyDuplicate = "duplicate"
 )
 
+// Job execution timeout bounds, shared by scheduled tasks, ad-hoc jobs, bulk
+// deployments, API validation, AI/MCP tools, and the agent.
+const (
+	DefaultJobTimeoutSec = 600   // 10 minutes (historical agent default)
+	MinJobTimeoutSec     = 5     // 5 seconds
+	MaxJobTimeoutSec     = 86400 // 24 hours
+)
+
+// ValidateJobTimeout enforces the allowed bounds on an explicitly supplied
+// timeout_sec value (5s..24h). Zero is rejected so explicit 0 cannot silently
+// fall back to the default when a caller provides the field.
+func ValidateJobTimeout(sec int) error {
+	if sec < MinJobTimeoutSec || sec > MaxJobTimeoutSec {
+		return fmt.Errorf("timeout_sec must be between %d and %d", MinJobTimeoutSec, MaxJobTimeoutSec)
+	}
+	return nil
+}
+
+// NormalizeJobTimeout returns DefaultJobTimeoutSec when sec is 0 (omitted in
+// Go structs), or validates sec against MinJobTimeoutSec..MaxJobTimeoutSec.
+func NormalizeJobTimeout(sec int) (int, error) {
+	if sec == 0 {
+		return DefaultJobTimeoutSec, nil
+	}
+	if err := ValidateJobTimeout(sec); err != nil {
+		return 0, err
+	}
+	return sec, nil
+}
+
+// NormalizeJobTimeoutPtr resolves an optional JSON timeout_sec pointer: nil
+// falls back to DefaultJobTimeoutSec; any explicit value (including 0) must
+// fall within MinJobTimeoutSec..MaxJobTimeoutSec.
+func NormalizeJobTimeoutPtr(sec *int) (int, error) {
+	if sec == nil {
+		return DefaultJobTimeoutSec, nil
+	}
+	if err := ValidateJobTimeout(*sec); err != nil {
+		return 0, err
+	}
+	return *sec, nil
+}
+
 // Job is a unit of work targeted at an agent (currently: run a script).
 type Job struct {
 	ID               string  `json:"id"`
@@ -219,6 +263,7 @@ type Job struct {
 	Description      string  `json:"description"`
 	Shell            string  `json:"shell"`
 	Script           string  `json:"script"`
+	TimeoutSec       int     `json:"timeout_sec"`
 	Status           string  `json:"status"`
 	RequiresApproval bool    `json:"requires_approval"`
 	CreatedBy        string  `json:"created_by"`

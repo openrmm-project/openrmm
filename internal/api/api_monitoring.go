@@ -96,6 +96,29 @@ func enabledDefaultTrue(body []byte) bool {
 	return probe.Enabled == nil || *probe.Enabled
 }
 
+// taskTimeoutFromBody extracts an explicit timeout_sec from a JSON request body.
+// present is false when the key was omitted (so createTask falls back to 600s
+// and updateTask preserves the existing task's timeout). When the key IS present
+// — including 0 or null — present is true and the value must fall within 5..86400.
+func taskTimeoutFromBody(body []byte) (val int, present bool, err error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return 0, false, nil
+	}
+	field, ok := raw["timeout_sec"]
+	if !ok {
+		return 0, false, nil
+	}
+	var v *int
+	if err := json.Unmarshal(field, &v); err != nil || v == nil {
+		return 0, true, fmt.Errorf("timeout_sec must be between %d and %d", models.MinJobTimeoutSec, models.MaxJobTimeoutSec)
+	}
+	if err := models.ValidateJobTimeout(*v); err != nil {
+		return 0, true, err
+	}
+	return *v, true, nil
+}
+
 // ---------- checks ----------
 
 // requireCheck loads a check the caller may see (manage false) or change
@@ -406,11 +429,21 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
-	body, _ := io.ReadAll(r.Body)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid body")
+		return
+	}
 	var t models.Task
 	if err := json.Unmarshal(body, &t); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid body")
 		return
+	}
+	if timeout, present, err := taskTimeoutFromBody(body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	} else if present {
+		t.TimeoutSec = timeout
 	}
 	atts, ok := s.requestedAttachments(w, r, t.Attachments, t.SingleAgentID, t.SinglePolicyID)
 	if !ok {
@@ -459,10 +492,24 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var t models.Task
-	if err := decode(r, &t); err != nil {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid body")
 		return
+	}
+	var t models.Task
+	if err := json.Unmarshal(body, &t); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	if timeout, present, err := taskTimeoutFromBody(body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	} else if present {
+		t.TimeoutSec = timeout
+	} else {
+		// Older API clients that omit timeout_sec preserve the task's current limit.
+		t.TimeoutSec = existing.TimeoutSec
 	}
 	if !unchangedTargets(t.Attachments, t.SingleAgentID, t.SinglePolicyID, existing.Attachments) {
 		writeErr(w, http.StatusBadRequest, "change where a task applies through /api/tasks/{id}/attachments")
@@ -565,7 +612,7 @@ func (s *Server) runTask(w http.ResponseWriter, r *http.Request) {
 	tid := t.ID
 	queued := 0
 	for _, id := range ids {
-		if _, err := s.jobs.RunAutomated(r.Context(), id, shell, script, "task: "+t.Name+" (manual run)", &tid, library); err != nil {
+		if _, err := s.jobs.RunAutomatedWithTimeout(r.Context(), id, shell, script, "task: "+t.Name+" (manual run)", &tid, t.TimeoutSec, library); err != nil {
 			log.Printf("run task %s on %s: %v", t.ID, id, err)
 			continue
 		}

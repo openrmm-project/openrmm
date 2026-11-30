@@ -107,7 +107,7 @@ normally necessary.
 
 | type | data | effect |
 |------|------|--------|
-| `job` | `{ job_id, type, shell, script, params? }` | run it, reply with `job_result`. `type` `device_query` runs a built-in query instead of a shell; `params` are a released script's parameters (see below) |
+| `job` | `{ job_id, type, shell, script, timeout_sec?, params?, vars?, secret_vars? }` | run it, reply with `job_result`. `type` `device_query` runs a built-in query instead of a shell; `timeout_sec` bounds execution (5–86400s, default 600s; older agents ignore it and keep 10m); `params` are a released script's parameters (see below) |
 | `job_result_ack` | `{ job_id }` | confirm a `job_result` was durably recorded; the agent drops it from its retry outbox |
 | `check_result_ack` | `{ execution_id }` | same for a `check_result`, keyed by the execution rather than the check: a result may be re-sent until it is acknowledged |
 | `remote_start` | `{ session_id, agent_ticket, kind, allow_files, no_chat?, e2e?, viewer_key?, guest_mode? }` | connect a remote module to the relay; the agent derives `/ws/remote` from its own control WebSocket origin. When `e2e` is true, the agent/sidecar signs an ephemeral delegation with its device identity key and binds the handshake to `viewer_key` (and `guest_mode` enforces view/control restrictions locally on the endpoint) |
@@ -221,8 +221,11 @@ line break, and any parameter on a `cmd` job (cmd expands variables into its own
 command line). Agents before 0.10.0 ignore `params`, which is why the server
 refuses parameterised jobs and device queries for them.
 
-Execution is bounded by a 10-minute timeout; stdout/stderr and the exit code are
-returned.
+Execution is bounded by `timeout_sec` (5–86400s, default 600s / 10 minutes;
+older agents ignore `timeout_sec` and keep the 10-minute default). When a script
+exceeds its timeout, the agent kills its process tree, appends
+`[timed out after <duration>]` to `stderr`, and reports a non-zero exit code.
+Otherwise stdout/stderr and the exit code are returned.
 
 ### Python
 

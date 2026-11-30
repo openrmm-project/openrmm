@@ -6,6 +6,20 @@ tag.
 
 ## [Unreleased]
 
+### Added
+
+- **Configurable execution timeout for scheduled tasks and jobs.** Scheduled
+  tasks, ad-hoc script runs, library script runs, and bulk deployments now
+  accept an optional `timeout_sec` (`5`–`86400` seconds, default `600`s / 10m),
+  exposed in the console UI (including approval and policy activation reviews),
+  REST API, and AI/MCP proposal tools (`propose_script`, `propose_bulk_deploy`,
+  `propose_task`, `propose_policy`, `propose_task_edit`). Scheduled tasks copy
+  their timeout onto every scheduled and manual **Run now** job. Updated agents
+  enforce the per-job timeout and append `[timed out after <duration>]` to
+  `stderr` when exceeded, while older agents ignore the new `timeout_sec` wire
+  field and degrade gracefully to the historical 10-minute limit. Migration 045
+  adds `timeout_sec` to `tasks` and `jobs`.
+
 ## [0.13.1] - 2026-11-28
 
 ### Added

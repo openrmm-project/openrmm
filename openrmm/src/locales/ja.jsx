@@ -2014,7 +2014,7 @@
   'cfg.devices': 'デバイス',
   'cfg.macosName': 'macOS デバイスの名前',
   'cfg.macosNameHint': 'コンソールに表示する Mac の名前です。システムが報告するホスト名か、Mac で設定したコンピュータ名（システム設定 → 一般 → 共有）を使います。ネットワークによっては、ホスト名がネットワークから割り当てられた名前になります。検索ではどちらの名前でも Mac が見つかります。各 Mac で更新済みのエージェントが必要です。',
-  'cfg.macosNameHostname': 'ネットワークのホスト名（既定）',
+  'cfg.macosNameHostname': 'ホスト名（既定）',
   'cfg.macosNameComputer': 'コンピュータ名（Mac で設定）',
   'cfg.server': 'サーバー',
   'cfg.version': 'バージョン',

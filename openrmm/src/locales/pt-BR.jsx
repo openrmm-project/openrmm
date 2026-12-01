@@ -2020,7 +2020,7 @@
   'cfg.devices': 'Dispositivos',
   'cfg.macosName': 'Nome dos dispositivos macOS',
   'cfg.macosNameHint': 'O nome que o console mostra para um Mac: o hostname que o sistema reporta ou o Nome do Computador definido no Mac (Ajustes do Sistema → Geral → Compartilhamento). Em algumas redes, o hostname é um nome que a rede atribui ao Mac. A busca encontra o Mac pelos dois nomes. Requer o agente atualizado em cada Mac.',
-  'cfg.macosNameHostname': 'Hostname da rede (padrão)',
+  'cfg.macosNameHostname': 'Hostname (padrão)',
   'cfg.macosNameComputer': 'Nome do Computador (definido no Mac)',
   'cfg.server': 'Servidor',
   'cfg.version': 'Versão',

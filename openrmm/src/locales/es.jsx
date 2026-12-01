@@ -2014,7 +2014,7 @@
   'cfg.devices': 'Dispositivos',
   'cfg.macosName': 'Nombre de los dispositivos macOS',
   'cfg.macosNameHint': 'El nombre que la consola muestra para un Mac: el nombre de host que informa el sistema o el Nombre del ordenador definido en el Mac (Ajustes del Sistema → General → Compartir). En algunas redes, el nombre de host es un nombre que la red asigna al Mac. La búsqueda encuentra el Mac por cualquiera de los dos nombres. Requiere el agente actualizado en cada Mac.',
-  'cfg.macosNameHostname': 'Nombre de host de la red (predeterminado)',
+  'cfg.macosNameHostname': 'Nombre de host (predeterminado)',
   'cfg.macosNameComputer': 'Nombre del ordenador (definido en el Mac)',
   'cfg.server': 'Servidor',
   'cfg.version': 'Versión',

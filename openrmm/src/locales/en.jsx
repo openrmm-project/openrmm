@@ -2027,7 +2027,7 @@
   'cfg.devices': "Devices",
   'cfg.macosName': "macOS device name",
   'cfg.macosNameHint': "The name the console shows for a Mac: the hostname its OS reports, or the Computer Name set on the Mac (System Settings → General → Sharing). On some networks the hostname is a name the network gives the Mac. Search finds a Mac by either name. Needs an updated agent on each Mac.",
-  'cfg.macosNameHostname': "Network hostname (default)",
+  'cfg.macosNameHostname': "Hostname (default)",
   'cfg.macosNameComputer': "Computer Name (set on the Mac)",
   'cfg.server': 'Server',
   'cfg.version': 'Version',

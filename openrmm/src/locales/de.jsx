@@ -2014,7 +2014,7 @@
   'cfg.devices': 'Geräte',
   'cfg.macosName': 'Name von macOS-Geräten',
   'cfg.macosNameHint': 'Der Name, den die Konsole für einen Mac anzeigt: der vom System gemeldete Hostname oder der auf dem Mac festgelegte Computername (Systemeinstellungen → Allgemein → Teilen). In manchen Netzwerken ist der Hostname ein Name, den das Netzwerk dem Mac zuweist. Die Suche findet einen Mac unter beiden Namen. Erfordert den aktualisierten Agenten auf jedem Mac.',
-  'cfg.macosNameHostname': 'Netzwerk-Hostname (Standard)',
+  'cfg.macosNameHostname': 'Hostname (Standard)',
   'cfg.macosNameComputer': 'Computername (auf dem Mac festgelegt)',
   'cfg.server': 'Server',
   'cfg.version': 'Version',

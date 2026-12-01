@@ -2014,7 +2014,7 @@
   'cfg.devices': '设备',
   'cfg.macosName': 'macOS 设备名称',
   'cfg.macosNameHint': '控制台为 Mac 显示的名称：系统报告的主机名，或在 Mac 上设置的电脑名称（系统设置 → 通用 → 共享）。在某些网络中，主机名是网络分配给 Mac 的名称。搜索可按任一名称找到 Mac。需要每台 Mac 上运行更新后的代理。',
-  'cfg.macosNameHostname': '网络主机名（默认）',
+  'cfg.macosNameHostname': '主机名（默认）',
   'cfg.macosNameComputer': '电脑名称（在 Mac 上设置）',
   'cfg.server': '服务器',
   'cfg.version': '版本',

@@ -1963,7 +1963,7 @@
   'cfg.devices': "장치",
   'cfg.macosName': "macOS 장치 이름",
   'cfg.macosNameHint': "콘솔에 표시할 Mac의 이름입니다. 시스템이 보고하는 호스트 이름 또는 Mac에서 설정한 컴퓨터 이름(시스템 설정 → 일반 → 공유)을 사용합니다. 일부 네트워크에서는 호스트 이름이 네트워크가 Mac에 지정한 이름입니다. 검색은 두 이름 중 어느 것으로도 Mac을 찾습니다. 각 Mac에 업데이트된 에이전트가 필요합니다.",
-  'cfg.macosNameHostname': "네트워크 호스트 이름(기본값)",
+  'cfg.macosNameHostname': "호스트 이름(기본값)",
   'cfg.macosNameComputer': "컴퓨터 이름(Mac에서 설정)",
   'cfg.server': "서버",
   'cfg.version': "버전",

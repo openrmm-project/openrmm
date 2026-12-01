@@ -1963,7 +1963,7 @@
   'cfg.devices': "Peranti",
   'cfg.macosName': "Nama peranti macOS",
   'cfg.macosNameHint': "Nama yang dipaparkan oleh konsol bagi sebuah Mac: nama hos yang dilaporkan oleh sistem, atau Nama Komputer yang ditetapkan pada Mac (Tetapan Sistem → Umum → Perkongsian). Pada sesetengah rangkaian, nama hos ialah nama yang diberikan oleh rangkaian kepada Mac. Carian menemui Mac dengan mana-mana nama. Memerlukan ejen yang dikemas kini pada setiap Mac.",
-  'cfg.macosNameHostname': "Nama hos rangkaian (lalai)",
+  'cfg.macosNameHostname': "Nama hos (lalai)",
   'cfg.macosNameComputer': "Nama Komputer (ditetapkan pada Mac)",
   'cfg.server': "Pelayan",
   'cfg.version': "Versi",

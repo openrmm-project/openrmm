@@ -28,7 +28,8 @@ tag.
   Docker network's gateway over IPv6 and loopback. Step 4 now goes to the
   console's local port, `127.0.0.1:9443`, which also answers before the
   certificates are ready. Troubleshooting covers both 403 answers, and step 2
-  asks for the office's IPv6 prefix too.
+  asks for the office's IPv6 prefix too
+  ([#338](https://github.com/openrmm-project/openrmm/pull/338)).
 
 ## [0.13.1] - 2026-11-28
 

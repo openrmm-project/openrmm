@@ -52,6 +52,21 @@ test('Windows and Linux disks are listed as before', async () => {
   assert.deepEqual(inventoryVolumes(windows, 'windows').map((d) => d.mount), ['C:', 'D:']);
   // A /System path is only the Mac's own system volumes on a Mac.
   assert.deepEqual(inventoryVolumes(linux, 'linux').map((d) => d.mount), ['/', '/boot', '/System/data']);
+});
+
+test('an Ubuntu device shows its disk, not one image per installed snap', async () => {
+  const { inventoryVolumes } = await loadAdapter();
+  // What an Ubuntu 26.04 agent reports (lab, 2026-11-26).
+  const ubuntu = [
+    { mount: '/', fstype: 'ext4', total_bytes: 26.24e9, used_percent: 41.7 },
+    { mount: '/snap/bare/5', fstype: 'squashfs', total_bytes: 131072, used_percent: 100 },
+    { mount: '/snap/firefox/9113', fstype: 'squashfs', total_bytes: 0.3e9, used_percent: 100 },
+    { mount: '/snap/core24/2124', fstype: 'squashfs', total_bytes: 0.07e9, used_percent: 100 },
+    { mount: '/snap/gnome-46-2404/177', fstype: 'squashfs', total_bytes: 0.65e9, used_percent: 100 },
+    { mount: '/snap/snapd/28254', fstype: 'squashfs', total_bytes: 0.05e9, used_percent: 100 },
+    { mount: '/snap/snapd/28332', fstype: 'squashfs', total_bytes: 0.03e9, used_percent: 100 },
+  ];
+  assert.deepEqual(inventoryVolumes(ubuntu, 'linux').map((d) => d.mount), ['/']);
   assert.equal(inventoryVolumes(null, 'linux').length, 0);
 });
 

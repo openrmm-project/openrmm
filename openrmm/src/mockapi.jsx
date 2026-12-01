@@ -138,13 +138,17 @@ const qs = (o) => {
   const s = u.toString(); return s ? '?' + s : '';
 };
 
-/* The disks a person would call storage. A Mac reports every mount: device and
-   automount file systems with no size (devfs, autofs), and the system's own
-   APFS volumes (/System/Volumes/Preboot, VM, Update, Data, and asset volumes
-   under /System/Library), which share the startup disk's space and repeat its
-   numbers. Finder shows that disk once, as "/", and so does the console;
-   external volumes (/Volumes/...) stay. The raw JSON keeps every mount. */
-const INVENTORY_PSEUDO_FS = ['devfs', 'autofs'];
+/* The disks a person would call storage. An agent reports every mount:
+   - on a Mac, device and automount file systems with no size (devfs, autofs),
+     and the system's own APFS volumes (/System/Volumes/Preboot, VM, Update,
+     Data, and asset volumes under /System/Library), which share the startup
+     disk's space and repeat its numbers. Finder shows that disk once, as "/",
+     and so does the console; external volumes (/Volumes/...) stay;
+   - on Linux, a read-only squashfs image for every installed snap revision
+     (/snap/<name>/<revision>), always 100% full: installed software, not
+     storage, and each one showed a red "full" bar.
+   The raw JSON keeps every mount. */
+const INVENTORY_PSEUDO_FS = ['devfs', 'autofs', 'squashfs'];
 function inventoryVolumes(disks, os) {
   const mac = String(os || '').toLowerCase() === 'darwin';
   return (Array.isArray(disks) ? disks : []).filter((x) => x

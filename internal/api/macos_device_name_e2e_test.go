@@ -111,12 +111,30 @@ func TestMacOSDeviceNameE2E(t *testing.T) {
 	if a.Hostname != computer {
 		t.Fatalf("Mac after switching is shown as %q, want %q", a.Hostname, computer)
 	}
+	// A rename that did not happen (simulated by putting the Mac back to its
+	// hostname behind the setting's back) is repaired by saving the same
+	// value again: the option is applied whenever a save carries it.
+	if _, err := st.ApplyMacOSNameSource(ctx, models.MacOSNameHostname); err != nil {
+		t.Fatal(err)
+	}
+	if rec := call("PUT", "/api/config", map[string]any{"devices": map[string]any{"macos_name": "computer_name"}}); rec.Code != http.StatusOK {
+		t.Fatalf("PUT the same devices.macos_name again = %d: %s", rec.Code, rec.Body.String())
+	}
+	if a, err := st.GetAgent(ctx, mac.ID); err != nil || a.Hostname != computer {
+		t.Fatalf("Mac after saving the same option again = (%v, %v), want shown as %q", a, err, computer)
+	}
 	if names := srv.agentNames(ctx, reg); names.Shown != computer {
 		t.Fatalf("a registration after switching shows %q, want %q", names.Shown, computer)
 	}
 	entries, _, err := st.ListAudit(ctx, store.AuditFilter{Action: "config.update", Limit: 5})
 	must(err)
-	if len(entries) == 0 || !strings.Contains(string(entries[0].Detail), "devices.macos_name") {
-		t.Fatalf("config.update audit = %+v, want it to name devices.macos_name", entries)
+	// The save that switched the option names it; saving the same value again
+	// changes nothing to record.
+	named := false
+	for _, e := range entries {
+		named = named || strings.Contains(string(e.Detail), "devices.macos_name")
+	}
+	if !named {
+		t.Fatalf("config.update audit = %+v, want the switch to name devices.macos_name", entries)
 	}
 }

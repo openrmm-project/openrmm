@@ -3,7 +3,6 @@ package models
 import (
 	"strings"
 	"unicode"
-	"unicode/utf8"
 )
 
 // How the console names a Mac, set by an administrator (devices.macos_name).
@@ -45,20 +44,24 @@ func ShownHostname(source, os, reportedHostname, computerName string) string {
 const maxComputerName = 255
 
 // CleanComputerName is the Computer Name an agent reported, as the server
-// keeps it: trimmed, without control characters, and at most maxComputerName
-// characters. The device chooses this text, so it is treated as such
-// wherever it is shown.
+// keeps it: valid UTF-8, without control, invisible formatting (such as bidi
+// overrides and zero-width characters) or line/paragraph separator
+// characters, trimmed, and at most maxComputerName characters. The device
+// chooses this text and it can become the device's shown name, in the console,
+// job approvals and AI tools, so it is cleaned as CleanLoggedInUser is.
 func CleanComputerName(s string) string {
-	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || r == utf8.RuneError {
-			return -1
+	s = strings.ToValidUTF8(s, "")
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			continue
 		}
-		return r
-	}, s)
-	s = strings.TrimSpace(s)
-	if utf8.RuneCountInString(s) > maxComputerName {
-		s = string([]rune(s)[:maxComputerName])
-		s = strings.TrimSpace(s)
+		if n == maxComputerName {
+			break
+		}
+		b.WriteRune(r)
+		n++
 	}
-	return s
+	return strings.TrimSpace(b.String())
 }

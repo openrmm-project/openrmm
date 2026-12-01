@@ -16,8 +16,9 @@ Defined in `internal/protocol`.
     - Later: `{ "agent_id": "...", "agent_token": "...", "hostname", ..., "device_public_key?": "...", "device_key_status?": "unavailable" }`
     - Both may carry `computer_name`: a Mac's Computer Name (System Settings →
       General → Sharing), beside the hostname its OS reports. Other OSes and
-      older agents omit it. The server keeps it only from a Mac, without control
-      characters and at most 255 characters, and `devices.macos_name` chooses
+      older agents omit it. The server keeps it only for a device enrolled as a Mac
+      (whatever OS a later registration claims), without control, invisible
+      formatting or line separator characters and at most 255 characters, and `devices.macos_name` chooses
       which of the two names the console shows.
 2. Server validates (consumes the enroll token, or verifies the token hash) and
    replies:

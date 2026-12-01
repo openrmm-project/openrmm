@@ -423,7 +423,10 @@ On some networks a Mac's hostname is a name the network gives it rather than
 the name set on the Mac. Agents report both names at registration; a device's `hostname` is
 the one chosen, and `reported_hostname` and `computer_name` are returned beside
 it. Saving a new value renames every Mac at once; a Mac whose agent predates the
-option reported no Computer Name and keeps its hostname. Device search matches
+option reported no Computer Name and keeps its hostname. Every save that
+carries `devices.macos_name` applies it again, so saving the same value repairs
+a rename that failed (that failure answers **500**). Only a device enrolled as a
+Mac gets a Computer Name. Device search matches
 either name. Opening a device in MeshCentral by hostname always uses the
 reported hostname. Any other value is refused with **400**, and each change is
 named in the `config.update` audit entry.

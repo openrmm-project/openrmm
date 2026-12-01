@@ -840,18 +840,23 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 		_ = s.store.AddAudit(r.Context(), actorOf(r), "config.unapproved_jobs", "app_settings", detail)
 	}
 
-	if before.MacOSNameSource != eff.MacOSNameSource {
-		// Every Mac takes the name the option now asks for at once, rather than
-		// as each agent reconnects. config.update below records the change.
-		if n, err := s.store.ApplyMacOSNameSource(r.Context(), eff.MacOSNameSource); err != nil {
-			log.Printf("config: rename Macs for devices.macos_name=%s: %v", eff.MacOSNameSource, err)
-		} else {
+	changed := changedSettings(before, eff, in)
+	_ = s.store.AddAudit(r.Context(), actorOf(r), "config.update", "app_settings", settings.AuditDetail(changed))
+
+	// Every Mac takes the name the option asks for at once, rather than as each
+	// agent reconnects. Done whenever the request carries the option, not only
+	// when it changes, so saving again repairs a rename that failed; the
+	// rename only touches Macs whose shown name differs.
+	if before.MacOSNameSource != eff.MacOSNameSource || strings.TrimSpace(in.Devices.MacOSName) != "" {
+		n, err := s.store.ApplyMacOSNameSource(r.Context(), eff.MacOSNameSource)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "devices.macos_name saved, but renaming the Macs failed (save again to retry): "+err.Error())
+			return
+		}
+		if n > 0 {
 			log.Printf("config: devices.macos_name=%s renamed %d Mac(s)", eff.MacOSNameSource, n)
 		}
 	}
-
-	changed := changedSettings(before, eff, in)
-	_ = s.store.AddAudit(r.Context(), actorOf(r), "config.update", "app_settings", settings.AuditDetail(changed))
 	s.getConfig(w, r)
 }
 

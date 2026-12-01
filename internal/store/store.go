@@ -363,10 +363,18 @@ var ErrAgentOSChanged = errors.New("the device reported a different OS than it e
 // suddenly names another OS is not believed — it could otherwise move itself
 // into the policies (scripts, script variable values) meant for that OS. Only
 // an OS never recorded is filled in. ErrAgentOSChanged tells the caller.
+//
+// The names follow the same rule: a Computer Name, and a shown name taken from
+// it, are kept only for a device enrolled as a Mac. A Windows or Linux device
+// that now claims to be a Mac keeps the hostname it reports and no Computer
+// Name.
 func (s *Store) RefreshAgentInfo(ctx context.Context, id string, names AgentNames, os, arch, version string) error {
 	var kept string
 	err := s.pool.QueryRow(ctx,
-		`UPDATE agents SET hostname=$2, reported_hostname=$6, computer_name=$7,
+		`UPDATE agents SET
+		        hostname = CASE WHEN lower(CASE WHEN os = '' THEN $3 ELSE os END) IN ('darwin', 'macos') THEN $2 ELSE $6 END,
+		        reported_hostname=$6,
+		        computer_name = CASE WHEN lower(CASE WHEN os = '' THEN $3 ELSE os END) IN ('darwin', 'macos') THEN $7 ELSE '' END,
 		        os=CASE WHEN os = '' THEN $3 ELSE os END, arch=$4, version=$5, last_seen=now()
 		 WHERE id=$1 AND revoked_at IS NULL RETURNING os`,
 		id, names.Shown, os, arch, version, names.Reported, names.ComputerName).Scan(&kept)

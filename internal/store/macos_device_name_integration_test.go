@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -78,6 +79,17 @@ func TestMacOSDeviceNameIntegration(t *testing.T) {
 	if a := name(oldMac); a.Hostname != "old-mac-"+suffix {
 		t.Fatalf("a Mac without a Computer Name was renamed to %q", a.Hostname)
 	}
+	// A Windows device that now claims to be a Mac gets neither a Computer
+	// Name nor a name taken from one: the enrolled OS decides. Its OS is kept
+	// too (ErrAgentOSChanged), as for any device naming another OS.
+	spoof := AgentNames{Shown: "Spoofed Mac " + suffix, Reported: "WIN-" + suffix, ComputerName: "Spoofed Mac " + suffix}
+	if err := st.RefreshAgentInfo(ctx, win, spoof, "darwin", "amd64", "0.14.0"); !errors.Is(err, ErrAgentOSChanged) {
+		t.Fatalf("Windows device registering as darwin: err = %v, want ErrAgentOSChanged", err)
+	}
+	if a := name(win); a.Hostname != "WIN-"+suffix || a.ComputerName != "" || a.OS != "windows" {
+		t.Fatalf("Windows device claiming to be a Mac = (%q, computer %q, os %q), want its own hostname, no Computer Name, windows", a.Hostname, a.ComputerName, a.OS)
+	}
+
 	// Switching again changes nothing more.
 	if n, err := st.ApplyMacOSNameSource(ctx, models.MacOSNameComputerName); err != nil || n != 0 {
 		t.Fatalf("switching to the same option again = (%d, %v), want (0, nil)", n, err)

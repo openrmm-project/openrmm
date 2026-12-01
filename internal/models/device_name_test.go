@@ -48,6 +48,16 @@ func TestCleanComputerName(t *testing.T) {
 		"":                       "",
 		strings.Repeat("a", 300): strings.Repeat("a", 255),
 		strings.Repeat("é", 300): strings.Repeat("é", 255),
+		// Invisible formatting and separators could disguise a name shown in
+		// the console and in job approvals; accents and a typographic
+		// apostrophe stay.
+		"Front\u202eDesk":      "FrontDesk",       // right-to-left override
+		"\u2066Lab\u2069 iMac": "Lab iMac",        // bidi isolates
+		"Zero\u200bWidth":      "ZeroWidth",       // zero-width space
+		"\ufeffBOM iMac":       "BOM iMac",        // byte order mark
+		"Line\u2028Break":      "LineBreak",       // line separator
+		"Para\u2029Break":      "ParaBreak",       // paragraph separator
+		"Recepção’s iMac":      "Recepção’s iMac", // a legitimate name
 	} {
 		if got := CleanComputerName(in); got != want {
 			t.Errorf("CleanComputerName(%q) = %q, want %q", in, got, want)

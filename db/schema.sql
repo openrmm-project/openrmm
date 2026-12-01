@@ -1460,7 +1460,13 @@ ALTER TABLE agents
     ADD COLUMN IF NOT EXISTS device_key_changed_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS device_key_changed_by TEXT NOT NULL DEFAULT '';
 
--- Migration 045: configurable execution timeout for scheduled tasks and jobs.
+-- Migration 045: the last run of a task on a device comes from one index entry.
+CREATE INDEX IF NOT EXISTS idx_jobs_task_agent_created
+    ON jobs (task_id, agent_id, created_at DESC)
+    WHERE task_id IS NOT NULL;
+DROP INDEX IF EXISTS idx_jobs_task;
+
+-- Migration 046: configurable execution timeout for scheduled tasks and jobs.
 ALTER TABLE tasks
     ADD COLUMN IF NOT EXISTS timeout_sec INTEGER NOT NULL DEFAULT 600;
 ALTER TABLE tasks
@@ -1478,8 +1484,8 @@ ALTER TABLE jobs
     CHECK (timeout_sec BETWEEN 5 AND 86400);
 
 -- The scheduler asks, every tick and for each task on each online device,
--- whether the task's previous run there is unfinished. Jobs are kept, so an
--- index on task_id alone grows with every run ever made; this one holds only
--- the unfinished few.
+-- whether the task's previous run there is unfinished. Jobs are kept, so the
+-- index of a task's runs on a device (045) holds every run ever made; this one
+-- holds only the unfinished few.
 CREATE INDEX IF NOT EXISTS idx_jobs_task_unfinished ON jobs (task_id, agent_id)
     WHERE status IN ('pending', 'sent', 'running');

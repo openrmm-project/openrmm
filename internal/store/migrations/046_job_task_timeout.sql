@@ -24,8 +24,8 @@ ALTER TABLE jobs
     CHECK (timeout_sec BETWEEN 5 AND 86400);
 
 -- The scheduler asks, every tick and for each task on each online device,
--- whether the task's previous run there is unfinished. Jobs are kept, so an
--- index on task_id alone grows with every run ever made; this one holds only
--- the unfinished few.
+-- whether the task's previous run there is unfinished. Jobs are kept, so the
+-- index of a task's runs on a device (045) holds every run ever made; this one
+-- holds only the unfinished few.
 CREATE INDEX IF NOT EXISTS idx_jobs_task_unfinished ON jobs (task_id, agent_id)
     WHERE status IN ('pending', 'sent', 'running');

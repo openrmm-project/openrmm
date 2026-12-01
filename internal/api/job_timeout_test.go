@@ -67,7 +67,7 @@ func TestDecodeTaskPayload(t *testing.T) {
 }
 
 // CI-only PostgreSQL integration test through the real HTTP router: verifies
-// migration 045, task timeout creation/update/preservation/run-now copy, and
+// migration 046, task timeout creation/update/preservation/run-now copy, and
 // ad-hoc, library-script, and bulk job timeout validation and persistence.
 func TestJobAndTaskTimeoutsE2E(t *testing.T) {
 	url := os.Getenv("RMM_TEST_DATABASE_URL")

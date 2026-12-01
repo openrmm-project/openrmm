@@ -162,8 +162,11 @@ var migrationV43SQL string
 //go:embed migrations/044_notification_delivery_context.sql
 var migrationV44SQL string
 
-//go:embed migrations/045_job_task_timeout.sql
+//go:embed migrations/045_task_last_run_index.sql
 var migrationV45SQL string
+
+//go:embed migrations/046_job_task_timeout.sql
+var migrationV46SQL string
 
 var migrations = []migration{
 	{version: 1, name: "baseline", sql: migrationV1SQL},
@@ -210,7 +213,8 @@ var migrations = []migration{
 	{version: 42, name: "remote_e2e", sql: migrationV42SQL},
 	{version: 43, name: "remote_e2e_key_review", sql: migrationV43SQL},
 	{version: 44, name: "notification_delivery_context", sql: migrationV44SQL},
-	{version: 45, name: "job_task_timeout", sql: migrationV45SQL},
+	{version: 45, name: "task_last_run_index", sql: migrationV45SQL},
+	{version: 46, name: "job_task_timeout", sql: migrationV46SQL},
 }
 
 // Migrate applies pending migrations atomically. The transaction-scoped lock

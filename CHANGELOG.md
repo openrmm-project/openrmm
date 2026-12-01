@@ -17,7 +17,7 @@ tag.
   their timeout onto every scheduled and manual **Run now** job. Updated agents
   enforce the per-job timeout and append `[timed out after <duration>]` to
   `stderr` when exceeded, while older agents ignore the new `timeout_sec` wire
-  field and degrade gracefully to the historical 10-minute limit. Migration 045
+  field and degrade gracefully to the historical 10-minute limit. Migration 046
   adds `timeout_sec` to `tasks` and `jobs`.
   - An explicit `null`, a fraction, a string or a value outside the range is
     refused with **400** everywhere, never turned into the default. The console
@@ -42,6 +42,18 @@ tag.
 
 ### Fixed
 
+- **The scheduler no longer slows down as job history grows.** Every 30
+  seconds it looks up, for each task on each connected device, when the task
+  last ran there. That lookup read every job the task had ever created, on
+  every device, and jobs are kept. Migration 045 adds an index that answers it
+  from one entry (`idx_jobs_task_agent_created`) and drops `idx_jobs_task`,
+  which it replaces. A device's task list uses the same lookup.
+  - Measured on a 3-vCPU lab VM with 6 million jobs: a lookup went from about
+    70 ms to 0.3 ms, and 200 of them from about 10 s to under 20 ms.
+  - Upgrade: the migration builds the index over the `jobs` table once, when
+    the server starts; job writes wait while it runs. It took 5 seconds for 6
+    million jobs (2.2 GB) on that VM. The index takes about 40 bytes per task
+    run.
 - **Editing a task that carries its own script no longer empties it.** Saving
   such a task in the console (an AI proposal, or one created through the API)
   sent no script and reset its shell to bash. The editor now keeps both and

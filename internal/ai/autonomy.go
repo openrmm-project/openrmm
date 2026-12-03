@@ -227,6 +227,24 @@ func redactModelText(s string, nesting int, omitted *bool) string {
 
 var escapedModelObject = regexp.MustCompile(`\{\s*\\+"`)
 
+func looksLikeJSONLiteral(tail string) bool {
+	for _, kw := range []string{"true", "false", "null"} {
+		if strings.HasPrefix(tail, kw) {
+			if len(tail) == len(kw) {
+				return true
+			}
+			switch tail[len(kw)] {
+			case ',', ']', ' ', '\t', '\r', '\n':
+				return true
+			}
+		} else if strings.HasPrefix(kw, tail) {
+			// Truncated JSON literal right at the end of the buffer (e.g. "[tr").
+			return true
+		}
+	}
+	return false
+}
+
 func looksLikeModelJSON(s string) bool {
 	if len(s) == 0 {
 		return false
@@ -236,7 +254,13 @@ func looksLikeModelJSON(s string) bool {
 		return tail == "" || tail[0] == '"' || tail[0] == '}'
 	}
 	if s[0] == '[' {
-		return tail == "" || strings.ContainsRune(`{"[-0123456789tfn]`, rune(tail[0]))
+		if tail == "" {
+			return true
+		}
+		if strings.ContainsRune(`{"[-0123456789]`, rune(tail[0])) {
+			return true
+		}
+		return looksLikeJSONLiteral(tail)
 	}
 	return false
 }

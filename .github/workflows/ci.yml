@@ -35,7 +35,9 @@ jobs:
       # Here rather than in a job of its own: every run passes through this job,
       # and a workflow that breaks one of these rules should not run the rest.
       - name: Workflow policy (release isolation, pinned actions)
-        run: python3 .github/scripts/check-workflow-policy.py
+        run: |
+          python3 .github/scripts/check-workflow-policy.py
+          python3 -m unittest discover -s .github/scripts -p 'test_*.py'
       - id: filter
         name: Work out which areas the change touches
         env:

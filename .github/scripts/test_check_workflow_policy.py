@@ -44,23 +44,25 @@ def download(**inputs):
     return f'      - uses: actions/download-artifact@{SHA}\n        with:\n{lines}'
 
 
-def problems(*jobs):
+def problems(*jobs, header=HEADER):
     with tempfile.TemporaryDirectory() as root:
         path = pathlib.Path(root) / 'release.yml'
-        path.write_text(HEADER + ''.join(jobs))
+        path.write_text(header + ''.join(jobs))
         return policy.check(path)
 
 
 class KeyJobActions(unittest.TestCase):
     def test_third_party_action_beside_the_keys(self):
-        found = problems(job('publish', f'      - uses: anchore/sbom-action/download-syft@{SHA}\n' + KEY_STEP))
-        self.assertEqual(len(found), 1)
-        self.assertIn('publish holds signing key material and runs anchore/sbom-action/download-syft', found[0])
+        for action in ('anchore/sbom-action/download-syft', 'softprops/action-gh-release'):
+            with self.subTest(action=action):
+                found = problems(job('publish', f'      - uses: {action}@{SHA}\n' + KEY_STEP))
+                self.assertEqual(len(found), 1)
+                self.assertIn(f'publish holds signing key material and runs {action}', found[0])
 
-    def test_github_actions_and_the_release_uploader_beside_the_keys(self):
+    def test_github_actions_beside_the_keys(self):
         steps = (f'      - uses: actions/checkout@{SHA}\n'
                  + KEY_STEP
-                 + f'      - uses: softprops/action-gh-release@{SHA}\n')
+                 + f'      - uses: actions/upload-artifact@{SHA}\n')
         self.assertEqual(problems(job('publish', steps)), [])
 
     def test_third_party_action_in_a_job_without_keys(self):
@@ -83,6 +85,25 @@ class ArtifactsByID(unittest.TestCase):
         found = problems(job('image', download(name='signed-release'), 'id-token: write'))
         self.assertEqual(len(found), 1)
         self.assertIn('image takes an artifact by name or pattern', found[0])
+
+    def test_oidc_inherited_from_workflow_or_write_all(self):
+        top_oidc = "on:\n  push:\n    tags: ['v*']\npermissions:\n  id-token: write\njobs:\n"
+        no_perms_job = f'  image:\n    runs-on: ubuntu-latest\n    steps:\n{download(name="signed-release")}'
+        self.assertEqual(len(problems(no_perms_job, header=top_oidc)), 1)
+        # A job that explicitly restricts its own permissions does not inherit top-level id-token.
+        self.assertEqual(problems(job('report', download(name='coverage')), header=top_oidc), [])
+        write_all_job = f'  image:\n    runs-on: ubuntu-latest\n    permissions: write-all\n    steps:\n{download(name="signed-release")}'
+        self.assertEqual(len(problems(write_all_job)), 1)
+
+    def test_empty_or_misplaced_artifact_ids_rejected(self):
+        for bad in ({'artifact-ids': ''}, {'artifact-ids': "''"}, {'artifact-ids': '""'}):
+            with self.subTest(bad=bad):
+                found = problems(job('image', download(path='release', **bad), 'id-token: write'))
+                self.assertEqual(len(found), 1)
+        env_only = (f'      - uses: actions/download-artifact@{SHA}\n'
+                    '        env:\n'
+                    '          artifact-ids: 123\n')
+        self.assertEqual(len(problems(job('image', env_only, 'id-token: write'))), 1)
 
     def test_by_id(self):
         steps = download(**{'artifact-ids': '${{ needs.portable.outputs.artifact-id }}', 'path': 'release'})

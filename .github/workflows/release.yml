@@ -486,14 +486,30 @@ jobs:
           cp LICENSE THIRD_PARTY_NOTICES release/
           go build -buildvcs=false -o rmm-sign ./cmd/rmm-sign
       # The sbom job ran a downloaded program: take one regular file, by its
-      # name, and only if it parses as an SPDX document.
+      # name, bounded in size (a real release SBOM is ~200 KB; this also goes
+      # into openrmm-artifacts), and only if it parses as an SPDX document.
       - name: Take the SBOM
         run: |
           sbom="$RUNNER_TEMP/sbom"
           test "$(find "$sbom" -mindepth 1 | wc -l)" -eq 1
           test -f "$sbom/SBOM.spdx.json"
           test ! -L "$sbom/SBOM.spdx.json"
-          python3 -c 'import json, sys; doc = json.load(open(sys.argv[1])); sys.exit(0 if str(doc.get("spdxVersion", "")).startswith("SPDX-") else "not an SPDX document")' "$sbom/SBOM.spdx.json"
+          size="$(wc -c < "$sbom/SBOM.spdx.json")"
+          test "$size" -gt 0 -a "$size" -le 10485760
+          python3 -c '
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as f:
+              doc = json.load(f)
+          ok = (
+              isinstance(doc, dict)
+              and isinstance(doc.get("spdxVersion"), str)
+              and doc["spdxVersion"].startswith("SPDX-")
+              and doc.get("SPDXID") == "SPDXRef-DOCUMENT"
+              and doc.get("dataLicense") == "CC0-1.0"
+              and isinstance(doc.get("packages"), list)
+          )
+          sys.exit(0 if ok else "not an SPDX document")
+          ' "$sbom/SBOM.spdx.json"
           cp "$sbom/SBOM.spdx.json" release/
       - name: Checksums
         run: (cd release && sha256sum rmm-agent-* rmm-remote-* install.sh install.ps1 uninstall.sh SBOM.spdx.json > SHA256SUMS)
@@ -525,11 +541,6 @@ jobs:
       # own release notice was all anyone saw, on the page and on Discord.
       - name: Release notes from the CHANGELOG
         run: python3 .github/scripts/release-announcement.py notes "${GITHUB_REF_NAME#v}" > "$RUNNER_TEMP/release-notes.md"
-      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
-        with:
-          fail_on_unmatched_files: true
-          files: release/*
-          body_path: ${{ runner.temp }}/release-notes.md
       # Handed to the artifacts-image job below, which has registry access and
       # no signing key. The files are already signed; that job only packages them.
       - id: upload
@@ -539,6 +550,33 @@ jobs:
           path: release/*
           if-no-files-found: error
           retention-days: 7
+      # Uses the runner's preinstalled gh CLI rather than a third-party release
+      # action so publish runs zero third-party actions beside the signing keys
+      # and OIDC token. Handles re-runs by updating an existing release and
+      # clobbering its assets.
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(release/*)
+          test "${#files[@]}" -gt 0
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+            gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            args=(
+              "$GITHUB_REF_NAME" "${files[@]}"
+              --repo "$GITHUB_REPOSITORY"
+              --title "$GITHUB_REF_NAME"
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+              --verify-tag
+            )
+            case "$GITHUB_REF_NAME" in *-*) args+=(--prerelease) ;; esac
+            gh release create "${args[@]}"
+          fi
       # The Discord announcement: what changed (the CHANGELOG section), how to
       # upgrade, and the link. It replaces GitHub's repository webhook, whose
       # release events (one "edited" per uploaded asset) exhausted Discord's

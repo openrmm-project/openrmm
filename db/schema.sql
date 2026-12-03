@@ -1466,7 +1466,12 @@ CREATE INDEX IF NOT EXISTS idx_jobs_task_agent_created
     WHERE task_id IS NOT NULL;
 DROP INDEX IF EXISTS idx_jobs_task;
 
--- Migration 046: configurable execution timeout for scheduled tasks and jobs.
+-- Migration 046: the names a device reports, from which its hostname is chosen.
+ALTER TABLE agents
+    ADD COLUMN IF NOT EXISTS reported_hostname TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS computer_name TEXT NOT NULL DEFAULT '';
+
+-- Migration 047: configurable execution timeout for scheduled tasks and jobs.
 ALTER TABLE tasks
     ADD COLUMN IF NOT EXISTS timeout_sec INTEGER NOT NULL DEFAULT 600;
 ALTER TABLE tasks

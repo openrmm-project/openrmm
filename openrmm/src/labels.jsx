@@ -70,9 +70,17 @@ function jobTimeoutValid(value) {
   return raw !== '' && Number.isInteger(n) && n >= 5 && n <= 86400;
 }
 
+// deviceNames are every name a device is found by: the hostname shown, the
+// hostname its OS reports and a Mac's Computer Name, so a search finds a Mac
+// by either name whichever one the console shows (devices.macos_name).
+function deviceNames(d) {
+  return [...new Set([d?.hostname, d?.reported_hostname, d?.computer_name].filter(Boolean))];
+}
+
 window.auditActionLabel = auditActionLabel;
 window.auditDetailText = auditDetailText;
 window.weekdayShort = weekdayShort;
 window.fmtInterval = fmtInterval;
 window.fmtDuration = fmtDuration;
 window.jobTimeoutValid = jobTimeoutValid;
+window.deviceNames = deviceNames;

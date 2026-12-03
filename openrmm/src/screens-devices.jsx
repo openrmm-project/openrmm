@@ -142,7 +142,7 @@ function DevicesScreen({ navigate }) {
 
   const needle = q.trim().toLowerCase();
   const filtered = devices.filter((d) => {
-    if (needle && !(d.hostname.toLowerCase().includes(needle) || (d.description || '').toLowerCase().includes(needle) || (canSeeOrg && [clientName(d.site_id), siteName(d.site_id), departmentName(d.group_id)].some((name) => name !== '—' && name.toLowerCase().includes(needle))) || (d.logged_in_user || '').toLowerCase().includes(needle) || d.tags.some((tag) => tag.includes(needle)))) return false;
+    if (needle && !(window.deviceNames(d).some((name) => name.toLowerCase().includes(needle)) || (d.description || '').toLowerCase().includes(needle) || (canSeeOrg && [clientName(d.site_id), siteName(d.site_id), departmentName(d.group_id)].some((name) => name !== '—' && name.toLowerCase().includes(needle))) || (d.logged_in_user || '').toLowerCase().includes(needle) || d.tags.some((tag) => tag.includes(needle)))) return false;
     if (userF === 'with' && !d.logged_in_user) return false;
     if (userF === 'none' && d.logged_in_user) return false;
     if (osF !== 'all' && window.osFamily(d.os) !== osF) return false;
@@ -440,7 +440,7 @@ function BulkDeployModal({ open, onClose, devices, sites, clients, navigate }) {
   const ready = ids.length > 0 && (source === 'library' ? !!lib && !missing : !!script.trim()) && jobTimeoutValid(timeoutSec);
   const toggle = (id) => setSel((s) => ({ ...s, [id]: !s[id] }));
   const filtered = devices.filter((d) =>
-    (!q || d.hostname.toLowerCase().includes(q.toLowerCase()) || (d.description || '').toLowerCase().includes(q.toLowerCase())) &&
+    (!q || window.deviceNames(d).some((name) => name.toLowerCase().includes(q.toLowerCase())) || (d.description || '').toLowerCase().includes(q.toLowerCase())) &&
     (!companyF || companyOf(d) === companyF) &&
     (!siteF || d.site_id === siteF) &&
     (!deptF || d.group_id === deptF));
@@ -2322,14 +2322,16 @@ function InventoryView({ id }) {
           <InventorySection title={t('inv.storage')} icon="disk">
             <div className="space-y-2.5">
               {disks.map((dk, i) => {
-                const usedPct = Math.round((1 - dk.free_gb / dk.total_gb) * 100);
+                const usedPct = dk.used_pct != null ? dk.used_pct : dk.total_gb > 0 && dk.free_gb != null ? Math.round((1 - dk.free_gb / dk.total_gb) * 100) : null;
                 return (
                   <div key={i}>
-                    <div className="flex items-center justify-between text-[12px] mb-1"><span className="mono text-ink">{dk.mount} <span className="text-faint">{dk.fs}</span></span><span className="text-muted">{t('inv.free', { free: dk.free_gb, total: dk.total_gb })}</span></div>
-                    <progress value={usedPct} max="100" className={cx('disk-usage', usedPct > 88 ? 'bad' : usedPct > 75 ? 'warn' : '')} />
+                    {/* A long mount path shortens with an ellipsis (whole on hover) instead of leaving the card. */}
+                    <div className="flex items-center justify-between gap-3 text-[12px] mb-1"><span className="mono text-ink min-w-0 truncate" title={[dk.mount, dk.fs].filter(Boolean).join(' ')}>{dk.mount} <span className="text-faint">{dk.fs}</span></span><span className="text-muted shrink-0 whitespace-nowrap">{dk.total_gb != null && dk.free_gb != null ? t('inv.free', { free: dk.free_gb, total: dk.total_gb }) : t('inv.notReported')}</span></div>
+                    {usedPct != null && <progress value={usedPct} max="100" className={cx('disk-usage', usedPct > 88 ? 'bad' : usedPct > 75 ? 'warn' : '')} />}
                   </div>
                 );
               })}
+              {disks.length === 0 && <div className="text-[12.5px] text-faint">{t('inv.notReported')}</div>}
             </div>
           </InventorySection>
           <InventorySection title={t('inv.network')} icon="network">

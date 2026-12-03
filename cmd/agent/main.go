@@ -44,7 +44,7 @@ import (
 // release whose capabilities this source actually has: the server gates features
 // on this string, so an agent that under-reports is refused work it can do, and
 // one that over-reports is handed work it cannot.
-var agentVersion = "0.13.1"
+var agentVersion = "0.13.2"
 
 type state struct {
 	AgentID               string `json:"agent_id"`
@@ -388,6 +388,7 @@ func (a *agent) handshake(conn *websocket.Conn) error {
 	a.mu.Unlock()
 	reg := protocol.RegisterReq{
 		Hostname:        hostname,
+		ComputerName:    computerName(),
 		OS:              runtime.GOOS,
 		Arch:            runtime.GOARCH,
 		Version:         agentVersion,
@@ -1697,19 +1698,8 @@ func collectInventory() json.RawMessage {
 		data["mem_total_bytes"] = m.Total
 		data["mem_used_percent"] = inventoryPercent(m.UsedPercent)
 	}
-	if parts, err := disk.Partitions(false); err == nil {
-		var disks []map[string]any
-		for _, p := range parts {
-			if u, err := disk.Usage(p.Mountpoint); err == nil {
-				disks = append(disks, map[string]any{
-					"mount":        p.Mountpoint,
-					"fstype":       p.Fstype,
-					"total_bytes":  u.Total,
-					"used_percent": inventoryPercent(u.UsedPercent),
-				})
-			}
-		}
-		data["disks"] = disks
+	if vols, err := storageVolumes(context.Background()); err == nil {
+		data["disks"] = inventoryDisks(vols)
 	}
 	data["hardware"] = collectHardware()
 	data["network_interfaces"] = collectNetwork()

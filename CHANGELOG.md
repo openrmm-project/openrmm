@@ -17,7 +17,7 @@ tag.
   their timeout onto every scheduled and manual **Run now** job. Updated agents
   enforce the per-job timeout and append `[timed out after <duration>]` to
   `stderr` when exceeded, while older agents ignore the new `timeout_sec` wire
-  field and degrade gracefully to the historical 10-minute limit. Migration 046
+  field and degrade gracefully to the historical 10-minute limit. Migration 047
   adds `timeout_sec` to `tasks` and `jobs`.
   - An explicit `null`, a fraction, a string or a value outside the range is
     refused with **400** everywhere, never turned into the default. The console
@@ -42,6 +42,91 @@ tag.
 
 ### Fixed
 
+- **Editing a task that carries its own script no longer empties it.** Saving
+  such a task in the console (an AI proposal, or one created through the API)
+  sent no script and reset its shell to bash. The editor now keeps both and
+  shows the script. An AI-proposed task can no longer be switched on from the
+  editor; that goes through its review, which shows the script in full.
+- **AI Chat and MCP see the error output of a job the agent stopped.** Output
+  beginning with `[t`, `[f` or `[n`, such as `[timed out after 10m0s]` or
+  `[the agent stopped while this job was running…]`, was taken for cut-off JSON
+  and hidden from the assistant as "incomplete structured data".
+
+## [0.13.2] - 2026-12-03
+
+### Added
+
+- **Choose how Macs are named.** On some networks a Mac's hostname is a name
+  the network gives it (reported: `imac.localdomain` on a UniFi network), not
+  the name set on the Mac. A new setting, **Users & Settings → Configuration
+  → Devices → macOS device name**, names Macs by the hostname their OS reports
+  (the default, as before) or by the **Computer Name** set on the Mac.
+  Changing it renames every Mac at once. The console keeps one Hostname
+  column, and device search finds a Mac by either name. Opening a Mac in
+  MeshCentral by hostname keeps using the hostname its OS reports. Thanks to
+  ryantgrimes for raising it in
+  [#335](https://github.com/openrmm-project/openrmm/pull/335)
+  ([#340](https://github.com/openrmm-project/openrmm/pull/340)).
+  - Needs the agent update: an older agent does not report the Computer Name,
+    and its Mac keeps its hostname. Migration 046 adds the reported names.
+
+### Security
+
+- **The release's SBOM is made away from the signing keys.** Syft, which
+  writes the SBOM, is a program the release workflow downloads when it runs.
+  It ran in the job that signs the release, where a compromised Syft release
+  could have read the signing keys and requested the job's OIDC token. It now
+  runs in a job of its own, with no secrets and a read-only token. The signing
+  job takes from it only a size-bounded file named `SBOM.spdx.json` that parses
+  as SPDX, takes the binaries by the IDs they were uploaded under (so an
+  artifact replaced under the same name is refused), and publishes via the
+  runner's `gh` CLI instead of a third-party release action. The workflow
+  policy check now keeps all third-party actions out of jobs that hold signing
+  keys ([#344](https://github.com/openrmm-project/openrmm/pull/344)).
+- **MCP server library updated to 1.9.0.** The MCP endpoint is built on the
+  official Go SDK, `modelcontextprotocol/go-sdk`, now 1.9.0: it bounds more
+  peer-controlled input and follows the MCP specification more strictly
+  (standard JSON-RPC error codes). The tools and their answers are unchanged
+  ([#343](https://github.com/openrmm-project/openrmm/pull/343)).
+- **Release workflow: `anchore/sbom-action/download-syft` 0.24.4** (Syft
+  1.57.2), which builds the release's SBOM. The pinned commit matches the
+  upstream `v0.24.4` tag. It runs only in CI
+  ([#342](https://github.com/openrmm-project/openrmm/pull/342)).
+
+### Changed
+
+- **Consistent Hostname headers and device Description in Reports.** The
+  reports and patch compliance tables now label the hostname column the same
+  way as the device list ("Hostname" instead of "Host") in every console
+  language. The software, hardware and agents reports also add a Description
+  column right after the hostname: the text an operator gives a device in its
+  Notes tab, already shown in the device list. Report search and the console's
+  CSV download include it, and the streamed CSV export (`export_inventory`)
+  adds `description` as its last column
+  ([#339](https://github.com/openrmm-project/openrmm/pull/339)).
+
+### Fixed
+
+- **The device inventory's Storage card shows disks, inside its box.** macOS
+  reports every mount, and the card listed them all: the long path of an
+  internal asset volume pushed the text out of the card, device and automount
+  file systems (`devfs`, `autofs`) showed 0 GB with an empty bar, and the
+  system's own APFS volumes (`/System/Volumes/Preboot`, `VM`, `Update`, `Data`)
+  repeated the startup disk's numbers. On a Mac the card now shows the startup
+  disk once, as `/`, and external volumes under `/Volumes`, as Finder does.
+  On Linux, the read-only `squashfs` image of every installed snap
+  (`/snap/<name>/<revision>`) no longer shows as a full disk. With an older
+  agent, the raw JSON view keeps every mount. On every OS, a long mount path
+  ends in an ellipsis (whole on hover), and a volume under 10 GB shows one
+  decimal (`0.5 GB`) instead of `0 GB`. The console filter works with every
+  agent version.
+  - The updated agent no longer reports these mounts at all, in the inventory
+    and in the `disk` device query (AI chat and MCP `query_device`): on a Mac
+    it skips volumes flagged hidden from Finder (`nobrowse`) and under
+    `/System/`, keeping `/`; everywhere it skips `devfs`, `autofs` and
+    `squashfs`, and a mount with no size. It no longer reads the usage of an
+    automount point, which could make the system mount it
+    ([#341](https://github.com/openrmm-project/openrmm/pull/341)).
 - **The scheduler no longer slows down as job history grows.** Every 30
   seconds it looks up, for each task on each connected device, when the task
   last ran there. That lookup read every job the task had ever created, on
@@ -53,16 +138,27 @@ tag.
   - Upgrade: the migration builds the index over the `jobs` table once, when
     the server starts; job writes wait while it runs. It took 5 seconds for 6
     million jobs (2.2 GB) on that VM. The index takes about 40 bytes per task
-    run.
-- **Editing a task that carries its own script no longer empties it.** Saving
-  such a task in the console (an AI proposal, or one created through the API)
-  sent no script and reset its shell to bash. The editor now keeps both and
-  shows the script. An AI-proposed task can no longer be switched on from the
-  editor; that goes through its review, which shows the script in full.
-- **AI Chat and MCP see the error output of a job the agent stopped.** Output
-  beginning with `[t`, `[f` or `[n`, such as `[timed out after 10m0s]` or
-  `[the agent stopped while this job was running…]`, was taken for cut-off JSON
-  and hidden from the assistant as "incomplete structured data".
+    run ([#337](https://github.com/openrmm-project/openrmm/pull/337)).
+- **The quick start's first-admin step works with the console allow-list.**
+  Step 4 of `deploy/QUICKSTART.md` sent the bootstrap request to the console's
+  name, through Caddy. With `CONSOLE_ALLOWED_RANGES` set to an office range, as
+  step 2 recommends, Caddy refused it with 403. The request comes from the
+  server itself, and Caddy sees the server's own address over IPv4, or the
+  Docker network's gateway over IPv6 and loopback. Step 4 now goes to the
+  console's local port, `127.0.0.1:9443`, which also answers before the
+  certificates are ready. Troubleshooting covers both 403 answers, and step 2
+  asks for the office's IPv6 prefix too
+  ([#338](https://github.com/openrmm-project/openrmm/pull/338)).
+
+### Upgrade notes
+
+- Database migrations `045` (`task_last_run_index`) and `046`
+  (`macos_device_name`) apply automatically when the server starts. `045`
+  builds an index over the `jobs` table once, and job writes wait while it
+  runs: 5 seconds for 6 million jobs on a 3-vCPU VM.
+- Update the agents to `0.13.2` (they self-update from `/dl/`). The Computer
+  Name option and the agent's storage filter need it; the console's Storage
+  fix works with every agent. The native remote component is unchanged.
 
 ## [0.13.1] - 2026-11-28
 

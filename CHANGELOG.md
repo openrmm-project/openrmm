@@ -6,6 +6,19 @@ tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **MCP consumers behind one gateway no longer drain a shared rate limit.** The
+  MCP endpoint allowed a hard-coded 60 requests a minute per client address,
+  applied before authentication. Every consumer behind an aggregating gateway
+  (for example LiteLLM) arrives from the same address, and one proxied tool call
+  costs about three requests (`initialize`, `notifications/initialized`,
+  `tools/call`), so roughly 20 calls a minute across the whole fleet answered
+  `429` and the gateway reported a dropped MCP session. The budget now belongs to
+  the bearer token (`RMM_MCP_RATE_LIMIT`, default 600 a minute), applied after
+  authentication, with a per-address flood net in front of it
+  (`RMM_MCP_IP_RATE_LIMIT`, default 2400 a minute).
+
 ## [0.13.2] - 2026-12-03
 
 ### Added

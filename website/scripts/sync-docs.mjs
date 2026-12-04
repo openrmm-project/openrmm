@@ -67,7 +67,7 @@ const GROUPS = [
   ]],
 ];
 
-const BANNER = 'Rather not run it yourself? <a href="https://openrmm.io/#planos">OpenRMM Cloud</a> hosts it for you.';
+const BANNER = 'Rather not run it yourself? <a href="https://openrmm.io/#pricing">OpenRMM Cloud</a> hosts it for you.';
 
 // Every guide: the ones placed above, then any other docs/*.md under "More".
 const pages = [];

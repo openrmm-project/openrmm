@@ -8,6 +8,7 @@ import (
 
 	"github.com/p1ngu/rmm/internal/models"
 	"github.com/p1ngu/rmm/internal/protocol"
+	"github.com/p1ngu/rmm/internal/store"
 )
 
 func decodeDispatchedJob(t *testing.T, frames [][]byte) protocol.JobMsg {
@@ -152,5 +153,53 @@ func TestRedispatchOfSentJobDoesNotFailIt(t *testing.T) {
 	s.dispatch(ctx, &pending)
 	if got := st.jobs["j-pending"].Status; got != models.JobFailed {
 		t.Fatalf("undeliverable pending job status = %q, want %q", got, models.JobFailed)
+	}
+}
+
+func TestStartAutonomousCapsTimeoutAt10Minutes(t *testing.T) {
+	ctx := context.Background()
+	scriptID := "sc-1"
+
+	// Allowed: omitted (0 -> 600), shorter (120), and exact cap (600).
+	for _, tc := range []struct {
+		in   int
+		want int
+	}{
+		{0, models.DefaultJobTimeoutSec},
+		{120, 120},
+		{models.MaxAutonomousJobTimeoutSec, models.MaxAutonomousJobTimeoutSec},
+	} {
+		st := &autonomousFakeStore{fakeStore: newFakeStore()}
+		sender := &recordingSender{}
+		svc := New(st, sender)
+		j, err := svc.StartAutonomous(ctx, &models.Job{
+			AgentID: "a1", Type: models.JobRunScript, Shell: models.ShellBash, Script: "echo ok",
+			TimeoutSec: tc.in, Autonomy: models.AutonomyPreapproved, ScriptID: &scriptID,
+		}, "pre-approved by admin (hash 0123456789ab)", "0123456789ab", store.AutonomyLimits{})
+		if err != nil {
+			t.Fatalf("StartAutonomous(timeout=%d) error = %v", tc.in, err)
+		}
+		if j.TimeoutSec != tc.want {
+			t.Fatalf("StartAutonomous(timeout=%d) TimeoutSec = %d, want %d", tc.in, j.TimeoutSec, tc.want)
+		}
+		if got := decodeDispatchedJob(t, sender.sent["a1"]); got.TimeoutSec != tc.want {
+			t.Fatalf("dispatched TimeoutSec = %d, want %d", got.TimeoutSec, tc.want)
+		}
+	}
+
+	// Refused: anything above 600s must go through human approval, never autonomous dispatch.
+	for _, over := range []int{models.MaxAutonomousJobTimeoutSec + 1, 7200, models.MaxJobTimeoutSec} {
+		st := &autonomousFakeStore{fakeStore: newFakeStore()}
+		sender := &recordingSender{}
+		svc := New(st, sender)
+		if _, err := svc.StartAutonomous(ctx, &models.Job{
+			AgentID: "a1", Type: models.JobRunScript, Shell: models.ShellBash, Script: "echo long",
+			TimeoutSec: over, Autonomy: models.AutonomyPreapproved, ScriptID: &scriptID,
+		}, "pre-approved by admin (hash 0123456789ab)", "0123456789ab", store.AutonomyLimits{}); err == nil {
+			t.Errorf("StartAutonomous(timeout=%d) unexpectedly succeeded", over)
+		}
+		if len(sender.sent["a1"]) != 0 {
+			t.Errorf("StartAutonomous(timeout=%d) dispatched %d frames on refusal", over, len(sender.sent["a1"]))
+		}
 	}
 }

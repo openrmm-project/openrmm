@@ -291,6 +291,9 @@ func (s *Service) StartAutonomous(ctx context.Context, j *models.Job, basis, rel
 	if err != nil {
 		return nil, err
 	}
+	if timeout > models.MaxAutonomousJobTimeoutSec {
+		return nil, fmt.Errorf("autonomous jobs may not exceed %d seconds", models.MaxAutonomousJobTimeoutSec)
+	}
 	j.TimeoutSec = timeout
 	j.Status = models.JobPending
 	j.RequiresApproval = false

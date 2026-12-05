@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -13,7 +14,7 @@ func TestAIToolSchemasExposeJobTimeout(t *testing.T) {
 	for _, tool := range Tools() {
 		byName[tool.Function.Name] = tool
 	}
-	for _, name := range []string{"propose_script", "propose_bulk_deploy", "propose_task", "propose_policy"} {
+	for _, name := range []string{"propose_script", "propose_bulk_deploy", "propose_task", "propose_policy", "run_preapproved_action"} {
 		tool, ok := byName[name]
 		if !ok {
 			t.Fatalf("tool %q not found", name)
@@ -141,5 +142,26 @@ func TestJobForModelIncludesTimeoutSec(t *testing.T) {
 	out := jobForModel(&models.Job{ID: "j1", AgentID: "a1", Type: models.JobRunScript, Shell: "bash", Script: "echo", TimeoutSec: 3600})
 	if out["timeout_sec"] != 3600 {
 		t.Fatalf("jobForModel timeout_sec = %v, want 3600", out["timeout_sec"])
+	}
+}
+
+func TestRunPreapprovedActionInvalidTimeoutRejected(t *testing.T) {
+	ctx := context.Background()
+	tc := ToolContext{Actor: "alice"}
+	for _, field := range []string{
+		`,"timeout_sec":null`,
+		`,"timeout_sec":0`,
+		`,"timeout_sec":-1`,
+		`,"timeout_sec":4`,
+		`,"timeout_sec":86401`,
+		`,"timeout_sec":"600"`,
+		`,"TIMEOUT_SEC":0`,
+		`,"timeout_sec":60,"TIMEOUT_SEC":7200`,
+	} {
+		raw := json.RawMessage(`{"agent_id":"a1","script_id":"s1"` + field + `}`)
+		res := runPreapprovedAction(ctx, tc, raw)
+		if !strings.Contains(res.Output, `"error"`) || !strings.Contains(res.Output, "timeout_sec") {
+			t.Errorf("runPreapprovedAction(%s) = %s, want timeout_sec error", field, res.Output)
+		}
 	}
 }

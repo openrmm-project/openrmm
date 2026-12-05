@@ -222,9 +222,10 @@ const (
 // Job execution timeout bounds, shared by scheduled tasks, ad-hoc jobs, bulk
 // deployments, API validation, AI/MCP tools, and the agent.
 const (
-	DefaultJobTimeoutSec = 600   // 10 minutes (historical agent default)
-	MinJobTimeoutSec     = 5     // 5 seconds
-	MaxJobTimeoutSec     = 86400 // 24 hours
+	DefaultJobTimeoutSec       = 600   // 10 minutes (historical agent default)
+	MaxAutonomousJobTimeoutSec = 600   // 10 minutes: longer AI runs always require human approval
+	MinJobTimeoutSec           = 5     // 5 seconds
+	MaxJobTimeoutSec           = 86400 // 24 hours
 )
 
 // ValidateJobTimeout enforces the allowed bounds on an explicitly supplied

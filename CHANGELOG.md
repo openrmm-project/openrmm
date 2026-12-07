@@ -29,6 +29,12 @@ tag.
     rounded to whole minutes, including where a job or task is approved.
   - **Run now** on a task is audited as `task.start`, with who ran it and the
     timeout. `task.approve` and `job.autonomous` record the timeout too.
+- Client/Site alert email recipient settings with explicit inheritance or
+  replacement, scoped existing-account selection and conflict-safe audited saves.
+  New incidents capture their route for consistent recovery notifications; current
+  recipient rights are still enforced before delivery. Migration 048 preserves
+  automatic behavior for existing incidents. Upgrade all server/worker instances
+  together before configuring routes.
 
 ### Changed
 

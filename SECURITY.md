@@ -76,8 +76,8 @@ designed defense-first. This summarizes the posture; details live in
   enrollment tokens, TOTP setup secrets and recovery codes are intentionally
   returned once by their creation endpoints.
 - **Rate limiting** per IP on auth (10/min) and the API (600/min, tunable via
-  `RMM_API_RATE_LIMIT`), and on MCP per bearer token (600/min, `RMM_MCP_RATE_LIMIT`)
-  behind a per-IP flood net (2400/min, `RMM_MCP_IP_RATE_LIMIT`), to blunt
+  `RMM_API_RATE_LIMIT`), and on MCP per bearer token (300/min, `RMM_MCP_RATE_LIMIT`)
+  behind a per-IP flood net (600/min, `RMM_MCP_IP_RATE_LIMIT`), to blunt
   brute-force and token-guessing.
 - **Resource caps** against memory-exhaustion: API/MCP request bodies are
   capped at 1 MiB, and the agent/relay WebSockets cap per-message reads

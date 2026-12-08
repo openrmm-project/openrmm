@@ -360,8 +360,8 @@ exposes no secrets).
   agent/relay WebSockets cap per-message reads (8 MiB / 32 MiB via
   `SetReadLimit`) — a single peer can't force an unbounded allocation.
 - **Rate limiting** (`httprate`): 10/min per IP on `/api/auth/*` (anti
-  brute-force); on `/mcp`, a per-IP flood net of 2400/min
-  (`RMM_MCP_IP_RATE_LIMIT`) in front of auth and then a budget of 600/min per
+  brute-force); on `/mcp`, a per-IP flood net of 600/min
+  (`RMM_MCP_IP_RATE_LIMIT`) in front of auth and then a budget of 300/min per
   bearer token (`RMM_MCP_RATE_LIMIT`), so consumers that share one gateway
   address do not spend each other's budget; and a safety net across the authenticated API
   (anti token-guessing) that defaults to 600/min and is tunable via

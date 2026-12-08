@@ -15,9 +15,11 @@ tag.
   costs about three requests (`initialize`, `notifications/initialized`,
   `tools/call`), so roughly 20 calls a minute across the whole fleet answered
   `429` and the gateway reported a dropped MCP session. The budget now belongs to
-  the bearer token (`RMM_MCP_RATE_LIMIT`, default 600 a minute), applied after
+  the bearer token (`RMM_MCP_RATE_LIMIT`, default 300 a minute), applied after
   authentication, with a per-address flood net in front of it
-  (`RMM_MCP_IP_RATE_LIMIT`, default 2400 a minute).
+  (`RMM_MCP_IP_RATE_LIMIT`, default 600 a minute). A gateway that carries many
+  consumers can raise the per-address net, ideally with `RMM_MCP_ALLOWED_IPS`
+  set to the gateway's address.
 
 ## [0.13.2] - 2026-12-03
 

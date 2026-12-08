@@ -49,9 +49,13 @@ const (
 	// notifications/initialized + tools/call), so ~20 calls/min of aggregate
 	// traffic drained the fleet's shared bucket — OpenRMM answered 429 and the
 	// gateway reported a dropped session. The budget belongs to the consumer
-	// (bearer token), with a high per-IP safety net in front of auth.
-	defaultMCPTokenRateLimit = 600  // per consumer token, per minute
-	defaultMCPIPRateLimit    = 2400 // per source address, per minute (flood net)
+	// (bearer token), with a per-IP safety net in front of auth. The net stays
+	// at the API's default: /mcp can be public for cloud connectors, and every
+	// request that reaches auth with an unknown token costs database lookups.
+	// A gateway that needs more raises RMM_MCP_IP_RATE_LIMIT, ideally with
+	// RMM_MCP_ALLOWED_IPS set to its address.
+	defaultMCPTokenRateLimit = 300 // per consumer token, per minute
+	defaultMCPIPRateLimit    = 600 // per source address, per minute (flood net)
 	// The general API limit is per-IP and tunable via RMM_API_RATE_LIMIT
 	// (config.APIRateLimit, default 600) — see s.apiRateLimit().
 )
@@ -681,7 +685,7 @@ func (s *Server) apiRateLimit() int {
 }
 
 // mcpTokenRateLimit is the per-minute request budget for one MCP consumer.
-// Env: RMM_MCP_RATE_LIMIT (default 600).
+// Env: RMM_MCP_RATE_LIMIT (default 300).
 func (s *Server) mcpTokenRateLimit() int {
 	if s.cfg.MCPRateLimit > 0 {
 		return s.cfg.MCPRateLimit
@@ -690,7 +694,7 @@ func (s *Server) mcpTokenRateLimit() int {
 }
 
 // mcpIPRateLimit is the per-source-address safety net in front of auth.
-// Env: RMM_MCP_IP_RATE_LIMIT (default 2400).
+// Env: RMM_MCP_IP_RATE_LIMIT (default 600).
 func (s *Server) mcpIPRateLimit() int {
 	if s.cfg.MCPIPRateLimit > 0 {
 		return s.cfg.MCPIPRateLimit
@@ -723,15 +727,9 @@ func (s *Server) mcpTokenKey(r *http.Request) (string, error) {
 // rateLimit returns a per-IP rate-limiting middleware. The key respects the
 // trusted-proxy setting so it works both directly and behind a reverse proxy.
 func (s *Server) rateLimit(perMinute int) func(http.Handler) http.Handler {
-	return httprate.Limit(
-		perMinute, time.Minute,
-		httprate.WithKeyFuncs(func(r *http.Request) (string, error) {
-			return clientIP(r, s.cfg.TrustProxyHeaders), nil
-		}),
-		httprate.WithLimitHandler(func(w http.ResponseWriter, _ *http.Request) {
-			writeErr(w, http.StatusTooManyRequests, "rate limit exceeded; slow down")
-		}),
-	)
+	return s.rateLimitByKey(perMinute, func(r *http.Request) (string, error) {
+		return clientIP(r, s.cfg.TrustProxyHeaders), nil
+	})
 }
 
 // cors adds CORS headers so a browser frontend (served from another origin) can

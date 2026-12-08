@@ -362,6 +362,15 @@ func assertCurrentMigrationState(t *testing.T, st *Store) {
 	if oldTaskIndex != nil {
 		t.Fatal("idx_jobs_task is still there after migration 045")
 	}
+	// Tasks that run on check failure (#350).
+	assertColumnExists(t, st, "tasks", "trigger_cooldown_sec")
+	var triggers, runs *string
+	if err := st.pool.QueryRow(ctx, `SELECT to_regclass('task_check_triggers')::text, to_regclass('task_check_runs')::text`).Scan(&triggers, &runs); err != nil {
+		t.Fatalf("check the check-failure task tables: %v", err)
+	}
+	if triggers == nil || runs == nil {
+		t.Fatal("the check-failure task tables were not created")
+	}
 }
 
 func assertColumnExists(t *testing.T, st *Store, table, column string) {

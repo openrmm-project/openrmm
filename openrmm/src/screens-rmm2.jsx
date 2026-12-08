@@ -695,7 +695,8 @@ function PolicyDetail({ policy, onClose, onSaved }) {
   // An AI proposal awaiting review stays where it was proposed.
   const allChecksQ = useQuery(['checks-attachable'], () => canChecks ? api.listChecks() : Promise.resolve({ checks: [] }), { invalidateOn: ['checks'] });
   const allTasksQ = useQuery(['tasks-attachable'], () => canTasks ? api.listTasks() : Promise.resolve({ tasks: [] }), { invalidateOn: ['tasks'] });
-  const attachable = (items) => (items || []).filter((x) => !awaitingReview(x) && !(x.attachments || []).some((a) => a.policy_id === policy.id));
+  // A task that runs on check failure has no targets, so a policy cannot include it.
+  const attachable = (items) => (items || []).filter((x) => !awaitingReview(x) && x.schedule_kind !== 'on_check_failure' && !(x.attachments || []).some((a) => a.policy_id === policy.id));
   const includeExisting = async (kind, id) => {
     if (!id) return;
     try {

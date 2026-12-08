@@ -77,6 +77,13 @@ type Service struct {
 	cfg      *config.Config
 }
 
+// checkRunStore is implemented by the PostgreSQL store, for tasks that run on
+// check failure.
+type checkRunStore interface {
+	LinkCheckRunJob(ctx context.Context, runID, jobID string) error
+	CheckRunForJob(ctx context.Context, jobID string) (*models.TaskCheckRun, error)
+}
+
 // scriptVariableStore is implemented by the PostgreSQL store. Fakes used by
 // unit tests are not, and then a job carries no variables.
 type scriptVariableStore interface {
@@ -458,11 +465,35 @@ func (s *Service) RunAutomated(ctx context.Context, agentID, shell, script, desc
 // RunAutomatedWithTimeout is RunAutomated with an explicit per-job execution
 // timeout (normalized against 5..86400s, defaulting to 600s when 0).
 func (s *Service) RunAutomatedWithTimeout(ctx context.Context, agentID, shell, script, description string, taskID *string, timeoutSec int, library ...*models.Script) (*models.Job, error) {
+	return s.runAutomated(ctx, agentID, shell, script, description, taskID, timeoutSec, firstScript(library), "")
+}
+
+// RunForCheckRun is RunAutomatedWithTimeout for a task that runs on check
+// failure: the job is linked to its run before it is sent, so its dispatch
+// carries the check's RMM_CHECK_* variables.
+func (s *Service) RunForCheckRun(ctx context.Context, agentID, shell, script, description string, taskID *string, timeoutSec int, library *models.Script, runID string) (*models.Job, error) {
+	if runID == "" {
+		return nil, fmt.Errorf("check run is required")
+	}
+	if _, ok := s.store.(checkRunStore); !ok {
+		return nil, fmt.Errorf("check runs are not available")
+	}
+	return s.runAutomated(ctx, agentID, shell, script, description, taskID, timeoutSec, library, runID)
+}
+
+func firstScript(library []*models.Script) *models.Script {
+	if len(library) > 0 {
+		return library[0]
+	}
+	return nil
+}
+
+func (s *Service) runAutomated(ctx context.Context, agentID, shell, script, description string, taskID *string, timeoutSec int, library *models.Script, checkRunID string) (*models.Job, error) {
 	timeout, err := models.NormalizeJobTimeout(timeoutSec)
 	if err != nil {
 		return nil, err
 	}
-	if len(library) > 0 && library[0] != nil && library[0].Pending {
+	if library != nil && library.Pending {
 		return nil, ErrScriptPending
 	}
 	if !models.SupportedShell(shell) {
@@ -490,8 +521,8 @@ func (s *Service) RunAutomatedWithTimeout(ctx context.Context, agentID, shell, s
 		CreatedBy:        "scheduler",
 		TaskID:           taskID,
 	}
-	if len(library) > 0 && library[0] != nil {
-		sc := library[0]
+	if library != nil {
+		sc := library
 		if len(sc.Params) > 0 {
 			return nil, fmt.Errorf("scheduled library scripts cannot require interactive parameters")
 		}
@@ -505,7 +536,16 @@ func (s *Service) RunAutomatedWithTimeout(ctx context.Context, agentID, shell, s
 	if err != nil {
 		return nil, err
 	}
-	s.audit(ctx, "scheduler", "job.automated", j.ID, map[string]any{"agent": agentID, "host": s.hostname(ctx, agentID), "task": taskID, "shell": shell, "timeout_sec": timeout})
+	detail := map[string]any{"agent": agentID, "host": s.hostname(ctx, agentID), "task": taskID, "shell": shell, "timeout_sec": timeout}
+	if checkRunID != "" {
+		detail["check_run"] = checkRunID
+		if err := s.store.(checkRunStore).LinkCheckRunJob(ctx, checkRunID, j.ID); err != nil {
+			// Unlinked, the job would run without the check it is for.
+			_ = s.store.SetJobResult(ctx, j.ID, models.JobFailed, 2, "", "could not link the job to the check that started it")
+			return nil, fmt.Errorf("link the job to its check run: %w", err)
+		}
+	}
+	s.audit(ctx, "scheduler", "job.automated", j.ID, detail)
 	s.dispatch(ctx, j)
 	return s.store.GetJob(ctx, j.ID)
 }
@@ -988,6 +1028,25 @@ func (s *Service) attachVars(ctx context.Context, msg *protocol.JobMsg, j *model
 	env, secrets, err := vs.ResolveScriptVariables(ctx, s.cfg, j.AgentID, j.Variables)
 	if err != nil {
 		return zero, err
+	}
+	if j.TaskID != nil {
+		if runs, ok := s.store.(checkRunStore); ok {
+			run, err := runs.CheckRunForJob(ctx, j.ID)
+			switch {
+			case err == nil:
+				if env == nil {
+					env = map[string]string{}
+				}
+				for name, value := range scriptvars.CheckBuiltins(scriptvars.CheckRun{
+					CheckID: run.CheckID, CheckName: run.CheckName, CheckType: run.CheckType,
+					CheckStatus: run.CheckStatus, CheckOutput: run.CheckOutput, AlertID: run.AlertID,
+				}) {
+					env[name] = value
+				}
+			case !errors.Is(err, store.ErrNotFound):
+				return zero, err
+			}
+		}
 	}
 	if len(env) == 0 {
 		return zero, nil

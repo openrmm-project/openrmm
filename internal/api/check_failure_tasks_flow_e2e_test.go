@@ -264,9 +264,15 @@ func TestCheckFailureTaskEndToEnd(t *testing.T) {
 	result(0, "cups is active")
 	result(2, "cups is inactive again")
 	settle(job.JobID)
-	reopened, _ := json.Marshal(call(http.MethodGet, "/api/alerts?agent_id="+agentID+"&status=open", nil, http.StatusOK)["alerts"])
-	if strings.Contains(string(reopened), alertID) || !strings.Contains(string(reopened), checkID) {
-		t.Fatalf("after the recovery and a new failure, open alerts = %s", reopened)
+	// The first alert is resolved; the new failure opens a new alert that
+	// points back to it.
+	open := call(http.MethodGet, "/api/alerts?agent_id="+agentID+"&status=open", nil, http.StatusOK)["alerts"].([]any)
+	if len(open) != 1 {
+		t.Fatalf("after the recovery and a new failure, open alerts = %v, want one", open)
+	}
+	if reopened := open[0].(map[string]any); reopened["id"] == alertID || reopened["source_id"] != checkID ||
+		reopened["reopened_from"] != alertID {
+		t.Fatalf("after the recovery and a new failure, open alert = %v, want a new alert from %s", reopened, alertID)
 	}
 	entries, _, err = st.ListAudit(ctx, store.AuditFilter{Action: "task.check_failure_run", Target: taskID, Limit: 10})
 	must(err)

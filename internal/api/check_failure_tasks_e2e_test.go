@@ -44,11 +44,28 @@ func TestCheckFailureTaskAPIE2EIntegration(t *testing.T) {
 		return out.ID
 	}
 
+	// read returns the task as the list shows it: there is no GET of one task.
+	read := func(taskID, what string) string {
+		t.Helper()
+		var out struct {
+			Tasks []json.RawMessage `json:"tasks"`
+		}
+		if err := json.Unmarshal([]byte(f.expect("GET", "/api/tasks", "", 200, what)), &out); err != nil {
+			t.Fatal(err)
+		}
+		for _, raw := range out.Tasks {
+			if strings.Contains(string(raw), `"id":"`+taskID+`"`) {
+				return string(raw)
+			}
+		}
+		return ""
+	}
+
 	f.expect("POST", "/api/tasks", `{"agent_id":"`+f.a1+`",`+strings.TrimPrefix(task(onA1), "{"), 400, "a target with it")
 	f.expect("POST", "/api/tasks", task(), 400, "no check")
 	f.expect("POST", "/api/tasks", task(rule), 400, "a server rule")
 	shared := id(f.expect("POST", "/api/tasks", task(onA1, onB1), 201, "admin links checks in A and B"))
-	body := f.expect("GET", "/api/tasks/"+shared, "", 200, "read it back")
+	body := read(shared, "read it back")
 	if !strings.Contains(body, onA1) || !strings.Contains(body, onB1) || !strings.Contains(body, `"trigger_cooldown_sec":900`) {
 		t.Fatalf("task = %s", body)
 	}
@@ -57,7 +74,7 @@ func TestCheckFailureTaskAPIE2EIntegration(t *testing.T) {
 
 	// An update that leaves the trigger out keeps it.
 	f.expect("PUT", "/api/tasks/"+shared, `{"name":"Restart Spooler now","shell":"bash","script":"systemctl restart cups","schedule_kind":"on_check_failure","trigger_max_runs":5}`, 200, "rename")
-	body = f.expect("GET", "/api/tasks/"+shared, "", 200, "read the rename")
+	body = read(shared, "read the rename")
 	if !strings.Contains(body, onA1) || !strings.Contains(body, onB1) || !strings.Contains(body, `"trigger_max_runs":5`) {
 		t.Fatalf("an update without checks lost them: %s", body)
 	}
@@ -83,6 +100,9 @@ func TestCheckFailureTaskAPIE2EIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	restore = f.asUser(t, "", []string{models.PermTasksView, models.PermDevicesView}, []models.UserScope{{ScopeType: models.ScopeClient, ScopeID: other.ID}})
-	f.expect("GET", "/api/tasks/"+own, "", 404, "another company reads a task of A")
+	if read(own, "another company lists tasks") != "" {
+		t.Fatal("another company sees a task that runs only in A")
+	}
+	f.expect("GET", "/api/tasks/"+own+"/targets", "", 404, "another company reads a task of A")
 	restore()
 }

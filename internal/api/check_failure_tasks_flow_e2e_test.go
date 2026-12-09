@@ -253,10 +253,11 @@ func TestCheckFailureTaskEndToEnd(t *testing.T) {
 	if len(entries) != 1 || entries[0].Actor != "scheduler" {
 		t.Fatalf("audit = %+v", entries)
 	}
-	for _, want := range []string{`"automatic":true`, `"outcome":"started"`, job.JobID, alertID} {
-		if !strings.Contains(string(entries[0].Detail), want) {
-			t.Fatalf("audit detail %s misses %s", entries[0].Detail, want)
-		}
+	var audited map[string]any
+	must(json.Unmarshal(entries[0].Detail, &audited))
+	if audited["automatic"] != true || audited["outcome"] != models.CheckRunStarted || audited["job"] != job.JobID ||
+		audited["alert"] != alertID || audited["check"] != checkID || audited["agent"] != agentID {
+		t.Fatalf("audit detail = %s", entries[0].Detail)
 	}
 
 	// ---- It recovers, fails again within the cooldown: nothing starts ----

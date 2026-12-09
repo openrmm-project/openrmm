@@ -99,11 +99,19 @@ func TestCheckFailureTaskStorageIntegration(t *testing.T) {
 		got.TriggerCooldownSec != models.DefaultTriggerCooldownSec || got.TriggerMaxRuns != models.DefaultTriggerMaxRuns {
 		t.Fatalf("task = %+v", got)
 	}
-	// An AI proposal nobody accepted does not run, even switched on.
-	if _, err := f.st.CreateTask(f.ctx, &models.Task{Name: "Proposed fix", Shell: models.ShellPowerShell, Script: "fix",
-		ScheduleKind: models.ScheduleCheckFailure, TriggerCheckIDs: []string{f.check.ID}, Enabled: true, TimeoutSec: 60,
-		ProposedBy: "ai:assistant"}); err != nil {
+	// An AI proposal nobody accepted does not run: it is stored switched off,
+	// and the database refuses one switched on.
+	proposal := func(enabled bool) error {
+		_, err := f.st.CreateTask(f.ctx, &models.Task{Name: "Proposed fix", Shell: models.ShellPowerShell, Script: "fix",
+			ScheduleKind: models.ScheduleCheckFailure, TriggerCheckIDs: []string{f.check.ID}, Enabled: enabled, TimeoutSec: 60,
+			ProposedBy: "ai:assistant"})
+		return err
+	}
+	if err := proposal(false); err != nil {
 		t.Fatal(err)
+	}
+	if proposal(true) == nil {
+		t.Fatal("an unreviewed proposal was stored switched on")
 	}
 	if tasks, err := f.st.CheckFailureTasks(f.ctx, f.check.ID); err != nil || len(tasks) != 1 || tasks[0].ID != f.task.ID {
 		t.Fatalf("tasks for the check = %+v, %v", tasks, err)
@@ -266,7 +274,7 @@ func TestCheckLastRunTimedOutIntegration(t *testing.T) {
 	execution := func(at time.Time, status, effect string) {
 		t.Helper()
 		if _, err := f.st.pool.Exec(f.ctx, `INSERT INTO check_executions (id, check_id, agent_id, status, dispatched_at, deadline_at, timeout_effect)
-			VALUES ($1,$2,$3,$4,$5,$5 + interval '1 minute',$6)`, uuid.NewString(), f.check.ID, f.agent.ID, status, at, effect); err != nil {
+			VALUES ($1,$2,$3,$4,$5,$6,$7)`, uuid.NewString(), f.check.ID, f.agent.ID, status, at, at.Add(time.Minute), effect); err != nil {
 			t.Fatal(err)
 		}
 	}

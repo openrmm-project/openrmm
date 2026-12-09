@@ -64,6 +64,7 @@ server (`11-mcp`).
 | `fleet_summary` | `devices.view` (+ `jobs.view` for recent jobs) | read | Aggregate counts + recent jobs when allowed |
 | `inventory_report` | `reports.view` | read | Fleet inventory (software/hardware/machines) by client/site/department, scope-filtered. Defaults to `mode: summary` — counts grouped in the database (`group_by`, `match`); `mode: rows` reads records, capped at 1000 — see [15-reports](15-reports.md) |
 | `export_inventory` | `reports.view` | read | The complete inventory report as a CSV **download link** for the operator; same `report_type` and scope as `inventory_report`. The rows never pass through the model |
+| `software_catalog` | `reports.view` | read | The fleet's software with one entry per application: distinct devices, operating systems and every version in use, counted in the database. `match`, `multiple_versions` and `kind` (`application` by default; `component`, `all`) narrow it; with `name` (and `publisher`) it lists the devices behind one entry. Capped at 100 entries, 12 versions each and 500 installs, and says what it left out — see [26-software-catalog](26-software-catalog.md) |
 | `query_audit` | `audit.view` | read | Search the audit trail. Defaults to `mode: summary` (totals by actor and action family, last 7 days unless `since`/`until` are given); `mode: entries` reads records. Filters: `actor`, `action` (or family prefix), `target`. A scoped account is refused |
 | `export_audit` | `audit.view` | read | The matching audit entries as a CSV download link, same filters as `query_audit` |
 | `list_patches` | `patches.view` | read | Missing OS patches on a device (KB/advisory, classification, status) — see [16-patch-management](16-patch-management.md) |
@@ -244,9 +245,9 @@ rejected, job left awaiting approval).
 ## Report generation
 
 Reports are the model summarizing data fetched via permitted read tools:
-`fleet_summary`, `get_inventory`, `get_job_status`, or `inventory_report` when the
-principal has `reports.view`. Ask for a report in chat and the model assembles it
-from tool output.
+`fleet_summary`, `get_inventory`, `get_job_status`, or `inventory_report` and
+`software_catalog` when the principal has `reports.view`. Ask for a report in chat
+and the model assembles it from tool output.
 
 The fleet and audit tools **count in the database by default** (`mode: summary`)
 and read individual rows only when asked to, capped. When the operator wants the

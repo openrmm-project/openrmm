@@ -574,6 +574,19 @@ Two profiles; details in [20-email-notifications](20-email-notifications.md).
 Report `scope` is `client`, `site`, or `group`; an explicitly requested scope
 must be visible to the caller.
 
+## Software catalog
+
+The software inventory with one row per application instead of one per machine
+([26-software-catalog](26-software-catalog.md)).
+
+| Method | Path | Permission | Description |
+|--------|------|------------|-------------|
+| GET | `/api/software?kind=&scope=&id=` | `reports.view` | `{software, counts, coverage}`: each entry has `name`, `publisher`, `kind`, `devices` (distinct), `os[]` and `versions[]` (`{version, devices}`, highest first). `kind` is `application` (default), `component` or `all`; anything else is 400. `counts` gives the entries of each kind and `coverage` the devices in scope and how many of them have reported software |
+| GET | `/api/software/installs?name=&publisher=&kind=&scope=&id=` | `reports.view` | `{installs}`: the devices that have one entry, one row per device and version (`device_id`, `hostname`, `description`, `os`, `status`, `publisher`, `version`, `client`, `site`, `department`, `collected_at`). `name` is required and exact. `publisher` is exact when present — an empty value asks for entries that report none — and any publisher matches when it is left out. `kind` keeps the devices on which the entry is of that kind |
+
+`scope` and `id` work as in the reports, and both endpoints are filtered to the
+caller's access scope.
+
 ## Patch management
 
 | Method | Path | Permission | Description |

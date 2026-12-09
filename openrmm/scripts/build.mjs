@@ -43,6 +43,7 @@ const sources = [
   'src/screens-rmm2.jsx',
   'src/screens-reports.jsx',
   'src/screens-patches.jsx',
+  'src/screens-software.jsx',
   'src/app.jsx',
 ];
 

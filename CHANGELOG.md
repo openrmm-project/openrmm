@@ -29,6 +29,19 @@ tag.
     rounded to whole minutes, including where a job or task is approved.
   - **Run now** on a task is audited as `task.start`, with who ran it and the
     timeout. `task.approve` and `job.autonomous` record the timeout too.
+- **Software catalog: a Software tab beside Devices**
+  ([guide](docs/26-software-catalog.md)): the fleet's software inventory read by
+  application instead of by machine. Each row is one application with the number
+  of devices that have it, the operating systems it was found on and every
+  version in use, so an application that has drifted across versions stands out;
+  opening a row lists its versions and the devices behind each, and both views
+  export to CSV. Operating-system components, libraries, runtimes and drivers are
+  set apart from applications — one selector away, never dropped — and the list
+  says how many devices have sent no software inventory. `GET /api/software` and
+  `GET /api/software/installs` return the same data, and the `software_catalog`
+  AI/MCP tool answers "which versions of X are out there" with counts from the
+  database. All three need `reports.view` and respect the caller's access scope.
+  No migration and no agent update: it reads the inventory agents already send.
 
 ### Changed
 

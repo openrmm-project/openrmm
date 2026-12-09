@@ -131,6 +131,22 @@ func Tools() []Tool {
 				"scope_id":{"type":"string","description":"id of the client/site/group; required when scope_type is set"}
 			},"required":["report_type"],"additionalProperties":false}`),
 		}},
+		// The Software screen's catalog (tools_software.go). inventory_report can
+		// count one field at a time; this relates them — which versions of one
+		// application are in use, and on how many devices each.
+		{Type: "function", Function: FunctionDef{
+			Name:        "software_catalog",
+			Description: "The fleet's software as a catalog, one entry per application: how many devices have it, on which operating systems, and every version in use with its device count, highest version first. Use it for \"what do we run\", \"which versions of X are out there\" and \"what has drifted\" — an application at several versions is one some machines stopped updating. Operating-system components, libraries, runtimes and drivers are left out unless kind asks for them; on Linux that includes every package the distribution itself maintains, so pass kind=\"all\" when looking for server software installed from the distribution's own archive. Narrow with match (name or publisher) or multiple_versions. To list the DEVICES that have one application, pass name — and publisher, both exactly as an entry returned them — and read installs. coverage says how many in-scope devices have reported any software; one that has not is absent from every entry, which is not evidence that it lacks the application. Read-only.",
+			Parameters: json.RawMessage(`{"type":"object","properties":{
+				"match":{"type":"string","description":"keep entries whose name or publisher contains this text, case-insensitive, e.g. \"chrome\""},
+				"kind":{"type":"string","enum":["application","component","all"],"description":"application (default) leaves out OS components, libraries, runtimes and drivers; component lists only those; all lists both"},
+				"multiple_versions":{"type":"boolean","description":"keep only software installed at two or more versions"},
+				"name":{"type":"string","description":"list the devices that have this entry instead of the catalog: its name exactly as an entry returned it"},
+				"publisher":{"type":"string","description":"with name: the entry's publisher exactly as returned; omit to accept any publisher"},
+				"scope_type":{"type":"string","enum":["client","site","group"],"description":"optional: narrow to one client, site or department (group)"},
+				"scope_id":{"type":"string","description":"id of the client/site/group; required when scope_type is set"}
+			},"additionalProperties":false}`),
+		}},
 		{Type: "function", Function: FunctionDef{
 			Name:        "cancel_job",
 			Description: "Cancel a job: rejects it if still awaiting approval, or kills the running process on the device if it is in progress (e.g. a stuck script/download). This stops execution; it never runs anything.",
@@ -368,7 +384,7 @@ func toolPermission(name string) string {
 		return models.PermJobsView
 	case "fleet_summary":
 		return models.PermDevicesView
-	case "inventory_report", "export_inventory":
+	case "inventory_report", "export_inventory", "software_catalog":
 		return models.PermReportsView
 	case "propose_task":
 		return models.PermTasksManage
@@ -447,6 +463,8 @@ func Execute(ctx context.Context, tc ToolContext, name string, args json.RawMess
 		return jsonResult(fleetSummary(ctx, tc))
 	case "inventory_report":
 		return jsonResult(inventoryReport(ctx, tc, args))
+	case "software_catalog":
+		return jsonResult(softwareCatalogTool(ctx, tc, args))
 	case "propose_task":
 		return jsonResult(proposeTask(ctx, tc, args))
 	case "propose_check":

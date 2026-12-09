@@ -89,6 +89,11 @@ As of v0.13.2, verified end-to-end against PostgreSQL:
   export and a matching `inventory_report` AI/MCP tool — see [15-reports](15-reports.md).
   The Devices list, the machines report and the device page show who is logged
   in; the hardware report keeps the last logged-in user after they log off.
+- **Software catalog**: the same inventory read by application — one row per
+  application with the devices that have it and the versions in use, with
+  operating-system components set apart — as a **Software** tab beside Devices,
+  two REST endpoints and the `software_catalog` AI/MCP tool — see
+  [26-software-catalog](26-software-catalog.md).
 - **Patch management**: missing-patch inventory (Windows KBs, Linux advisories),
   a catalog with approval + classification and Pending/Approved/Declined lists,
   patch policies (maintenance windows, auto-approve, KB exclusions, OS/role

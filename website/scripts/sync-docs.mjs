@@ -41,6 +41,7 @@ const GROUPS = [
     ['docs/16-patch-management.md', 'patch-management', 'Update management'],
     ['docs/20-email-notifications.md', 'email-notifications', 'Email notifications'],
     ['docs/15-reports.md', 'reports', 'Reports'],
+    ['docs/26-software-catalog.md', 'software-catalog', 'Software catalog'],
     ['docs/11-mcp.md', 'mcp', 'MCP server'],
     ['docs/17-mcp-oauth.md', 'mcp-oauth', 'MCP sign-in (OAuth)'],
     ['docs/21-single-sign-on.md', 'single-sign-on', 'Single sign-on'],

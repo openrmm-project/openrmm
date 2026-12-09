@@ -20,7 +20,7 @@ model cannot change it, and a tool without a class does not run.
 
 | Class | Tools | Needs approval? |
 |---|---|---|
-| Console read | inventory, alerts, jobs, audit, reports, `list_preapproved_actions` | No |
+| Console read | inventory, alerts, jobs, audit, reports, the software catalog, `list_preapproved_actions` | No |
 | Device query | `query_device` | No, **if the role allows it** |
 | Pre-approved action | `run_preapproved_action` | No, **if the role allows it** and an administrator released the script |
 | Change | `propose_script`, bulk deploy, install/uninstall, reboot, restart service, tasks, checks, policies and patch policies, library scripts, script variables, moving or deleting devices | **Always** |

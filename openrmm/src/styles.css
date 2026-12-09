@@ -252,4 +252,11 @@
   .disk-usage::-moz-progress-bar { background: var(--brand); border-radius: 9999px; }
   .disk-usage.warn::-moz-progress-bar { background: var(--warn); }
   .disk-usage.bad::-moz-progress-bar { background: var(--bad); }
+  /* The share of an application's devices on one version. The track is the
+     line colour, not the elevated one: these bars sit in rows that take the
+     elevated background on hover, where that track would disappear. */
+  .version-share { appearance: none; height: 6px; border: 0; border-radius: 9999px; overflow: hidden; background: var(--line); }
+  .version-share::-webkit-progress-bar { background: var(--line); }
+  .version-share::-webkit-progress-value { background: var(--brand); border-radius: 9999px; }
+  .version-share::-moz-progress-bar { background: var(--brand); border-radius: 9999px; }
 }

@@ -10,6 +10,10 @@ This complements per-device inspection: use `get_inventory` (or the device
 detail screen) for **one** machine; use a report for an aggregate across a
 client/site/department.
 
+The software report has one row per package per machine. For **one row per
+application** — how many devices have it and which versions are in use — see the
+[software catalog](26-software-catalog.md), which reads the same inventory.
+
 ## Data source
 
 Each agent upserts one `inventory` row (`agent_id` PK, `data JSONB`,

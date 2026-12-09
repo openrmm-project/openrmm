@@ -48,6 +48,9 @@ func (s *Scheduler) runCheckFailureTasks(ctx context.Context, check *models.Chec
 	if len(eligible) == 0 {
 		return nil
 	}
+	if state.LastTimedOut {
+		return nil
+	}
 	timedOut, err := s.store.CheckLastRunTimedOut(ctx, check.ID, agentID)
 	if err != nil {
 		return err

@@ -88,6 +88,9 @@ func TestCheckFailureTaskAPIE2EIntegration(t *testing.T) {
 	if !strings.Contains(listed, own) || !strings.Contains(listed, shared) {
 		t.Fatalf("the restricted list misses a task whose check reaches A: %s", listed)
 	}
+	if strings.Contains(listed, onB1) {
+		t.Fatalf("the restricted list leaked out-of-scope trigger check id %s: %s", onB1, listed)
+	}
 	f.expect("PUT", "/api/tasks/"+shared, task(onA1), 403, "restricted change of a task that runs in B")
 	f.expect("DELETE", "/api/tasks/"+shared, "", 403, "restricted delete of a task that runs in B")
 	f.expect("PUT", "/api/tasks/"+own, task(onA1, onB1), 400, "restricted links a check in B")
@@ -105,4 +108,41 @@ func TestCheckFailureTaskAPIE2EIntegration(t *testing.T) {
 	}
 	f.expect("GET", "/api/tasks/"+own+"/targets", "", 404, "another company reads a task of A")
 	restore()
+
+	// A task linked to both an in-scope check and an unattached ("Not in use")
+	// check must not be editable or deletable by a restricted technician.
+	unattached, err := f.store.CreateCheck(f.ctx, &models.Check{Type: script, Name: "Unattached check",
+		Config: json.RawMessage(`{"shell":"bash","script":"exit 0"}`), Enabled: true, IntervalSec: 60, TimeoutSec: 30, FailureCount: 1, RecoveryCount: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withUnattached := id(f.expect("POST", "/api/tasks", task(onA1, unattached.ID), 201, "admin links A1 and unattached check"))
+	restore = f.asUser(t, "", []string{models.PermTasksView, models.PermTasksManage, models.PermChecksView, models.PermChecksManage, models.PermDevicesView},
+		[]models.UserScope{{ScopeType: models.ScopeClient, ScopeID: f.clientA}})
+	f.expect("PUT", "/api/tasks/"+withUnattached, task(onA1), 403, "restricted change of task with unattached check")
+	f.expect("DELETE", "/api/tasks/"+withUnattached, "", 403, "restricted delete of task with unattached check")
+	restore()
+
+	// Unreviewed AI check proposals cannot be linked to an on_check_failure task.
+	pendingCheck, err := f.store.CreateCheck(f.ctx, &models.Check{Attachments: []models.Attachment{{AgentID: &f.a1}}, Type: script, Name: "AI check",
+		Config: json.RawMessage(`{"shell":"bash","script":"exit 0"}`), Enabled: false, ProposedBy: "mcp:claude", IntervalSec: 60, TimeoutSec: 30, FailureCount: 1, RecoveryCount: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.expect("POST", "/api/tasks", task(pendingCheck.ID), 409, "link unapproved AI check proposal")
+
+	// Expanding a check that triggers an on_check_failure task requires tasks.manage.
+	restore = f.asUser(t, "", []string{models.PermChecksView, models.PermChecksManage, models.PermDevicesView}, nil)
+	f.expect("POST", "/api/checks/"+onA1+"/attachments", `{"agent_id":"`+f.b1+`"}`, 403, "attach triggered check without tasks.manage")
+	restore()
+
+	// GET /api/tasks/{id}/attachments reports the device count from linked checks.
+	attResp := f.expect("GET", "/api/tasks/"+own+"/attachments", "", 200, "task attachments reach")
+	if !strings.Contains(attResp, `"devices":1`) {
+		t.Fatalf("task attachments = %s, want devices:1", attResp)
+	}
+
+	// Switching a scheduled task with targets to on_check_failure atomically via clear_targets.
+	sched := id(f.expect("POST", "/api/tasks", `{"name":"Scheduled","shell":"bash","script":"true","schedule_kind":"interval","interval_sec":300,"agent_id":"`+f.a1+`"}`, 201, "create scheduled"))
+	f.expect("PUT", "/api/tasks/"+sched, `{"name":"Scheduled","shell":"bash","script":"true","schedule_kind":"on_check_failure","trigger_check_ids":["`+onA1+`"],"clear_targets":true}`, 200, "atomic clear_targets switch")
 }

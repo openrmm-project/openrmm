@@ -61,7 +61,23 @@ const (
 
 	MaxCheckOutputVar = 1024
 	maxCheckNameVar   = 256
+
+	// MaxTotalVariables bounds the combined environment map sent to an agent:
+	// up to 32 user variables plus 6 device built-ins and 6 check built-ins.
+	MaxTotalVariables = 44
 )
+
+// IsBuiltin reports whether name is a server-supplied RMM_* built-in variable
+// (device context or check-failure context).
+func IsBuiltin(name string) bool {
+	switch name {
+	case BuiltinAgentID, BuiltinAgentHostname, BuiltinClientID, BuiltinClientName, BuiltinSiteID, BuiltinSiteName,
+		BuiltinCheckID, BuiltinCheckName, BuiltinCheckType, BuiltinCheckStatus, BuiltinCheckOutput, BuiltinAlertID:
+		return true
+	default:
+		return false
+	}
+}
 
 // CheckRun is the check that started a task, for CheckBuiltins.
 type CheckRun struct {

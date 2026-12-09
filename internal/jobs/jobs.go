@@ -80,7 +80,7 @@ type Service struct {
 // checkRunStore is implemented by the PostgreSQL store, for tasks that run on
 // check failure.
 type checkRunStore interface {
-	LinkCheckRunJob(ctx context.Context, runID, jobID string) error
+	CreateJobForCheckRun(ctx context.Context, j *models.Job, runID string) (*models.Job, error)
 	CheckRunForJob(ctx context.Context, jobID string) (*models.TaskCheckRun, error)
 }
 
@@ -532,22 +532,34 @@ func (s *Service) runAutomated(ctx context.Context, agentID, shell, script, desc
 		j.ScriptID = &sc.ID
 		j.Variables = sc.Variables
 	}
-	j, err = s.store.CreateJob(ctx, j)
-	if err != nil {
-		return nil, err
+	var created *models.Job
+	if checkRunID != "" {
+		j.RequiresCheckVars = true
+		// Create and link the job in one transaction so DispatchPending can
+		// never observe an unlinked pending check-failure job on reconnect.
+		created, err = s.store.(checkRunStore).CreateJobForCheckRun(ctx, j, checkRunID)
+		if err != nil {
+			return nil, fmt.Errorf("create and link job for check run: %w", err)
+		}
+	} else {
+		created, err = s.store.CreateJob(ctx, j)
+		if err != nil {
+			return nil, err
+		}
 	}
+	j = created
 	detail := map[string]any{"agent": agentID, "host": s.hostname(ctx, agentID), "task": taskID, "shell": shell, "timeout_sec": timeout}
 	if checkRunID != "" {
 		detail["check_run"] = checkRunID
-		if err := s.store.(checkRunStore).LinkCheckRunJob(ctx, checkRunID, j.ID); err != nil {
-			// Unlinked, the job would run without the check it is for.
-			_ = s.store.SetJobResult(ctx, j.ID, models.JobFailed, 2, "", "could not link the job to the check that started it")
-			return nil, fmt.Errorf("link the job to its check run: %w", err)
-		}
 	}
 	s.audit(ctx, "scheduler", "job.automated", j.ID, detail)
 	s.dispatch(ctx, j)
-	return s.store.GetJob(ctx, j.ID)
+	if latest, err := s.store.GetJob(ctx, j.ID); err == nil {
+		return latest, nil
+	}
+	// Never return an error after dispatch already sent the job; doing so
+	// would let the caller mark an executing run as failed.
+	return j, nil
 }
 
 // Approve transitions an awaiting_approval job to pending and dispatches it.
@@ -1001,6 +1013,24 @@ func (s *Service) attachVars(ctx context.Context, msg *protocol.JobMsg, j *model
 	if err := scriptvars.CheckShell(j.Shell, len(j.Variables)); err != nil {
 		return zero, err
 	}
+	var checkRun *models.TaskCheckRun
+	if j.RequiresCheckVars || j.TaskID != nil {
+		if runs, ok := s.store.(checkRunStore); ok {
+			run, err := runs.CheckRunForJob(ctx, j.ID)
+			switch {
+			case err == nil:
+				checkRun = run
+			case errors.Is(err, store.ErrNotFound):
+				if j.RequiresCheckVars {
+					return zero, fmt.Errorf("the check run that started this job no longer exists")
+				}
+			default:
+				return zero, err
+			}
+		} else if j.RequiresCheckVars {
+			return zero, fmt.Errorf("check runs are not available")
+		}
+	}
 	if j.Shell == models.ShellCmd {
 		return zero, nil
 	}
@@ -1029,23 +1059,18 @@ func (s *Service) attachVars(ctx context.Context, msg *protocol.JobMsg, j *model
 	if err != nil {
 		return zero, err
 	}
-	if j.TaskID != nil {
-		if runs, ok := s.store.(checkRunStore); ok {
-			run, err := runs.CheckRunForJob(ctx, j.ID)
-			switch {
-			case err == nil:
-				if env == nil {
-					env = map[string]string{}
-				}
-				for name, value := range scriptvars.CheckBuiltins(scriptvars.CheckRun{
-					CheckID: run.CheckID, CheckName: run.CheckName, CheckType: run.CheckType,
-					CheckStatus: run.CheckStatus, CheckOutput: run.CheckOutput, AlertID: run.AlertID,
-				}) {
-					env[name] = value
-				}
-			case !errors.Is(err, store.ErrNotFound):
-				return zero, err
-			}
+	if checkRun != nil && models.AgentVersionAtLeast(a.Version, models.MinAgentVersionCheckVars) {
+		if env == nil {
+			env = map[string]string{}
+		}
+		for name, value := range scriptvars.CheckBuiltins(scriptvars.CheckRun{
+			CheckID: checkRun.CheckID, CheckName: checkRun.CheckName, CheckType: checkRun.CheckType,
+			CheckStatus: checkRun.CheckStatus, CheckOutput: checkRun.CheckOutput, AlertID: checkRun.AlertID,
+		}) {
+			env[name] = value
+		}
+		if err := scriptvars.ValidEnvironmentSize(env); err != nil {
+			return zero, err
 		}
 	}
 	if len(env) == 0 {

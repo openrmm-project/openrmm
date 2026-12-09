@@ -42,8 +42,9 @@ const hooks = () => {
 const stubs = (names) => Object.fromEntries(names.map((n) => [n, n]));
 const SERVER_RULE_TYPES = ['connectivity', 'job_failure', 'patch_failure', 'reboot_pending', 'agent_outdated'];
 const CHECKS = [
-  { id: 'c1', name: 'Spooler running', type: 'script' },
-  { id: 'c2', name: 'Disk C:', type: 'diskspace' },
+  { id: 'c1', name: 'Spooler running', type: 'script', attachments: [{ agent_id: 'a1', name: 'host-1' }], instances: [{ agent_id: 'a1' }] },
+  { id: 'c2', name: 'Disk C:', type: 'diskspace', attachments: [{ policy_id: 'p1', name: 'Servers' }], instances: [{ agent_id: 'a1' }, { agent_id: 'a2' }] },
+  { id: 'c3', name: 'Pending AI check', type: 'script', proposed_by: 'mcp:claude' },
   { id: 'r1', name: 'Job failures', type: 'job_failure' },
   { id: 'r2', name: 'Offline', type: 'connectivity' },
 ];
@@ -117,7 +118,7 @@ test('TaskEditor makes a task that runs on check failure: checks and limits inst
   }
   assert.match(text(editor.tree()), /tasks\.onFailureHint/);
   assert.match(text(editor.tree()), /tasks\.triggerVarsHint/, 'says which variables the script gets');
-  assert.deepEqual(editor.picker().props.options.map((o) => o.value), ['c1', 'c2'], 'server rules cannot be linked');
+  assert.deepEqual(editor.picker().props.options.map((o) => o.value), ['c1', 'c2'], 'server rules and unapproved AI checks cannot be linked');
 
   // Saving without a check is refused before anything is sent.
   await editor.save();
@@ -153,7 +154,7 @@ test('TaskEditor makes a task that runs on check failure: checks and limits inst
 test('TaskEditor keeps Save off while a limit is out of the range the server accepts', () => {
   const editor = editorHarness({ id: 't1', name: 'Restart Spooler', shell: 'bash', script: 'x', schedule_kind: 'on_check_failure', trigger_check_ids: ['c1'], timeout_sec: 600, enabled: true });
   assert.ok(!editor.saveButton().props.disabled);
-  for (const [field, bad] of [['cooldown', '0'], ['cooldown', '1441'], ['cooldown', ''], ['maxRuns', '0'], ['maxRuns', '101'], ['maxRuns', '']]) {
+  for (const [field, bad] of [['cooldown', '0'], ['cooldown', '1.5'], ['cooldown', '1441'], ['cooldown', ''], ['maxRuns', '0'], ['maxRuns', '2.5'], ['maxRuns', '101'], ['maxRuns', '']]) {
     const good = field === 'cooldown' ? '15' : '3';
     editor[field]().props.onChange({ target: { value: bad } });
     editor.render();
@@ -170,36 +171,36 @@ test('TaskEditor keeps Save off while a limit is out of the range the server acc
 
 test('TaskEditor loads a task that runs on check failure and saves what changed', async () => {
   const task = { id: 't1', name: 'Restart Spooler', shell: 'bash', script: 'systemctl restart cups', schedule_kind: 'on_check_failure',
-    trigger_check_ids: ['c1', 'gone'], trigger_on_warning: true, trigger_cooldown_sec: 1800, trigger_max_runs: 7, timeout_sec: 600, enabled: true, attachments: [] };
+    trigger_check_ids: ['c1', 'gone'], trigger_on_warning: true, trigger_cooldown_sec: 90, trigger_max_runs: 7, timeout_sec: 600, enabled: true, attachments: [] };
   const editor = editorHarness(task);
   assert.deepEqual(editor.chips(), ['Spooler running', 'tasks.unknownCheck'], 'a check no longer listed still shows, and can be removed');
   assert.equal(editor.warningToggle().props.checked, true);
-  assert.equal(editor.cooldown().props.value, 30);
+  assert.equal(editor.cooldown().props.value, 2);
   assert.equal(editor.maxRuns().props.value, 7);
   const removeGone = editor.find((n) => n.type === 'span' && text(n).startsWith('tasks.unknownCheck'))[0];
   walk((n) => n.type === 'button', removeGone)[0].props.onClick();
   editor.render();
   await editor.save();
   const order = editor.calls.map((c) => c[0]);
-  assert.deepEqual(order, ['syncAttachments', 'updateTask'], 'targets go first, then the update');
-  assert.deepEqual(editor.calls[0], ['syncAttachments', 'task', 't1', [], []]);
-  const body = editor.calls[1][2];
+  assert.deepEqual(order, ['updateTask'], 'an existing on_check_failure task saves in one update');
+  const body = editor.calls[0][2];
   assert.deepEqual(body.trigger_check_ids, ['c1']);
   assert.equal(body.trigger_on_warning, true);
-  assert.equal(body.trigger_cooldown_sec, 1800);
+  assert.equal(body.trigger_cooldown_sec, 90, 'untouched sub-minute cooldown is preserved without rounding');
   assert.equal(body.trigger_max_runs, 7);
+  assert.equal(body.clear_targets, undefined);
 });
 
-test('TaskEditor drops a task\'s targets before it becomes one that runs on check failure, and sends no checks when it stops being one', async () => {
+test('TaskEditor atomically clears a task\'s targets when switching to on_check_failure, and sends no checks when it stops being one', async () => {
   const scheduled = { id: 't2', name: 'Cleanup', shell: 'bash', script: 'x', schedule_kind: 'interval', interval_sec: 3600, timeout_sec: 600, enabled: true, timezone: 'UTC', attachments: [{ agent_id: 'a1' }] };
   const toFailure = editorHarness(scheduled);
   toFailure.pickKind('on_check_failure');
   toFailure.picker().props.onChange('c2');
   toFailure.render();
   await toFailure.save();
-  assert.deepEqual(toFailure.calls.map((c) => c[0]), ['syncAttachments', 'updateTask']);
-  assert.deepEqual(toFailure.calls[0], ['syncAttachments', 'task', 't2', [{ agent_id: 'a1' }], []], 'its targets are removed first');
-  assert.deepEqual(toFailure.calls[1][2].trigger_check_ids, ['c2']);
+  assert.deepEqual(toFailure.calls.map((c) => c[0]), ['updateTask'], 'single atomic update with clear_targets instead of non-atomic detach');
+  assert.equal(toFailure.calls[0][2].clear_targets, true);
+  assert.deepEqual(toFailure.calls[0][2].trigger_check_ids, ['c2']);
 
   const onFailure = { id: 't3', name: 'Restart Spooler', shell: 'bash', script: 'x', schedule_kind: 'on_check_failure', trigger_check_ids: ['c1'], timeout_sec: 600, enabled: true, attachments: [] };
   const toInterval = editorHarness(onFailure);
@@ -233,10 +234,10 @@ test('TaskEditor lists checks only for a user who may see them', async () => {
   assert.equal(denied.calls.length, 0, 'no request without checks.view');
 });
 
-test('taskSchedule names the checks a task runs for, when it knows them', () => {
+test('taskSchedule names every linked check without silently hiding unavailable ones', () => {
   const sandbox = run(taskSchedule, {});
   const task = { schedule_kind: 'on_check_failure', trigger_check_ids: ['c1', 'c2', 'gone'] };
-  assert.equal(sandbox.taskSchedule(task, { c1: 'Spooler running', c2: 'Disk C:' }), 'tasks.onFailureOf:{"checks":"Spooler running, Disk C:"}');
+  assert.equal(sandbox.taskSchedule(task, { c1: 'Spooler running', c2: 'Disk C:' }), 'tasks.onFailureOf:{"checks":"Spooler running, Disk C:, tasks.unknownCheck"}');
   assert.equal(sandbox.taskSchedule(task, {}), 'tasks.kind.on_check_failure');
   assert.equal(sandbox.taskSchedule(task), 'tasks.kind.on_check_failure');
   assert.equal(sandbox.taskSchedule({ schedule_kind: 'on_check_failure' }, { c1: 'x' }), 'tasks.kind.on_check_failure');
@@ -286,7 +287,7 @@ test('The task list says where and when a task that runs on check failure runs, 
 test('An AI proposal of a task that runs on check failure is reviewed with its checks and limits', () => {
   const src = slice(rmm, 'function ReviewRow(', '\n}\n') + '\n}\n' + taskSchedule
     + slice(rmm, '// TaskReview shows what approving a task switches on', '\n// CheckReview');
-  const sandbox = run(src, { fmtDuration: (s) => `${s}s`, scheduleZone: (z) => z || 'UTC', fmtInterval: (s) => `${s}s`, ...stubs(['CodeBlock']) });
+  const sandbox = run(src, { fmtDuration: (s) => `${s}s`, tn: (k, n) => `${k}:${n}`, scheduleZone: (z) => z || 'UTC', fmtInterval: (s) => `${s}s`, ...stubs(['CodeBlock']) });
   const rows = (tree) => Object.fromEntries(walk((n) => n.type === 'div' && n.props.className === 'flex gap-3 text-[12.5px] py-1', tree)
     .map((r) => [text(r.children[0]), text(r.children[1])]));
   const proposal = { id: 't1', name: 'Restart Spooler', shell: 'bash', script: 'systemctl restart cups', schedule_kind: 'on_check_failure',
@@ -298,6 +299,14 @@ test('An AI proposal of a task that runs on check failure is reviewed with its c
   assert.equal(shown['tasks.triggerMaxRuns'], '2');
   assert.equal('tasks.triggerOnWarning' in shown, false, 'failing only is the default and goes unsaid');
   assert.ok('tasks.triggerOnWarning' in rows(sandbox.TaskReview({ task: { ...proposal, trigger_on_warning: true }, checkNames: {} })));
+
+  // With checksById, TaskReview surfaces each linked check's scope and deduplicated blast radius, and never hides unavailable checks.
+  const checksById = { c1: CHECKS[0], c2: CHECKS[1] };
+  const blast = rows(sandbox.TaskReview({ task: { ...proposal, trigger_check_ids: ['c1', 'c2', 'gone'] }, checksById }));
+  assert.equal(blast['review.target'], 'Spooler running (host-1); Disk C: (Servers); tasks.unknownCheck — tasks.agents:2');
+  const loading = rows(sandbox.TaskReview({ task: proposal, checksById, checksLoading: true }));
+  assert.equal(loading['review.target'], 'state.loading');
+  assert.equal(loading['review.schedule'], 'state.loading');
 
   const scheduled = rows(sandbox.TaskReview({ task: { ...proposal, schedule_kind: 'interval', interval_sec: 3600 }, target: 'host-1' }));
   assert.equal(scheduled['review.target'], 'host-1');

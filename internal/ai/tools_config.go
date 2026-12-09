@@ -533,6 +533,11 @@ func listTasksTool(ctx context.Context, tc ToolContext, args json.RawMessage) (a
 			return nil, err
 		}
 		tasks[i].SingleAgentID, tasks[i].SinglePolicyID = models.SingleTarget(tasks[i].Attachments)
+		if len(tasks[i].TriggerCheckIDs) > 0 && tc.ScopeUserID != "" {
+			if tasks[i].TriggerCheckIDs, err = tc.visibleTriggerCheckIDs(ctx, tasks[i].TriggerCheckIDs); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return tasks, nil
 }

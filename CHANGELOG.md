@@ -45,7 +45,7 @@ tag.
     task. **Run now** and targets are refused.
   - The script gets `RMM_CHECK_ID`, `RMM_CHECK_NAME`, `RMM_CHECK_TYPE`,
     `RMM_CHECK_STATUS`, a one-line `RMM_CHECK_OUTPUT` (at most 1024
-    characters) and `RMM_ALERT_ID`. CMD scripts and agents before 0.11.0 do
+    characters) and `RMM_ALERT_ID`. CMD scripts and agents before 0.14.0 do
     not get them.
   - Each run, a run over the limit and a failure to start appear on the
     alert's timeline, with a link to the job. They are also audited as

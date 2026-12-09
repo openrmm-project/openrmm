@@ -22,17 +22,29 @@ func (s *Store) CheckFailureTasks(ctx context.Context, checkID string) ([]models
 
 // CheckLastRunTimedOut reports whether the latest finished run of a check on
 // a device ended in a timeout that counted as a failure: the server found no
-// result by the deadline, or the agent stopped the run at the check's timeout.
+// result by the deadline, or the agent stopped the run at the check's timeout
+// (including legacy agents that do not echo an execution id).
 // A task that runs on check failure does not start for one.
 func (s *Store) CheckLastRunTimedOut(ctx context.Context, checkID, agentID string) (bool, error) {
 	var timedOut bool
-	err := s.pool.QueryRow(ctx, `SELECT COALESCE((
-		SELECT timeout_effect=$3 FROM check_executions
-		WHERE check_id=$1 AND agent_id=$2 AND status IN ($4, $5)
-		ORDER BY dispatched_at DESC LIMIT 1), false)`,
+	err := s.pool.QueryRow(ctx, `SELECT
+		COALESCE((SELECT last_timed_out FROM check_states WHERE check_id=$1 AND agent_id=$2), false)
+		OR COALESCE((
+			SELECT timeout_effect=$3 FROM check_executions
+			WHERE check_id=$1 AND agent_id=$2 AND status IN ($4, $5)
+			ORDER BY dispatched_at DESC LIMIT 1), false)`,
 		checkID, agentID, models.TimeoutEffectCounted,
 		models.CheckExecutionCompleted, models.CheckExecutionTimedOut).Scan(&timedOut)
 	return timedOut, err
+}
+
+// CheckTriggerTasks returns every on_check_failure task linked to checkID
+// (enabled or disabled), for authorization checks when expanding a check's scope.
+func (s *Store) CheckTriggerTasks(ctx context.Context, checkID string) ([]models.Task, error) {
+	return s.queryTasks(ctx, `SELECT `+taskCols+` FROM tasks t
+		WHERE t.schedule_kind=$2
+		  AND EXISTS (SELECT 1 FROM task_check_triggers tr WHERE tr.task_id=t.id AND tr.check_id=$1)
+		ORDER BY t.created_at, t.id`, checkID, models.ScheduleCheckFailure)
 }
 
 // CheckRunClaim asks to run a task for a check that failed on a device.
@@ -76,11 +88,64 @@ func (s *Store) ClaimCheckRun(ctx context.Context, c CheckRunClaim) (*models.Tas
 		return nil, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// One decision at a time for a task, a check and a device, so the
-	// cooldown and the 24-hour count see every run started before.
-	lock := "task-check-run:" + c.TaskID + ":" + c.CheckID + ":" + c.AgentID
+	// One decision at a time per (task, agent), so two checks linked to the
+	// same task failing together on one device cannot overlap runs, and so the
+	// cooldown and 24-hour count see every prior decision.
+	lock := "task-check-run:" + c.TaskID + ":" + c.AgentID
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lock); err != nil {
 		return nil, false, err
+	}
+	// Re-check live alert status, device scope continuity, task eligibility,
+	// and in-flight jobs under the lock so a concurrent suppression, resolve,
+	// device move, or sibling check cannot slip past.
+	var alertStatus string
+	var alertScopeSince *time.Time
+	if err := tx.QueryRow(ctx, `SELECT status, agent_monitoring_scope_since FROM alerts WHERE id=$1 FOR SHARE`,
+		c.Alert.ID).Scan(&alertStatus, &alertScopeSince); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if alertStatus == models.AlertSuppressed || alertStatus == models.AlertResolved {
+		return nil, false, nil
+	}
+	var revokedAt *time.Time
+	var agentScopeSince *time.Time
+	if err := tx.QueryRow(ctx, `SELECT revoked_at, monitoring_scope_since FROM agents WHERE id=$1 FOR SHARE`,
+		c.AgentID).Scan(&revokedAt, &agentScopeSince); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if revokedAt != nil {
+		return nil, false, nil
+	}
+	if alertScopeSince != nil && (agentScopeSince == nil || !agentScopeSince.Equal(*alertScopeSince)) {
+		return nil, false, nil
+	}
+	var stillEligible bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM tasks t
+		JOIN task_check_triggers tr ON tr.task_id=t.id AND tr.check_id=$2
+		WHERE t.id=$1 AND t.enabled AND (t.proposed_by='' OR t.approved_by<>'') AND t.schedule_kind=$3
+	)`, c.TaskID, c.CheckID, models.ScheduleCheckFailure).Scan(&stillEligible); err != nil {
+		return nil, false, err
+	}
+	if !stillEligible {
+		return nil, false, nil
+	}
+	var active bool
+	if err := tx.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM jobs WHERE task_id=$1 AND agent_id=$2
+		     AND status IN ('pending','sent','running')
+		     AND updated_at > now() - make_interval(secs => GREATEST(timeout_sec, $3) + $4))`,
+		c.TaskID, c.AgentID, models.DefaultJobTimeoutSec, int(taskRunResultMargin/time.Second)).Scan(&active); err != nil {
+		return nil, false, err
+	}
+	if active {
+		return nil, false, nil
 	}
 	earlier, err := scanCheckRun(tx.QueryRow(ctx, `SELECT `+checkRunCols+` FROM task_check_runs
 		WHERE task_id=$1 AND alert_id=$2`, c.TaskID, c.Alert.ID))
@@ -92,11 +157,14 @@ func (s *Store) ClaimCheckRun(ctx context.Context, c CheckRunClaim) (*models.Tas
 	}
 	var cooling bool
 	var recent int
+	// Cooldown applies across all prior decisions (started, limit, failed) so
+	// a capped or broken task cannot flood alert_events or audit_log on a
+	// flapping check; the 24-hour cap counts only started runs.
 	if err := tx.QueryRow(ctx, `SELECT
 		COALESCE(bool_or(created_at > now() - make_interval(secs => $4)), false),
-		count(*) FILTER (WHERE created_at > now() - interval '24 hours')
+		count(*) FILTER (WHERE outcome=$5 AND created_at > now() - interval '24 hours')
 		FROM task_check_runs
-		WHERE task_id=$1 AND check_id=$2 AND agent_id=$3 AND outcome=$5
+		WHERE task_id=$1 AND check_id=$2 AND agent_id=$3
 		  AND created_at > now() - interval '24 hours' - make_interval(secs => $4)`,
 		c.TaskID, c.CheckID, c.AgentID, c.CooldownSec, models.CheckRunStarted).Scan(&cooling, &recent); err != nil {
 		return nil, false, err
@@ -134,6 +202,47 @@ func (s *Store) ClaimCheckRun(ctx context.Context, c CheckRunClaim) (*models.Tas
 func checkRunEventMetadata(run *models.TaskCheckRun, taskName string) map[string]any {
 	return map[string]any{"run_id": run.ID, "task_id": run.TaskID, "task_name": taskName,
 		"job_id": run.JobID, "outcome": run.Outcome}
+}
+
+// CreateJobForCheckRun inserts the remediation job (marked requires_check_vars)
+// and links it to its started task_check_runs row in a single transaction, so
+// DispatchPending can never observe an unlinked pending check-failure job.
+func (s *Store) CreateJobForCheckRun(ctx context.Context, j *models.Job, runID string) (*models.Job, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	j.ID = newID()
+	j.RequiresCheckVars = true
+	timeoutSec := j.TimeoutSec
+	if timeoutSec == 0 {
+		timeoutSec = models.DefaultJobTimeoutSec
+	}
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO jobs (id, agent_id, type, description, shell, script, timeout_sec, status, requires_approval, created_by, task_id, batch_id,
+		   approved_by, autonomy, script_id, params, variables, requires_check_vars)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+		j.ID, j.AgentID, j.Type, j.Description, j.Shell, j.Script, timeoutSec, j.Status, j.RequiresApproval, j.CreatedBy, j.TaskID, j.BatchID,
+		j.ApprovedBy, j.Autonomy, j.ScriptID, jobParamsJSON(j.Params), jobVariablesJSON(j.Variables), true); err != nil {
+		return nil, err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE task_check_runs SET job_id=$2 WHERE id=$1 AND outcome=$3 AND job_id IS NULL`,
+		runID, j.ID, models.CheckRunStarted)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, ErrNotFound
+	}
+	created, err := scanJob(tx.QueryRow(ctx, `SELECT `+jobCols+` FROM jobs WHERE id=$1`, j.ID))
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return created, nil
 }
 
 // LinkCheckRunJob records the job a started run created. The job's dispatch
@@ -189,15 +298,36 @@ func (s *Store) CheckRunForJob(ctx context.Context, jobID string) (*models.TaskC
 	return scanCheckRun(s.pool.QueryRow(ctx, `SELECT `+checkRunCols+` FROM task_check_runs WHERE job_id=$1`, jobID))
 }
 
-// TaskTriggerAttachments returns the attachments of the checks a task runs
-// for: where it can run, and so who may see and change it.
-func (s *Store) TaskTriggerAttachments(ctx context.Context, taskID string) ([]models.Attachment, error) {
+// TaskTriggerAttachmentsByCheck returns the linked check IDs of a task and the
+// attachments of each check individually. Keeping checks separate preserves
+// checks with zero attachments ("Not in use"), which only an unrestricted
+// administrator may manage.
+func (s *Store) TaskTriggerAttachmentsByCheck(ctx context.Context, taskID string) ([]string, map[string][]models.Attachment, error) {
 	ids, err := s.taskTriggerCheckIDs(ctx, taskID)
 	if err != nil || len(ids) == 0 {
-		return nil, err
+		return ids, map[string][]models.Attachment{}, err
 	}
 	byID, err := checkAttachmentKind.load(ctx, s.pool, ids, false)
 	if err != nil {
+		return nil, nil, err
+	}
+	return ids, byID, nil
+}
+
+// CheckAttachmentsByID loads attachments for each check ID in ids.
+func (s *Store) CheckAttachmentsByID(ctx context.Context, ids []string) (map[string][]models.Attachment, error) {
+	if len(ids) == 0 {
+		return map[string][]models.Attachment{}, nil
+	}
+	return checkAttachmentKind.load(ctx, s.pool, ids, false)
+}
+
+// TaskTriggerAttachments returns the flattened attachments of the checks a task
+// runs for. Callers deciding write authorization must use
+// TaskTriggerAttachmentsByCheck so an unattached check is never hidden.
+func (s *Store) TaskTriggerAttachments(ctx context.Context, taskID string) ([]models.Attachment, error) {
+	ids, byID, err := s.TaskTriggerAttachmentsByCheck(ctx, taskID)
+	if err != nil || len(ids) == 0 {
 		return nil, err
 	}
 	var out []models.Attachment

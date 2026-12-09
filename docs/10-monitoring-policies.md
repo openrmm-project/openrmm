@@ -243,7 +243,7 @@ accepted, never starts.
 **What the script gets.** The check, its status and a one-line copy of its last
 output reach the script as environment variables (`RMM_CHECK_ID`,
 `RMM_CHECK_NAME`, `RMM_CHECK_TYPE`, `RMM_CHECK_STATUS`, `RMM_CHECK_OUTPUT`,
-`RMM_ALERT_ID`), on agents that take script variables (0.11.0 and later) and
+`RMM_ALERT_ID`), on agents 0.14.0 and later and
 never in CMD; see [Script variables](25-script-variables.md).
 
 **Where runs show.** Each start, refusal over the limit or failure to start is
@@ -254,8 +254,12 @@ audit entry `task.check_failure_run` written by `scheduler`, marked
 **Access.** Who may see and change the task follows from its checks, as it
 would from a task's own targets: a restricted user sees it when one of its
 checks reaches a device in their scope, and changes it only when every one of
-them does, directly. Linking a check needs `checks.view` and the right to
-change that check. A policy cannot include such a task.
+them does, directly. Linking a check needs `checks.view`, the right to
+change that check, and an approved check (unreviewed AI check proposals cannot
+be linked). Attaching a check that triggers an `on_check_failure` task also
+requires `tasks.manage` and the right to manage every linked task, and policy
+activation reviews list and seal every `on_check_failure` task linked to the
+policy's checks. A policy cannot include such a task directly.
 
 ## Shared checks and tasks
 

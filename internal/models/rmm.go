@@ -393,6 +393,7 @@ type CheckState struct {
 	LastResultAt         *time.Time `json:"last_result_at,omitempty"`
 	LastDispatchAt       *time.Time `json:"last_dispatch_at,omitempty"`
 	ReconciledAt         *time.Time `json:"reconciled_at,omitempty"`
+	LastTimedOut         bool       `json:"last_timed_out,omitempty"`
 	UpdatedAt            time.Time  `json:"updated_at"`
 }
 

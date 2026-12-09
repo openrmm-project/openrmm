@@ -121,7 +121,8 @@ agents. Older agents continue running ordinary scripts without this context.
 
 A task that runs on check failure (see
 [Run on check failure](10-monitoring-policies.md#run-on-check-failure)) also gets
-the check that started it:
+the check that started it (agent **0.14.0 or later**; older agents still run the
+script without these check variables):
 
 | Variable | Value |
 | --- | --- |

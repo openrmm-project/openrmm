@@ -26,19 +26,23 @@ type checkRunJobStore struct {
 	sender     *variableSender
 }
 
-func (f *checkRunJobStore) LinkCheckRunJob(_ context.Context, runID, jobID string) error {
+func (f *checkRunJobStore) CreateJobForCheckRun(ctx context.Context, j *models.Job, runID string) (*models.Job, error) {
 	if f.linkErr != nil {
-		return f.linkErr
+		return nil, f.linkErr
 	}
 	run, ok := f.pending[runID]
 	if !ok {
-		return store.ErrNotFound
+		return nil, store.ErrNotFound
+	}
+	created, err := f.CreateJob(ctx, j)
+	if err != nil {
+		return nil, err
 	}
 	f.sentAtLink = len(f.sender.frames)
-	id := jobID
+	id := created.ID
 	run.JobID = &id
-	f.runs[jobID] = run
-	return nil
+	f.runs[id] = run
+	return created, nil
 }
 
 func (f *checkRunJobStore) CheckRunForJob(_ context.Context, jobID string) (*models.TaskCheckRun, error) {
@@ -54,6 +58,7 @@ func (f *checkRunJobStore) CheckRunForJob(_ context.Context, jobID string) (*mod
 
 func checkRunService() (*Service, *checkRunJobStore, *variableSender) {
 	svc, vs, sender := variableService()
+	vs.versions["a1"] = models.MinAgentVersionCheckVars
 	fs := &checkRunJobStore{variableStore: vs, runs: map[string]*models.TaskCheckRun{}, pending: map[string]*models.TaskCheckRun{
 		"run-1": {ID: "run-1", TaskID: "task-1", CheckID: "check-1", AgentID: "a1", AlertID: "alert-1", Outcome: models.CheckRunStarted,
 			CheckName: "Spooler running", CheckType: models.CheckScript, CheckStatus: models.CheckFailing, CheckOutput: "Spooler is stopped"},
@@ -136,8 +141,8 @@ func TestRunForCheckRunRefusesWithoutARun(t *testing.T) {
 	}
 }
 
-// A job that cannot be linked is failed, never sent: it would run without
-// the check it is for.
+// A job that cannot be linked is never created or sent: creating and linking
+// happen in one atomic transaction so reconnects never see an unlinked job.
 func TestRunForCheckRunFailsTheJobItCannotLink(t *testing.T) {
 	ctx := context.Background()
 	svc, fs, sender := checkRunService()
@@ -149,13 +154,8 @@ func TestRunForCheckRunFailsTheJobItCannotLink(t *testing.T) {
 	if len(sender.frames) != 0 {
 		t.Fatal("an unlinked job was sent")
 	}
-	if len(fs.jobs) != 1 {
-		t.Fatalf("jobs = %d, want the one failed job", len(fs.jobs))
-	}
-	for _, j := range fs.jobs {
-		if j.Status != models.JobFailed || !strings.Contains(j.Stderr, "could not link") {
-			t.Fatalf("unlinked job = %+v", j)
-		}
+	if len(fs.jobs) != 0 {
+		t.Fatalf("jobs = %d, want 0 when atomic create+link fails", len(fs.jobs))
 	}
 	if fs.hasAudit("job.automated") {
 		t.Fatal("an unlinked job was audited as started")
@@ -248,6 +248,68 @@ func TestCheckVariablesFollowTheVariableRules(t *testing.T) {
 	}
 	if msg := sentJob(t, sender.frames[0]); len(msg.Vars) != 0 {
 		t.Fatalf("an agent before %s got variables: %v", models.MinAgentVersionScriptVars, msg.Vars)
+	}
+
+	// An agent on 0.11.0..0.13.x still gets device built-ins, but NOT
+	// RMM_CHECK_* / RMM_ALERT_ID, because its varEnv rejects those names.
+	svc, fs, sender = checkRunService()
+	fs.versions["a1"] = "0.13.2"
+	if _, err := svc.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 60, nil, "run-1"); err != nil {
+		t.Fatal(err)
+	}
+	msg := sentJob(t, sender.frames[0])
+	if msg.Vars["RMM_AGENT_ID"] != "a1" {
+		t.Fatalf("0.13.2 agent lost device built-ins: %v", msg.Vars)
+	}
+	for name := range msg.Vars {
+		if strings.HasPrefix(name, "RMM_CHECK_") || name == "RMM_ALERT_ID" {
+			t.Fatalf("0.13.2 agent got unsupported check variable %s", name)
+		}
+	}
+}
+
+// If a pending check-failure job's run row disappears while the device is
+// offline (e.g. check or task deleted), dispatch fails closed instead of
+// executing the remediation script without its check context.
+func TestPendingCheckFailureJobFailsClosedIfRunDeleted(t *testing.T) {
+	ctx := context.Background()
+	svc, fs, sender := checkRunService()
+	sender.offline = true
+	task := "task-1"
+	j, err := svc.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 60, nil, "run-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Status != models.JobPending || len(sender.frames) != 0 {
+		t.Fatalf("offline job = %+v, frames = %d", j, len(sender.frames))
+	}
+	delete(fs.runs, j.ID)
+	sender.offline = false
+	svc.DispatchPending(ctx, "a1")
+	if len(sender.frames) != 0 {
+		t.Fatal("dispatched a check-failure job whose check run was deleted")
+	}
+	if got := fs.jobs[j.ID]; got.Status != models.JobFailed || !strings.Contains(got.Stderr, "no longer exists") {
+		t.Fatalf("job after deleted run = %+v", got)
+	}
+}
+
+// attachVars re-checks ValidEnvironmentSize after adding RMM_CHECK_* built-ins.
+func TestCheckBuiltinsRespectEnvironmentSizeBudget(t *testing.T) {
+	ctx := context.Background()
+	svc, fs, sender := checkRunService()
+	fs.secret = strings.Repeat("s", scriptvars.MaxEnvironmentBytes-100)
+	task := "task-1"
+	sc := &models.Script{ID: "s1", Shell: "bash", Body: "echo", Variables: []string{"BIG"}}
+	j, err := svc.RunForCheckRun(ctx, "a1", "bash", "echo", "task: x", &task, 60, sc, "run-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.frames) != 0 {
+		t.Fatal("dispatched an environment exceeding MaxEnvironmentBytes")
+	}
+	if got := fs.jobs[j.ID]; got.Status != models.JobFailed || !strings.Contains(got.Stderr, "payload budget") {
+		t.Fatalf("oversized job = %+v", got)
 	}
 }
 

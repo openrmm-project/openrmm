@@ -1572,6 +1572,15 @@ func (s *Store) UpdateCheck(ctx context.Context, c *models.Check) error {
 	if err := validateRuleOverrideTarget(ctx, tx, &target); err != nil {
 		return err
 	}
+	if models.IsServerRule(c.Type) {
+		var linked bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM task_check_triggers WHERE check_id=$1)`, c.ID).Scan(&linked); err != nil {
+			return err
+		}
+		if linked {
+			return fmt.Errorf("%w: this check triggers an on-check-failure task; unlink it from the task before changing it to a server rule", ErrConflict)
+		}
+	}
 	if len(c.Config) == 0 {
 		c.Config = []byte("{}")
 	}
@@ -1592,10 +1601,33 @@ func (s *Store) UpdateCheck(ctx context.Context, c *models.Check) error {
 	return tx.Commit(ctx)
 }
 
-// DeleteCheck removes a check.
+// DeleteCheck removes a check, disables any on_check_failure task whose sole
+// trigger was this check, and fails any still-pending check-failure jobs
+// queued for it so an offline reconnect cannot run them without check context.
 func (s *Store) DeleteCheck(ctx context.Context, id string) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM checks WHERE id=$1`, id)
-	return err
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `UPDATE tasks SET enabled=false
+		WHERE schedule_kind=$2
+		  AND id IN (SELECT task_id FROM task_check_triggers WHERE check_id=$1)
+		  AND NOT EXISTS (SELECT 1 FROM task_check_triggers o WHERE o.task_id=tasks.id AND o.check_id<>$1)`,
+		id, models.ScheduleCheckFailure); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE jobs SET status=$2, exit_code=2,
+		stderr='the check that started this job was deleted', updated_at=now()
+		WHERE status=$3 AND requires_check_vars
+		  AND id IN (SELECT job_id FROM task_check_runs WHERE check_id=$1 AND job_id IS NOT NULL)`,
+		id, models.JobFailed, models.JobPending); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM checks WHERE id=$1`, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // AddCheckResult records one execution and returns it.
@@ -1792,23 +1824,34 @@ func triggerLimits(t *models.Task) (cooldown, maxRuns int) {
 
 // replaceTaskTriggers makes a task's linked checks exactly ids.
 func replaceTaskTriggers(ctx context.Context, q dbQuerier, taskID string, ids []string) error {
-	if _, err := q.Exec(ctx, `DELETE FROM task_check_triggers WHERE task_id=$1 AND NOT (check_id::text = ANY($2::text[]))`, taskID, ids); err != nil {
+	// Handle empty/nil slice explicitly: pgx encodes []string(nil) as SQL NULL,
+	// where NOT (check_id::text = ANY(NULL::text[])) would evaluate to NULL and
+	// delete zero rows.
+	if len(ids) == 0 {
+		_, err := q.Exec(ctx, `DELETE FROM task_check_triggers WHERE task_id=$1`, taskID)
 		return err
 	}
-	if len(ids) == 0 {
-		return nil
+	seen := make(map[string]struct{}, len(ids))
+	unique := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if _, dup := seen[id]; !dup {
+			seen[id] = struct{}{}
+			unique = append(unique, id)
+		}
 	}
-	_, err := q.Exec(ctx, `INSERT INTO task_check_triggers (task_id, check_id)
+	if _, err := q.Exec(ctx, `DELETE FROM task_check_triggers WHERE task_id=$1 AND NOT (check_id::text = ANY($2::text[]))`, taskID, unique); err != nil {
+		return err
+	}
+	if _, err := q.Exec(ctx, `INSERT INTO task_check_triggers (task_id, check_id)
 		SELECT $1, id FROM checks WHERE id::text = ANY($2::text[])
-		ON CONFLICT DO NOTHING`, taskID, ids)
-	if err != nil {
+		ON CONFLICT DO NOTHING`, taskID, unique); err != nil {
 		return err
 	}
 	var linked int
 	if err := q.QueryRow(ctx, `SELECT count(*) FROM task_check_triggers WHERE task_id=$1`, taskID).Scan(&linked); err != nil {
 		return err
 	}
-	if linked != len(ids) {
+	if linked != len(unique) {
 		return fmt.Errorf("%w: a linked check does not exist", ErrNotFound)
 	}
 	return nil
@@ -1887,6 +1930,17 @@ func (s *Store) TasksForAgent(ctx context.Context, agentID string, _, _ *string)
 // UpdateTask edits a task, its linked checks included, in one transaction.
 // A task keeps its targets: one that runs on check failure must have none.
 func (s *Store) UpdateTask(ctx context.Context, t *models.Task) error {
+	return s.updateTask(ctx, t, false)
+}
+
+// UpdateTaskClearingTargets edits a task, atomically clearing any existing
+// targets when converting it to on_check_failure so a failed edit never leaves
+// a scheduled task stripped of its attachments.
+func (s *Store) UpdateTaskClearingTargets(ctx context.Context, t *models.Task) error {
+	return s.updateTask(ctx, t, true)
+}
+
+func (s *Store) updateTask(ctx context.Context, t *models.Task, clearTargets bool) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -1901,12 +1955,18 @@ func (s *Store) UpdateTask(ctx context.Context, t *models.Task) error {
 		return err
 	}
 	if t.ScheduleKind == models.ScheduleCheckFailure {
-		var targets int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM task_attachments WHERE task_id=$1`, t.ID).Scan(&targets); err != nil {
-			return err
-		}
-		if targets > 0 {
-			return fmt.Errorf("%w: remove the task's targets before it runs on check failure", ErrConflict)
+		if clearTargets {
+			if _, err := tx.Exec(ctx, `DELETE FROM task_attachments WHERE task_id=$1`, t.ID); err != nil {
+				return err
+			}
+		} else {
+			var targets int
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM task_attachments WHERE task_id=$1`, t.ID).Scan(&targets); err != nil {
+				return err
+			}
+			if targets > 0 {
+				return fmt.Errorf("%w: remove the task's targets before it runs on check failure", ErrConflict)
+			}
 		}
 	}
 	shape := *t
@@ -1930,10 +1990,24 @@ func (s *Store) UpdateTask(ctx context.Context, t *models.Task) error {
 	return tx.Commit(ctx)
 }
 
-// DeleteTask removes a task.
+// DeleteTask removes a task and fails any still-pending check-failure jobs
+// queued for it.
 func (s *Store) DeleteTask(ctx context.Context, id string) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM tasks WHERE id=$1`, id)
-	return err
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `UPDATE jobs SET status=$2, exit_code=2,
+		stderr='the task that started this job was deleted', updated_at=now()
+		WHERE status=$3 AND requires_check_vars AND task_id=$1`,
+		id, models.JobFailed, models.JobPending); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM tasks WHERE id=$1`, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // AgentIDsForPolicy resolves every agent a policy applies to, expanding its

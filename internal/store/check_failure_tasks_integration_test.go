@@ -32,7 +32,7 @@ func newCheckTaskStoreFixture(t *testing.T) *checkTaskStoreFixture {
 	t.Cleanup(cancel)
 	f := &checkTaskStoreFixture{t: t, ctx: ctx, st: newIsolatedStore(t, "check_failure_tasks", url)}
 	var err error
-	if f.agent, err = f.st.CreateAgent(ctx, "SRV-"+uuid.NewString()[:8], "windows", "amd64", "0.13.2", "hash-"+uuid.NewString(), nil, nil); err != nil {
+	if f.agent, err = f.st.CreateAgent(ctx, "SRV-"+uuid.NewString()[:8], "windows", "amd64", models.MinAgentVersionCheckVars, "hash-"+uuid.NewString(), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if f.check, err = f.st.CreateCheck(ctx, &models.Check{Attachments: models.OnAgent(&f.agent.ID), Type: models.CheckScript,
@@ -155,7 +155,8 @@ func TestCheckFailureTaskStorageIntegration(t *testing.T) {
 		t.Fatalf("linking a missing check = %v, want not found", err)
 	}
 
-	// A scheduled task with targets does not turn into one without saying so.
+	// A scheduled task with targets does not turn into one without saying so,
+	// and clear_targets switches it atomically in one transaction.
 	scheduled, err := f.st.CreateTask(f.ctx, &models.Task{Name: "Backup", Shell: models.ShellPowerShell, Script: "backup",
 		ScheduleKind: models.ScheduleInterval, IntervalSec: 300, Enabled: true, TimeoutSec: 60,
 		Attachments: models.OnAgent(&f.agent.ID)})
@@ -166,14 +167,41 @@ func TestCheckFailureTaskStorageIntegration(t *testing.T) {
 	if err := f.st.UpdateTask(f.ctx, scheduled); !errors.Is(err, ErrConflict) {
 		t.Fatalf("switching a task with targets = %v, want a conflict", err)
 	}
+	if err := f.st.UpdateTaskClearingTargets(f.ctx, scheduled); err != nil {
+		t.Fatalf("UpdateTaskClearingTargets = %v", err)
+	}
+	switched, err := f.st.GetTask(f.ctx, scheduled.ID)
+	if err != nil || switched.ScheduleKind != models.ScheduleCheckFailure || len(switched.Attachments) != 0 || len(switched.TriggerCheckIDs) != 1 {
+		t.Fatalf("switched task = %+v, %v", switched, err)
+	}
+	// Switching back to interval removes all task_check_triggers (no stale links).
+	switched.ScheduleKind, switched.IntervalSec, switched.TriggerCheckIDs = models.ScheduleInterval, 300, nil
+	if err := f.st.UpdateTask(f.ctx, switched); err != nil {
+		t.Fatalf("switching back to interval = %v", err)
+	}
+	switched, err = f.st.GetTask(f.ctx, scheduled.ID)
+	if err != nil || len(switched.TriggerCheckIDs) != 0 {
+		t.Fatalf("task after switching back to interval still has triggers: %+v, %v", switched, err)
+	}
 
-	// Removing a check removes the link, not the task.
+	// A check linked to an on_check_failure task cannot be converted into a server rule.
+	otherCheck, err := f.st.GetCheck(f.ctx, other.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherCheck.Type, otherCheck.Config = models.CheckJobFailure, json.RawMessage(`{"mode":"alert","scope":"tasks"}`)
+	if err := f.st.UpdateCheck(f.ctx, otherCheck); !errors.Is(err, ErrConflict) {
+		t.Fatalf("converting triggered check to server rule = %v, want ErrConflict", err)
+	}
+
+	// Removing a check removes the link and disables an on_check_failure task
+	// that has no other triggers left, without deleting the task.
 	if err := f.st.DeleteCheck(f.ctx, other.ID); err != nil {
 		t.Fatal(err)
 	}
 	got, err = f.st.GetTask(f.ctx, f.task.ID)
-	if err != nil || len(got.TriggerCheckIDs) != 0 {
-		t.Fatalf("task after its check was removed = %+v, %v", got, err)
+	if err != nil || len(got.TriggerCheckIDs) != 0 || got.Enabled {
+		t.Fatalf("task after its sole check was removed = %+v, %v", got, err)
 	}
 }
 
@@ -189,19 +217,24 @@ func TestClaimCheckRunIntegration(t *testing.T) {
 		t.Fatalf("second claim for the alert = %+v, %v; want the first decision", again, decided)
 	}
 
-	// The job is linked before it is sent, and the run is found through it.
-	job, err := f.st.CreateJob(f.ctx, &models.Job{AgentID: f.agent.ID, Type: models.JobRunScript, Shell: models.ShellPowerShell,
-		Script: "Restart-Service Spooler", Status: models.JobPending, TaskID: &f.task.ID, CreatedBy: "scheduler", TimeoutSec: 60})
+	// The job is created and linked atomically before it is sent, and the run
+	// is found through it.
+	job, err := f.st.CreateJobForCheckRun(f.ctx, &models.Job{AgentID: f.agent.ID, Type: models.JobRunScript, Shell: models.ShellPowerShell,
+		Script: "Restart-Service Spooler", Status: models.JobPending, TaskID: &f.task.ID, CreatedBy: "scheduler", TimeoutSec: 60}, run.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.st.LinkCheckRunJob(f.ctx, run.ID, job.ID); err != nil {
-		t.Fatal(err)
+	if !job.RequiresCheckVars {
+		t.Fatal("CreateJobForCheckRun did not mark requires_check_vars")
 	}
 	if found, err := f.st.CheckRunForJob(f.ctx, job.ID); err != nil || found.ID != run.ID || found.JobID == nil || *found.JobID != job.ID {
 		t.Fatalf("run for the job = %+v, %v", found, err)
 	}
 	if err := f.st.FinishCheckRun(f.ctx, run, f.task.Name, first.Severity, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Finish the active job so later claims are not held back by overlap guard.
+	if err := f.st.SetJobResult(f.ctx, job.ID, models.JobCompleted, 0, "", ""); err != nil {
 		t.Fatal(err)
 	}
 

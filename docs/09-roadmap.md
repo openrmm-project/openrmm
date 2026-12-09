@@ -82,8 +82,10 @@ Remaining Phase 2 nice-to-haves:
 React SPA (`openrmm/`) per [`14-frontend-design-brief.md`](14-frontend-design-brief.md), wired to the backend:
 dashboard, devices, device detail with remote-launch, jobs + approval queue with
 dry-run preview, AI chat (with in-chat CSV report download), audit, users/2FA/scope,
-and a **Reports** tab (fleet software/hardware/machines inventory by
-client/site/department, column picker + CSV — see [15-reports](15-reports.md)).
+a **Reports** tab (fleet software/hardware/machines inventory by
+client/site/department, column picker + CSV — see [15-reports](15-reports.md)),
+and a **Software** tab (the same inventory by application: devices and versions
+in use — see [26-software-catalog](26-software-catalog.md)).
 
 ## ✅ Agent self-update (done)
 Agents upgrade themselves from the server: each compares the

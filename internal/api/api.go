@@ -466,6 +466,11 @@ func (s *Server) Router() http.Handler {
 		// The same rows as a CSV download, with its own per-principal budget:
 		// see patchStatusDownloadRateLimit.
 		r.With(s.requirePermissionAny(models.PermReportsView, models.PermPatchesView), s.patchStatusDownloadLimiter()).Get("/reports/compliance/csv", s.downloadPatchStatusReport)
+		// The software report regrouped by application (api_software.go). Same
+		// data, so the same permission: a second key would only be a way to read
+		// the fleet's inventory without the one that guards it.
+		r.With(s.requirePermission(models.PermReportsView)).Get("/software", s.listSoftware)
+		r.With(s.requirePermission(models.PermReportsView)).Get("/software/installs", s.listSoftwareInstalls)
 
 		r.With(s.requirePermission(models.PermAIChatUse)).Get("/chat/sessions", s.listChatSessions)
 		r.With(s.requirePermission(models.PermAIChatUse)).Post("/chat/sessions", s.createChatSession)

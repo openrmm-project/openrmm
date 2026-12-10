@@ -16,17 +16,19 @@ tag.
     apps, and no longer collapse installs that share a display name, so an old
     copy beside a new one stays visible.
   - Each entry carries `scope` (`machine` or `user:<SID>`) and a `handle` saying
-    where it was read. Agents report up to 3,000 entries (was 600, cut
-    silently), with `software_total`, `software_truncated` and
-    `software_partial`. A full list still fits the server's 50,000-token
-    snapshot limit, so older servers accept it.
+    where it was read, and `preinstalled` when it came with the operating system
+    (Windows' provisioned Store apps, macOS's system applications); the device
+    view hides those until asked, and a search still finds them. Agents report
+    up to 3,000 entries (was 600, cut silently), with `software_total`,
+    `software_truncated` and `software_partial`. A full list still fits the
+    server's 50,000-token snapshot limit, so older servers accept it.
   - `software_changes` (migration 048) records when each version appeared on or
     left a device, compared between complete lists only;
     `GET /api/devices/{id}/software-changes` lists them and
     `RMM_SOFTWARE_CHANGE_RETENTION_DAYS` (default 400) bounds them.
-  - The software report and its CSV gain a `scope` column (last). AI and MCP
-    `get_inventory` shows at most 600 software entries, without handles, as
-    before.
+  - The software report and its CSV gain `scope` and `preinstalled` columns
+    (last). AI and MCP `get_inventory` shows at most 600 software entries,
+    without handles, as before.
 
 - **Configurable execution timeout for scheduled tasks and jobs.** Scheduled
   tasks, ad-hoc script runs, library script runs, and bulk deployments now

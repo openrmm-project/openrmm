@@ -29,9 +29,14 @@ func TestParseTabbedSoftwareIncludesManufacturerAndHandle(t *testing.T) {
 }
 
 func TestParseDarwinSoftwareIncludesSigningIdentityAndPath(t *testing.T) {
-	rows := parseDarwinSoftware([]byte(`{"SPApplicationsDataType":[{"_name":"Example App","version":"7.0","path":"/Applications/Example App.app","signed_by":["Developer ID Application: Example Corp"]},{"_name":"System App","obtained_from":"apple"}]}`))
-	if len(rows) != 2 {
-		t.Fatalf("rows = %d, want 2", len(rows))
+	rows := parseDarwinSoftware([]byte(`{"SPApplicationsDataType":[{"_name":"Example App","version":"7.0","path":"/Applications/Example App.app","signed_by":["Developer ID Application: Example Corp"]},{"_name":"System App","obtained_from":"apple"},{"_name":"Calculator","version":"11.0","path":"/System/Applications/Calculator.app","obtained_from":"apple"},{"_name":"Safari","version":"26.1","path":"/Applications/Safari.app","obtained_from":"apple"}]}`))
+	if len(rows) != 4 {
+		t.Fatalf("rows = %d, want 4", len(rows))
+	}
+	for i, want := range []string{"", "", "true", ""} {
+		if got := rows[i][preinstalledKey]; got != want {
+			t.Errorf("%s: preinstalled = %q, want %q (only the system volume's apps)", rows[i]["name"], got, want)
+		}
 	}
 	if got := rows[0]["manufacturer"]; !strings.Contains(got, "Example Corp") {
 		t.Errorf("manufacturer = %q, want signing identity", got)
@@ -123,6 +128,37 @@ func TestSortSoftwareKeepsSameNamedInstalls(t *testing.T) {
 }
 
 // The collector must not collapse entries itself either.
+// Windows' own Store apps are reported, marked as preinstalled; an app someone
+// installed is not, and only a Store package can carry the mark.
+func TestParseWindowsSoftwareScanMarksProvisionedStoreApps(t *testing.T) {
+	out := `{"loaded":[],"profiles":[],"items":[
+{"n":"Microsoft.WindowsCalculator","v":"11.2502.2.0","p":"Microsoft Corporation","s":"machine","h":"appx:Microsoft.WindowsCalculator_11.2502.2.0_x64__8wekyb3d8bbwe","b":true},
+{"n":"Microsoft.PowerShell","v":"7.7.1.0","p":"Microsoft Corporation","s":"machine","h":"appx:Microsoft.PowerShell_7.7.1.0_x64__8wekyb3d8bbwe","b":false},
+{"n":"7-Zip","v":"23.01","p":"Igor Pavlov","s":"machine","h":"reg:HKEY_LOCAL_MACHINE\\x","b":true},
+{"n":"Old agent shape","v":"1","p":"","s":"machine","h":"appx:Old_1.0.0.0_x64__abc"}]}`
+	scan, err := parseWindowsSoftwareScan([]byte(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"true", "", "", ""}
+	for i, it := range scan.Items {
+		if it[preinstalledKey] != want[i] {
+			t.Errorf("%s: preinstalled = %q, want %q", it["name"], it[preinstalledKey], want[i])
+		}
+		if _, ok := it[preinstalledKey]; ok && want[i] == "" {
+			t.Errorf("%s: an unmarked entry must not carry the key", it["name"])
+		}
+	}
+}
+
+func TestWindowsSoftwareScriptReadsProvisionedApps(t *testing.T) {
+	for _, want := range []string{`AppxAllUserStore\Applications`, "PackageFamilyName", "b = $b"} {
+		if !strings.Contains(windowsSoftwarePS, want) {
+			t.Errorf("windowsSoftwarePS does not contain %q", want)
+		}
+	}
+}
+
 func TestWindowsSoftwareScriptKeepsDuplicates(t *testing.T) {
 	if strings.Contains(windowsSoftwarePS, "-Unique") {
 		t.Fatal("windowsSoftwarePS collapses entries; dedupe happens in sortSoftware, by handle")

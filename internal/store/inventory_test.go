@@ -151,8 +151,9 @@ func TestReportedUptime(t *testing.T) {
 	}
 }
 
-// The reference agent reports up to 3,000 software entries of five fields,
-// 36,000 of the 50,000 tokens a snapshot may hold. A full list, beside a large
+// The reference agent reports up to 3,000 software entries of five fields, six
+// when an entry is marked preinstalled: at most 42,000 of the 50,000 tokens a
+// snapshot may hold, which this test takes as the worst case. A full list, beside a large
 // network section, must be accepted: a refused snapshot leaves the device's
 // previous inventory in place without an error anyone sees. Raising the
 // agent's cap means checking this budget again.
@@ -160,7 +161,7 @@ func TestPrepareInventoryAcceptsAFullSoftwareList(t *testing.T) {
 	inv := map[string]any{"hostname": "big-server", "software_total": 4000, "software_truncated": true}
 	sw := make([]map[string]string, 3000)
 	for i := range sw {
-		sw[i] = map[string]string{"name": "lib-package-name", "version": "1:2.36.1-8ubuntu1.4", "manufacturer": "Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>", "scope": "machine", "handle": "dpkg:lib-package-name"}
+		sw[i] = map[string]string{"name": "lib-package-name", "version": "1:2.36.1-8ubuntu1.4", "manufacturer": "Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>", "scope": "machine", "handle": "dpkg:lib-package-name", "preinstalled": "true"}
 	}
 	inv["software"] = sw
 	nics := make([]map[string]any, 64)

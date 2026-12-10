@@ -17,7 +17,8 @@ Each agent upserts one `inventory` row (`agent_id` PK, `data JSONB`,
 JSONB carries `cpu_model`, `cpu_cores`, `mem_total_bytes`, `platform`,
 `platform_version`, `kernel_version`, `disks[]` (storage volumes only, each
 `{mount, fstype, total_bytes, used_percent}`), `network_interfaces[]`,
-`software[]` (each `{name, version, manufacturer, scope, handle}`, collected
+`software[]` (each `{name, version, manufacturer, scope, handle}` and
+`preinstalled` when it came with the OS, collected
 per-OS; see [05](05-agent-protocol.md#software-in-the-snapshot)) and a nested
 `hardware{}` object (`manufacturer`, `system_model`, `serial_number`, `bios`,
 `motherboard{}`, `storage_devices[]`, `gpus[]`). The hardware report flattens
@@ -35,7 +36,7 @@ index (`idx_inventory_data`) backs the JSONB lookups.
 
 | Report | One row per | Columns |
 |--------|-------------|---------|
-| `software` | (package, machine, and user for per-user installs) | name, version, manufacturer, hostname, description, client, site, department, scope |
+| `software` | (package, machine, and user for per-user installs) | name, version, manufacturer, hostname, description, client, site, department, scope, preinstalled |
 | `hardware` | machine with inventory | hostname, description, os, arch, manufacturer, model, serial_number, cpu_model, cpu_cores, mem_total_bytes, gpu, storage, storage_bytes, bios, platform, platform_version, kernel_version, ip, mac, client, site, department, last_logged_in_user, last_logged_in_user_at |
 | `machines` | machine (online or not) | hostname, description, os, arch, status, agent_version, cpu_model, mem_total_bytes, ip, mac, client, site, department, logged_in_user, last_seen, collected_at |
 
@@ -108,7 +109,7 @@ the account that asked, re-checked against its current scope. MCP and AI Chat do
 not advertise or execute either tool without `reports.view`. Read-only: neither
 creates a job. The streamed CSV's columns are the report's fields in a fixed
 order, and a field added later goes last (`description` comes after the older
-columns, and the software report's `scope` after it), so a script that reads
+columns, and the software report's `scope` and `preinstalled` after it), so a script that reads
 them by position keeps working.
 
 ## Frontend

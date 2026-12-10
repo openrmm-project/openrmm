@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -363,5 +364,39 @@ func TestReportRowsCarryTheDeviceDescriptionIntegration(t *testing.T) {
 	}
 	for _, r := range machines {
 		check("machines", r.Hostname, r.Description)
+	}
+}
+
+// The report carries each entry's scope and whether it came with the operating
+// system, and reads an older agent's entry (neither field) as a machine-wide
+// install someone chose.
+func TestSoftwareReportCarriesScopeAndPreinstalledIntegration(t *testing.T) {
+	f := newReportFixture(t)
+	inv := []byte(`{"software":[
+		{"name":"Calculator","version":"11.0","scope":"machine","preinstalled":"true"},
+		{"name":"Notes","version":"1.0","scope":"machine","preinstalled":"yes"},
+		{"name":"Zoom","version":"6.2","scope":"user:S-1-5-21-1-2-3-1001"},
+		{"name":"nginx","version":"1.25.0"}]}`)
+	if err := f.st.UpsertInventory(f.ctx, f.mineAgentID, inv); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := f.st.SoftwareReport(f.ctx, ReportFilter{ScopeUserID: f.scopedUser})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, r := range rows {
+		got[r.Name] = fmt.Sprintf("%s|%v", r.Scope, r.Preinstalled)
+	}
+	want := map[string]string{
+		"Calculator": "machine|true",
+		"Notes":      "machine|false", // only "true" marks an entry
+		"Zoom":       "user:S-1-5-21-1-2-3-1001|false",
+		"nginx":      "|false",
+	}
+	for name, w := range want {
+		if got[name] != w {
+			t.Errorf("%s = %q, want %q", name, got[name], w)
+		}
 	}
 }

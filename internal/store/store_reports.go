@@ -78,6 +78,9 @@ type SoftwareRow struct {
 	// Scope is "machine" or "user:<SID>" for one user's install, so the same
 	// app installed for two users is two rows. Empty from older agents.
 	Scope string `json:"scope"`
+	// Preinstalled marks software that came with the operating system (Windows'
+	// own Store apps, macOS's system applications). False from older agents.
+	Preinstalled bool `json:"preinstalled"`
 }
 
 // SoftwareReport returns one row per (package, machine) across the in-scope
@@ -89,7 +92,7 @@ func (s *Store) SoftwareReport(ctx context.Context, f ReportFilter) ([]SoftwareR
 		SELECT COALESCE(sw->>'name',''), COALESCE(sw->>'version',''),
 		       COALESCE(sw->>'manufacturer', sw->>'publisher', sw->>'vendor', ''),
 		       a.hostname, a.description, COALESCE(cl.name,''), COALESCE(s.name,''), COALESCE(g.name,''),
-		       COALESCE(sw->>'scope','')
+		       COALESCE(sw->>'scope',''), COALESCE(sw->>'preinstalled','') = 'true'
 		FROM inventory inv
 		JOIN agents a ON a.id = inv.agent_id` + reportJoins + `
 		CROSS JOIN LATERAL jsonb_array_elements(
@@ -105,7 +108,7 @@ func (s *Store) SoftwareReport(ctx context.Context, f ReportFilter) ([]SoftwareR
 	var out []SoftwareRow
 	for rows.Next() {
 		var r SoftwareRow
-		if err := rows.Scan(&r.Name, &r.Version, &r.Manufacturer, &r.Hostname, &r.Description, &r.Client, &r.Site, &r.Department, &r.Scope); err != nil {
+		if err := rows.Scan(&r.Name, &r.Version, &r.Manufacturer, &r.Hostname, &r.Description, &r.Client, &r.Site, &r.Department, &r.Scope, &r.Preinstalled); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

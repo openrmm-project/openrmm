@@ -114,6 +114,15 @@ Agents before this release send only the first three; the server accepts both.
   (Windows), `dpkg:` or `rpm:` and the package name (Linux), `app:` and the
   application bundle's path (macOS). Nothing acts on handles yet; they let a
   later version find an entry again on the device.
+- `preinstalled`: `"true"` for software that came with the operating system,
+  absent otherwise. On Windows that is a Store app Windows provisions for every
+  user (Calculator, Photos, the image and video extensions), read from
+  `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Applications`
+  and matched by package family; on macOS, an application under `/System/`.
+  These still take updates and can carry CVEs, so they are reported; the mark
+  lets a console set them apart from software someone chose to install. They
+  can outnumber it: a Windows 11 desktop with 40 installed programs lists about
+  90 such Store apps, a Mac about 300 system applications.
 
 On Windows the agent lists, as SYSTEM, the machine-wide uninstall keys (64- and
 32-bit views), the uninstall key of every user whose registry is loaded, and

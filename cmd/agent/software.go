@@ -14,8 +14,8 @@ import (
 )
 
 // maxSoftware bounds the software entries in one inventory snapshot. Each entry
-// is five fields, 12 JSON tokens, so a full list is 36,000 of the 50,000 the
-// server accepts (store.maxInventoryJSONTokens), leaving the rest for hardware,
+// is five fields, 12 JSON tokens (14 when marked preinstalled), so a full list
+// is at most 42,000 of the 50,000 the server accepts (store.maxInventoryJSONTokens), leaving the rest for hardware,
 // disks and network interfaces; the server refuses a whole snapshot over the
 // limit. When a device has more, the snapshot says so with software_truncated
 // instead of dropping them silently.
@@ -39,6 +39,16 @@ const (
 	handleRpm      = "rpm:"
 	handleMacApp   = "app:"
 )
+
+// preinstalledKey marks an entry that came with the operating system: a Store
+// app Windows provisions for every user (Calculator, Photos, the image and
+// video extensions) or an application on macOS's read-only system volume. Such
+// entries can still need updates, so they are reported, but a console can set
+// them apart from the software someone chose to install. Absent means no.
+const preinstalledKey = "preinstalled"
+
+// macSystemApps is where macOS keeps the applications it ships with.
+const macSystemApps = "/System/"
 
 // userSoftwareCachePath is where the agent keeps each user's per-user software
 // from the last time that user's registry was loaded. Set from -state at
@@ -170,6 +180,11 @@ $loaded = @(Get-ChildItem -LiteralPath 'Registry::HKEY_USERS' -ErrorAction Silen
 foreach ($sid in $loaded) { Add-Uninstall "Registry::HKEY_USERS\$sid\Software\Microsoft\Windows\CurrentVersion\Uninstall" "user:$sid" }
 $profiles = @(Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName } | Where-Object { $_ -match $user })
 $partial = $false
+$provisioned = @{}
+foreach ($k in @(Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Applications' -ErrorAction SilentlyContinue)) {
+  $parts = $k.PSChildName -split '_'
+  if ($parts.Count -ge 2) { $provisioned[$parts[0] + '_' + $parts[-1]] = $true }
+}
 if (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue) {
   $appxErr = $null
   $pkgs = @(Get-AppxPackage -AllUsers -PackageTypeFilter Main -ErrorAction SilentlyContinue -ErrorVariable appxErr)
@@ -180,9 +195,10 @@ if (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue) {
     if ($pub -match 'O=([^,]+)') { $pub = $Matches[1] } elseif ($pub -match 'CN=([^,]+)') { $pub = $Matches[1] }
     $sids = @($a.PackageUserInformation | Where-Object { [string]$_.InstallState -eq 'Installed' } | ForEach-Object { [string]$_.UserSecurityId.Sid } | Where-Object { $_ -match $user })
     if (-not $sids.Count) { $sids = @('') }
+    $b = [bool]$provisioned[[string]$a.PackageFamilyName]
     foreach ($sid in $sids) {
       $scope = if ($sid) { "user:$sid" } else { 'machine' }
-      $items.Add([pscustomobject]@{ n = [string]$a.Name; v = [string]$a.Version; p = $pub.Trim(); s = $scope; h = 'appx:' + $a.PackageFullName })
+      $items.Add([pscustomobject]@{ n = [string]$a.Name; v = [string]$a.Version; p = $pub.Trim(); s = $scope; h = 'appx:' + $a.PackageFullName; b = $b })
     }
   }
 }
@@ -216,7 +232,10 @@ func parseWindowsSoftwareScan(out []byte) (*windowsSoftwareScan, error) {
 	if err := json.Unmarshal([]byte(strings.TrimSpace(string(out))), &raw); err != nil {
 		return nil, err
 	}
-	var entries []struct{ N, V, P, S, H string }
+	var entries []struct {
+		N, V, P, S, H string
+		B             bool // provisioned with Windows
+	}
 	items := strings.TrimSpace(string(raw.Items))
 	if strings.HasPrefix(items, "{") { // PowerShell writes a one-item array as the item
 		items = "[" + items + "]"
@@ -231,7 +250,11 @@ func parseWindowsSoftwareScan(out []byte) (*windowsSoftwareScan, error) {
 		if strings.TrimSpace(e.N) == "" || !validWindowsScope(e.S) {
 			continue
 		}
-		scan.Items = append(scan.Items, softwareItem(e.N, e.V, e.P, e.S, e.H))
+		item := softwareItem(e.N, e.V, e.P, e.S, e.H)
+		if e.B && strings.HasPrefix(e.H, handleAppx) {
+			item[preinstalledKey] = "true"
+		}
+		scan.Items = append(scan.Items, item)
 	}
 	for _, sid := range raw.Loaded {
 		if windowsUserSID.MatchString(sid) {
@@ -474,7 +497,11 @@ func parseDarwinSoftware(out []byte) []map[string]string {
 		if a.Path != "" {
 			handle = handleMacApp + a.Path
 		}
-		sw = append(sw, softwareItem(a.Name, a.Version, manufacturer, scopeMachine, handle))
+		item := softwareItem(a.Name, a.Version, manufacturer, scopeMachine, handle)
+		if strings.HasPrefix(a.Path, macSystemApps) {
+			item[preinstalledKey] = "true"
+		}
+		sw = append(sw, item)
 	}
 	return sw
 }

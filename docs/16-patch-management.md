@@ -39,8 +39,13 @@ The agent remains CGO-free and invokes native tools:
 - Fedora/RHEL family: dnf update metadata;
 - macOS: `softwareupdate`.
 
-Metadata quality differs by OS: CVEs and classification are as complete as
-what each update mechanism reports.
+Metadata quality differs by OS. CVE ids are collected on Windows (each update's
+`CveIDs` from Windows Update) and on the dnf family (`dnf updateinfo list
+--with-cve`, attached to every advisory for the same package). apt and
+`softwareupdate` report none, so Debian, Ubuntu and macOS patches carry no CVEs.
+The server keeps only well-formed ids (`CVE-YYYY-N…`, at most 500 per patch), and
+because the catalog row is shared by every device missing the patch, a report
+without CVEs (an older agent's) leaves the ones already recorded in place.
 
 ## Data model
 

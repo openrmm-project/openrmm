@@ -77,9 +77,13 @@ func (s *Store) UpsertPatchReport(ctx context.Context, agentID string, rep *prot
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now(), now())
 			ON CONFLICT (os, identifier) DO UPDATE SET
 			    title=EXCLUDED.title, classification=EXCLUDED.classification, kb=EXCLUDED.kb,
-			    cves=EXCLUDED.cves, reboot_required=EXCLUDED.reboot_required, last_seen=now()
+			    -- The catalog row is shared by every device that misses the
+			    -- patch. Older agents report no CVEs, so an empty list
+			    -- must not wipe what a newer agent reported.
+			    cves=CASE WHEN cardinality(EXCLUDED.cves) > 0 THEN EXCLUDED.cves ELSE patches.cves END,
+			    reboot_required=EXCLUDED.reboot_required, last_seen=now()
 			RETURNING id`,
-			newID(), rep.OS, p.Identifier, p.Title, class, p.KB, emptyToArr(p.CVEs), p.RebootRequired).Scan(&patchID)
+			newID(), rep.OS, p.Identifier, p.Title, class, p.KB, emptyToArr(protocol.NormalizeCVEs(p.CVEs)), p.RebootRequired).Scan(&patchID)
 		if err != nil {
 			return err
 		}

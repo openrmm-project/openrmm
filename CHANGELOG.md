@@ -32,6 +32,13 @@ tag.
 
 ### Changed
 
+- **Patch scans report CVE ids.** Windows reports each update's `CveIDs`, and
+  the dnf family reads `dnf updateinfo list --with-cve` (best effort); apt and
+  `softwareupdate` report none. The agent and the server keep only well-formed
+  ids (at most 500 per patch), and because a catalog row is shared by every
+  device missing the patch, a report without CVEs (an older agent's) no longer
+  erases those already recorded.
+
 - **A scheduled task no longer starts again over its previous run.** On a
   device where the task's last run is unfinished and may still be running (it
   was queued or sent less than its timeout, at least 10 minutes, plus 5 minutes

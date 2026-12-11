@@ -94,8 +94,8 @@ service restart on Windows). Publish with `make agent-dist`; tune with
 [02-getting-started](02-getting-started.md#updating-agents-self-update).
 
 ## ✅ Patch management (done)
-A first-class patch subsystem: **missing-patch inventory** (Windows KBs, Linux
-advisories/CVEs), a **catalog with per-patch approval + classification**,
+A first-class patch subsystem: **missing-patch inventory** (Windows KBs with their
+CVEs, Linux advisories, with CVEs on the dnf family), a **catalog with per-patch approval + classification**,
 **patch policies** (maintenance windows, auto-approve security after N days,
 KB exclusions, OS/role filters and device exceptions), Pending/Approved/Declined
 catalog lists, **post-patch reboot orchestration**, and **compliance reporting** —

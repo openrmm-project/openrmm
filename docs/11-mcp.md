@@ -155,7 +155,7 @@ known egress IPs; leave it empty for cloud connectors with dynamic egress.
 |------------|----------|
 | List devices, read inventory, fleet summary, job status | ✅ only with matching permissions |
 | List tasks, checks and policies | ✅ with `tasks.view` / `checks.view` / `policies.view` |
-| Fleet inventory and audit search, counted in the database | ✅ with `reports.view` / `audit.view` (audit: unscoped accounts only) |
+| Fleet inventory, the software catalog and audit search, counted in the database | ✅ with `reports.view` / `audit.view` (audit: unscoped accounts only) |
 | Hand the operator a CSV of the inventory or audit trail | ✅ same permissions; a download link that works only for the account that asked |
 | Propose scripts/bulk/high-level actions | ✅ only with `jobs.create`; awaits human approval |
 | Propose a task, check or policy | ✅ with `tasks.manage` / `checks.manage` / `policies.manage` — created **disabled**; it never runs until a person enables it. A policy comes in one piece, with its scopes, tasks and checks, all switched off |

@@ -444,6 +444,11 @@ func (s *Server) Router() http.Handler {
 		r.With(s.requirePermission(models.PermReportsView)).Get("/reports/hardware", s.reportHardware)
 		r.With(s.requirePermission(models.PermReportsView)).Get("/reports/machines", s.reportMachines)
 		r.With(s.requirePermissionAny(models.PermReportsView, models.PermPatchesView)).Get("/reports/compliance", s.reportCompliance)
+		// The software report regrouped by application (api_software.go). Same
+		// data, so the same permission: a second key would only be a way to read
+		// the fleet's inventory without the one that guards it.
+		r.With(s.requirePermission(models.PermReportsView)).Get("/software", s.listSoftware)
+		r.With(s.requirePermission(models.PermReportsView)).Get("/software/installs", s.listSoftwareInstalls)
 
 		r.With(s.requirePermission(models.PermAIChatUse)).Get("/chat/sessions", s.listChatSessions)
 		r.With(s.requirePermission(models.PermAIChatUse)).Post("/chat/sessions", s.createChatSession)

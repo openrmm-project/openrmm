@@ -587,6 +587,18 @@ const api = {
   reportHardware(params) { return GET('/api/reports/hardware' + qs(params || {})); },
   reportMachines(params) { return GET('/api/reports/machines' + qs(params || {})); },
 
+  /* ---- software catalog (the same inventory, one row per application) ---- */
+  listSoftware(params) { return GET('/api/software' + qs(params || {})); },
+  // qs drops an empty value, and here an empty publisher is the question: the
+  // entries that report none. Left out, the server reads it as any publisher,
+  // and the devices listed would no longer add up to the row they were opened from.
+  softwareInstalls({ name, publisher, ...rest }) {
+    const query = new URLSearchParams(qs(rest).slice(1));
+    query.set('name', name);
+    if (publisher != null) query.set('publisher', publisher);
+    return GET('/api/software/installs?' + query.toString());
+  },
+
   /* ---- patch management ---- */
   devicePatches(id) { return GET('/api/devices/' + id + '/patches'); },
   scanDevicePatches(id) { return POST('/api/devices/' + id + '/patches/scan'); },

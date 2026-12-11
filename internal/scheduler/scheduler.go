@@ -73,6 +73,7 @@ type Scheduler struct {
 	alertRetentionDays        int
 	checkResultRetentionDays  int
 	notificationRetentionDays int
+	softwareHistoryDays       int
 	auditRetentionDays        int
 	// serverVersion is what agent_outdated compares agents with.
 	serverVersion string
@@ -104,6 +105,13 @@ func New(s *store.Store, h *hub.Hub, j *jobs.Service, p *patches.Service) *Sched
 // audit log that deletes nothing is a reasonable choice and must be reachable.
 func (s *Scheduler) WithAuditRetention(days int) *Scheduler {
 	s.auditRetentionDays = days
+	return s
+}
+
+// WithSoftwareChangeRetention bounds the software change log. Zero keeps
+// every change, like the audit setting.
+func (s *Scheduler) WithSoftwareChangeRetention(days int) *Scheduler {
+	s.softwareHistoryDays = days
 	return s
 }
 
@@ -218,6 +226,11 @@ func (s *Scheduler) tick(ctx context.Context) {
 			s.recordError("audit retention", err)
 		} else if purged > 0 {
 			log.Printf("scheduler: retention purged %d machine-written audit entries", purged)
+		}
+		if purged, err := s.store.PurgeSoftwareChanges(ctx, now, s.softwareHistoryDays); err != nil {
+			s.recordError("software change retention", err)
+		} else if purged > 0 {
+			log.Printf("scheduler: retention purged %d software changes", purged)
 		}
 	}
 	if now.Sub(s.lastPatchTick) >= patchTickEvery {

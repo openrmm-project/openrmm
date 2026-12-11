@@ -179,6 +179,7 @@ func main() {
 		started: map[string]time.Time{}, startedPath: *statePath + ".started",
 	}
 	hardenStateDir(*statePath)
+	userSoftwareCachePath = *statePath + ".user-software"
 	a.loadState()
 	a.loadOutbox()
 	a.loadCheckOutbox()
@@ -1703,7 +1704,7 @@ func collectInventory() json.RawMessage {
 	}
 	data["hardware"] = collectHardware()
 	data["network_interfaces"] = collectNetwork()
-	data["software"] = collectSoftware()
+	addSoftware(data, collectSoftware())
 	raw, err := json.Marshal(data)
 	if err != nil {
 		log.Printf("inventory: snapshot encoding failed: %T", err)
@@ -2039,126 +2040,6 @@ func collectNetwork() []map[string]string {
 		nics = append(nics, map[string]string{"name": ifc.Name, "ipv4": ipv4, "mac": ifc.HardwareAddr})
 	}
 	return nics
-}
-
-// collectSoftware returns installed software (name + version + manufacturer),
-// per OS. Bounded by a timeout so a slow query never stalls telemetry; capped
-// in size.
-func collectSoftware() []map[string]string {
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-	switch runtime.GOOS {
-	case "windows":
-		return softwareWindows(ctx)
-	case "linux":
-		return softwareLinux(ctx)
-	case "darwin":
-		return softwareDarwin(ctx)
-	}
-	return nil
-}
-
-func capSoftware(sw []map[string]string) []map[string]string {
-	const max = 600
-	if len(sw) > max {
-		return sw[:max]
-	}
-	return sw
-}
-
-func softwareWindows(ctx context.Context) []map[string]string {
-	const ps = `Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName } | Select-Object DisplayName,DisplayVersion,Publisher | Sort-Object DisplayName -Unique | ConvertTo-Json -Compress`
-	out, err := agentPowerShell(ctx, ps)
-	if err != nil {
-		return nil
-	}
-	return parseWindowsSoftware([]byte(out))
-}
-
-func parseWindowsSoftware(out []byte) []map[string]string {
-	trimmed := strings.TrimSpace(string(out))
-	if strings.HasPrefix(trimmed, "{") { // single entry -> wrap as array
-		trimmed = "[" + trimmed + "]"
-	}
-	var arr []struct{ DisplayName, DisplayVersion, Publisher string }
-	if json.Unmarshal([]byte(trimmed), &arr) != nil {
-		return nil
-	}
-	var sw []map[string]string
-	for _, a := range arr {
-		if a.DisplayName == "" {
-			continue
-		}
-		sw = append(sw, map[string]string{"name": a.DisplayName, "version": a.DisplayVersion, "manufacturer": a.Publisher})
-	}
-	return capSoftware(sw)
-}
-
-func softwareLinux(ctx context.Context) []map[string]string {
-	if out, err := exec.CommandContext(ctx, "dpkg-query", "-W", "-f=${Package}\t${Version}\t${Maintainer}\n").Output(); err == nil {
-		return parseTabbed(out)
-	}
-	if out, err := exec.CommandContext(ctx, "rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}\t%{VENDOR}\n").Output(); err == nil {
-		return parseTabbed(out)
-	}
-	return nil
-}
-
-func parseTabbed(out []byte) []map[string]string {
-	var sw []map[string]string
-	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		parts := strings.SplitN(line, "\t", 3)
-		version, manufacturer := "", ""
-		if len(parts) > 1 {
-			version = parts[1]
-		}
-		if len(parts) > 2 {
-			manufacturer = parts[2]
-		}
-		sw = append(sw, map[string]string{"name": parts[0], "version": version, "manufacturer": manufacturer})
-	}
-	return capSoftware(sw)
-}
-
-func softwareDarwin(ctx context.Context) []map[string]string {
-	out, err := exec.CommandContext(ctx, "system_profiler", "-json", "SPApplicationsDataType").Output()
-	if err != nil {
-		return nil
-	}
-	return parseDarwinSoftware(out)
-}
-
-func parseDarwinSoftware(out []byte) []map[string]string {
-	var doc struct {
-		Apps []struct {
-			Name         string `json:"_name"`
-			Version      string `json:"version"`
-			SignedBy     any    `json:"signed_by"`
-			ObtainedFrom string `json:"obtained_from"`
-		} `json:"SPApplicationsDataType"`
-	}
-	if json.Unmarshal(out, &doc) != nil {
-		return nil
-	}
-	var sw []map[string]string
-	for _, a := range doc.Apps {
-		if a.Name == "" {
-			continue
-		}
-		manufacturer := a.ObtainedFrom
-		for _, signer := range hardwareSlice(a.SignedBy) {
-			if value := strings.TrimSpace(hardwareString(signer)); value != "" {
-				manufacturer = value
-				break
-			}
-		}
-		sw = append(sw, map[string]string{"name": a.Name, "version": a.Version, "manufacturer": manufacturer})
-	}
-	return capSoftware(sw)
 }
 
 // deviceFingerprint is the display fingerprint of the key this agent holds, or

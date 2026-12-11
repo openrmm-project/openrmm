@@ -2338,7 +2338,7 @@ function InventoryView({ id }) {
             {(net.interfaces || []).map((ifc, i) => <InfoGrid key={i} rows={[[t('inv.interface'), ifc.name], ['IPv4', ifc.ipv4], ['MAC', ifc.mac]]} />)}
             {(net.interfaces || []).length === 0 && <div className="text-[12.5px] text-faint">{t('inv.noInterfaces')}</div>}
           </InventorySection>
-          <InstalledSoftware software={sw} />
+          <InstalledSoftware software={sw} total={data.software_truncated ? data.software_total : 0} />
         </div>
       )}
     </div>
@@ -2347,13 +2347,21 @@ function InventoryView({ id }) {
 
 /* Installed software: a workstation reports hundreds of entries, and rendering
    all of them buried the rest of the inventory tab under a wall of names. Shows
-   a first page with a filter, and opens on demand. */
-function InstalledSoftware({ software }) {
+   a first page with a filter, and opens on demand. An app installed for one
+   Windows user is tagged as such (the same app can appear once per user), and
+   a list the agent had to cut short says so. */
+function InstalledSoftware({ software, total }) {
   const PREVIEW = 12;
   const [expanded, setExpanded] = useState(false);
   const [q, setQ] = useState('');
-  const list = software || [];
+  const [withBuiltIn, setWithBuiltIn] = useState(false);
+  const all = software || [];
+  // What came with the OS (Windows' own Store apps, macOS's system apps) can
+  // outnumber what anyone installed, so it is set aside until asked for. A
+  // search still looks through it.
+  const preinstalled = all.filter((s) => s.preinstalled === 'true').length;
   const ql = q.trim().toLowerCase();
+  const list = withBuiltIn || ql ? all : all.filter((s) => s.preinstalled !== 'true');
   const matching = !ql ? list : list.filter((s) => String(s.name || '').toLowerCase().includes(ql) || String(s.version || '').toLowerCase().includes(ql));
   // A search is a request to see what matches, so it opens the list on its own.
   const shown = expanded || ql ? matching : matching.slice(0, PREVIEW);
@@ -2364,7 +2372,12 @@ function InstalledSoftware({ software }) {
       <div className="flex items-center gap-2 mb-3 text-[12.5px] font-semibold text-ink">
         <Icon name="grid" size={14} className="text-muted" />{t('inv.software')}
         <span className="text-faint font-normal">({list.length})</span>
-        {list.length > PREVIEW && (
+        {preinstalled > 0 && !ql && (
+          <button type="button" className="text-[11.5px] font-normal text-muted hover:text-ink underline-offset-2 hover:underline" onClick={() => setWithBuiltIn(!withBuiltIn)}>
+            {withBuiltIn ? t('inv.hidePreinstalled', { n: preinstalled }) : t('inv.showPreinstalled', { n: preinstalled })}
+          </button>
+        )}
+        {all.length > PREVIEW && (
           <div className="ml-auto relative">
             <Icon name="search" size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
             <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('inv.filterSoftware')} className="h-7 pl-7 text-[12px] w-[200px]" />
@@ -2372,9 +2385,22 @@ function InstalledSoftware({ software }) {
         )}
       </div>
       <div className="grid sm:grid-cols-2 gap-x-6 gap-y-1.5">
-        {shown.map((s, i) => <div key={i} className="flex items-center justify-between border-b border-line/60 pb-1.5"><span className="text-[12.5px] text-ink">{s.name}</span><span className="text-[11.5px] text-faint mono">{s.version}</span></div>)}
+        {shown.map((s, i) => {
+          const sid = String(s.scope || '').startsWith('user:') ? String(s.scope).slice(5) : '';
+          return (
+            <div key={i} className="flex items-center justify-between gap-2 border-b border-line/60 pb-1.5">
+              <span className="text-[12.5px] text-ink min-w-0 truncate">{s.name}</span>
+              <span className="flex items-center gap-1.5 shrink-0">
+                {s.preinstalled === 'true' && <span className="text-[10.5px] text-muted border border-line rounded-sm px-1" title={t('inv.preinstalledHint')}>{t('inv.preinstalled')}</span>}
+                {sid && <span className="text-[10.5px] text-muted border border-line rounded-sm px-1" title={t('inv.perUserHint', { sid })}>{t('inv.perUser')}</span>}
+                <span className="text-[11.5px] text-faint mono">{s.version}</span>
+              </span>
+            </div>
+          );
+        })}
       </div>
-      {list.length === 0 && <div className="text-[12.5px] text-faint">{t('inv.noSoftware')}</div>}
+      {total > all.length && <div className="mt-2 text-[11.5px] text-faint">{t('inv.softwareTruncated', { shown: all.length, total })}</div>}
+      {all.length === 0 && <div className="text-[12.5px] text-faint">{t('inv.noSoftware')}</div>}
       {list.length > 0 && !matching.length && <div className="text-[12.5px] text-faint">{t('inv.nothingMatches', { q })}</div>}
       {hidden > 0 && (
         <Button variant="ghost" size="sm" icon="chevdown" className="mt-3" onClick={() => setExpanded(true)}>

@@ -796,11 +796,24 @@ func (s *Store) UpsertInventory(ctx context.Context, agentID string, data []byte
 	if err != nil {
 		return err
 	}
-	_, err = s.pool.Exec(ctx,
+	// Replace the snapshot and record what software changed in one
+	// transaction. The upsert locks the row, so two snapshots arriving together
+	// are compared one after the other, never both with the same predecessor.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx,
 		`INSERT INTO inventory (agent_id, data, collected_at) VALUES ($1,$2,now())
 		 ON CONFLICT (agent_id) DO UPDATE SET data=EXCLUDED.data, collected_at=now()`,
-		agentID, data)
-	if err != nil {
+		agentID, data); err != nil {
+		return err
+	}
+	if err := recordSoftwareChanges(ctx, tx, agentID, data); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	// The boot time is the server's clock minus the reported uptime, so a

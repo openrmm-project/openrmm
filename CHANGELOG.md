@@ -45,6 +45,10 @@ tag.
 
 ### Fixed
 
+- **A script parameter's list of values can be typed.** The field rebuilt its
+  text from the parsed list on every keystroke, so a comma or a space vanished
+  as soon as it was typed and a second value could only be pasted. It now keeps
+  what was typed and tidies the list when the field loses focus.
 - **MCP consumers behind one gateway no longer drain a shared rate limit.** The
   MCP endpoint allowed a hard-coded 60 requests a minute per client address,
   applied before authentication. Every consumer behind an aggregating gateway

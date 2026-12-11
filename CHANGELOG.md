@@ -6,6 +6,15 @@ tag.
 
 ## [Unreleased]
 
+### Changed
+
+- **Patch scans report CVE ids.** Windows reports each update's `CveIDs`, and
+  the dnf family reads `dnf updateinfo list --with-cve` (best effort); apt and
+  `softwareupdate` report none. The agent and the server keep only well-formed
+  ids (at most 500 per patch), and because a catalog row is shared by every
+  device missing the patch, a report without CVEs (an older agent's) no longer
+  erases those already recorded.
+
 ## [0.14.2] - 2026-12-16
 
 ### Changed

@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -174,5 +176,109 @@ func TestHandlePatchInstallWithoutIdentifiersSendsNothing(t *testing.T) {
 	case frame := <-a.send:
 		t.Fatalf("queued %s", frame)
 	default:
+	}
+}
+
+func TestParseWindowsPatchOutputReadsCVEs(t *testing.T) {
+	out := `[{"identifier":"KB5030211","title":"2026-11 Cumulative Update","severity":"Critical","categories":"Security Updates","kb":"KB5030211","cves":"CVE-2026-1001,cve-2026-1002,,CVE-2026-1001,not-a-cve","reboot":true},
+{"identifier":"KB890830","title":"Malicious Software Removal Tool","severity":"","categories":"Update Rollups","kb":"KB890830","cves":"","reboot":false}]`
+	items, err := parseWindowsPatchOutput(out)
+	if err != nil || len(items) != 2 {
+		t.Fatalf("items = %+v, err = %v", items, err)
+	}
+	if want := []string{"CVE-2026-1001", "CVE-2026-1002"}; !reflect.DeepEqual(items[0].CVEs, want) {
+		t.Fatalf("cves = %v, want %v", items[0].CVEs, want)
+	}
+	if items[1].CVEs != nil {
+		t.Fatalf("an update without CVEs must report none, got %v", items[1].CVEs)
+	}
+}
+
+// The scan script must ask Windows Update for the CVE ids, or nothing fills them.
+func TestWUAScanAsksForCVEs(t *testing.T) {
+	if !strings.Contains(wuaScanPS, "$u.CveIDs") || !strings.Contains(wuaScanPS, "cves ") {
+		t.Fatal("wuaScanPS no longer emits CveIDs")
+	}
+}
+
+func TestParseDnfCVEsAttachesThemPerPackage(t *testing.T) {
+	advisories := parseDnfUpdateinfo(`RHSA-2026:1234 Important/Sec. openssl-1:3.0.7-27.el9.x86_64
+RHSA-2026:1240 Moderate/Sec.  curl-7.76.1-31.el9.x86_64
+RHBA-2026:0042 bugfix         tzdata-2026a-1.el9.noarch
+`)
+	byPkg := parseDnfCVEs(`CVE-2026-1111 Important/Sec. openssl-1:3.0.7-27.el9.x86_64
+CVE-2026-1112 Important/Sec. openssl-1:3.0.7-27.el9.x86_64
+CVE-2026-2222 Moderate/Sec.  curl-7.76.1-31.el9.x86_64
+RHBA-2026:0042 bugfix        tzdata-2026a-1.el9.noarch
+short line
+`)
+	attachDnfCVEs(advisories, byPkg)
+	want := map[string][]string{
+		"openssl-1:3.0.7-27.el9.x86_64": {"CVE-2026-1111", "CVE-2026-1112"},
+		"curl-7.76.1-31.el9.x86_64":     {"CVE-2026-2222"},
+		"tzdata-2026a-1.el9.noarch":     nil,
+	}
+	for _, it := range advisories {
+		if !reflect.DeepEqual(it.CVEs, want[it.Identifier]) {
+			t.Errorf("%s cves = %v, want %v", it.Identifier, it.CVEs, want[it.Identifier])
+		}
+	}
+}
+
+// The testdata files are real `dnf -q updateinfo list --available` output, without
+// and with --with-cve, from a Rocky Linux 9.9 container (dnf 4.14) in December
+// 2026. Besides CVE ids, --with-cve lists every other reference of an advisory
+// in the same column (RHSA/RLSA ids, even a "CC-BY-4.0" license tag); none of
+// those may become a CVE.
+func TestDnfParsersReadRealRocky9Output(t *testing.T) {
+	list, err := os.ReadFile("testdata/dnf-updateinfo-rocky9.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	withCVE, err := os.ReadFile("testdata/dnf-updateinfo-cve-rocky9.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := parseDnfUpdateinfo(string(list))
+	if len(items) != 21 {
+		t.Fatalf("advisory lines = %d, want 21", len(items))
+	}
+	byPkg := parseDnfCVEs(string(withCVE))
+	total := 0
+	for pkg, ids := range byPkg {
+		for _, id := range ids {
+			if !protocol.IsCVE(id) {
+				t.Errorf("%s: %q taken as a CVE", pkg, id)
+			}
+		}
+		total += len(ids)
+	}
+	if len(byPkg) != 20 || total != 77 {
+		t.Fatalf("packages with CVEs = %d, CVE lines = %d; want 20 and 77", len(byPkg), total)
+	}
+	attachDnfCVEs(items, byPkg)
+	got := map[string]protocol.PatchItem{}
+	for _, it := range items {
+		got[it.Identifier] = it
+	}
+	curl := got["curl-minimal-7.76.1-44.el9_9.1.aarch64"]
+	if curl.Classification != protocol.PatchImportant || len(curl.CVEs) != 14 || curl.CVEs[0] != "CVE-2026-11856" {
+		t.Errorf("curl-minimal = %+v", curl)
+	}
+	if g := got["glib2-2.68.4-29.el9_9.2.aarch64"]; g.Classification != protocol.PatchModerate || !reflect.DeepEqual(g.CVEs, []string{"CVE-2026-86469"}) {
+		t.Errorf("glib2 = %+v", g)
+	}
+	// An epoch in the name ("2:") must still match between the two listings.
+	if v := got["vim-minimal-2:8.2.2637-44.el9_9.aarch64"]; !reflect.DeepEqual(v.CVEs, []string{"CVE-2026-43961"}) {
+		t.Errorf("vim-minimal = %+v", v)
+	}
+	// Two advisories for the same package at different versions keep their own
+	// CVEs, including six-digit ids.
+	if a, b := got["python3-3.9.25-17.el9_9.1.aarch64"], got["python3-3.9.25-17.el9_9.aarch64"]; !reflect.DeepEqual(a.CVEs, []string{"CVE-2026-82049"}) ||
+		!reflect.DeepEqual(b.CVEs, []string{"CVE-2026-116566"}) {
+		t.Errorf("python3 = %+v / %+v", a, b)
+	}
+	if tz := got["tzdata-2026f-1.el10_2.noarch"]; tz.Classification != protocol.PatchOptional || tz.CVEs != nil {
+		t.Errorf("tzdata bugfix = %+v", tz)
 	}
 }

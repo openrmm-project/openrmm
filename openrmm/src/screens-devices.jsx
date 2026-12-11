@@ -2338,7 +2338,7 @@ function InventoryView({ id }) {
             {(net.interfaces || []).map((ifc, i) => <InfoGrid key={i} rows={[[t('inv.interface'), ifc.name], ['IPv4', ifc.ipv4], ['MAC', ifc.mac]]} />)}
             {(net.interfaces || []).length === 0 && <div className="text-[12.5px] text-faint">{t('inv.noInterfaces')}</div>}
           </InventorySection>
-          <InstalledSoftware software={sw} />
+          <InstalledSoftware software={sw} total={data.software_truncated ? data.software_total : 0} />
         </div>
       )}
     </div>
@@ -2347,8 +2347,10 @@ function InventoryView({ id }) {
 
 /* Installed software: a workstation reports hundreds of entries, and rendering
    all of them buried the rest of the inventory tab under a wall of names. Shows
-   a first page with a filter, and opens on demand. */
-function InstalledSoftware({ software }) {
+   a first page with a filter, and opens on demand. An app installed for one
+   Windows user is tagged as such (the same app can appear once per user), and
+   a list the agent had to cut short says so. */
+function InstalledSoftware({ software, total }) {
   const PREVIEW = 12;
   const [expanded, setExpanded] = useState(false);
   const [q, setQ] = useState('');
@@ -2372,8 +2374,20 @@ function InstalledSoftware({ software }) {
         )}
       </div>
       <div className="grid sm:grid-cols-2 gap-x-6 gap-y-1.5">
-        {shown.map((s, i) => <div key={i} className="flex items-center justify-between border-b border-line/60 pb-1.5"><span className="text-[12.5px] text-ink">{s.name}</span><span className="text-[11.5px] text-faint mono">{s.version}</span></div>)}
+        {shown.map((s, i) => {
+          const sid = String(s.scope || '').startsWith('user:') ? String(s.scope).slice(5) : '';
+          return (
+            <div key={i} className="flex items-center justify-between gap-2 border-b border-line/60 pb-1.5">
+              <span className="text-[12.5px] text-ink min-w-0 truncate">{s.name}</span>
+              <span className="flex items-center gap-1.5 shrink-0">
+                {sid && <span className="text-[10.5px] text-muted border border-line rounded-sm px-1" title={t('inv.perUserHint', { sid })}>{t('inv.perUser')}</span>}
+                <span className="text-[11.5px] text-faint mono">{s.version}</span>
+              </span>
+            </div>
+          );
+        })}
       </div>
+      {total > list.length && <div className="mt-2 text-[11.5px] text-faint">{t('inv.softwareTruncated', { shown: list.length, total })}</div>}
       {list.length === 0 && <div className="text-[12.5px] text-faint">{t('inv.noSoftware')}</div>}
       {list.length > 0 && !matching.length && <div className="text-[12.5px] text-faint">{t('inv.nothingMatches', { q })}</div>}
       {hidden > 0 && (

@@ -17,7 +17,8 @@ Each agent upserts one `inventory` row (`agent_id` PK, `data JSONB`,
 JSONB carries `cpu_model`, `cpu_cores`, `mem_total_bytes`, `platform`,
 `platform_version`, `kernel_version`, `disks[]` (storage volumes only, each
 `{mount, fstype, total_bytes, used_percent}`), `network_interfaces[]`,
-`software[]` (each `{name, version, manufacturer}`, collected per-OS) and a nested
+`software[]` (each `{name, version, manufacturer, scope, handle}`, collected
+per-OS; see [05](05-agent-protocol.md#software-in-the-snapshot)) and a nested
 `hardware{}` object (`manufacturer`, `system_model`, `serial_number`, `bios`,
 `motherboard{}`, `storage_devices[]`, `gpus[]`). The hardware report flattens
 that object — joining GPU and storage-device names into single cells (`gpu` /
@@ -34,7 +35,7 @@ index (`idx_inventory_data`) backs the JSONB lookups.
 
 | Report | One row per | Columns |
 |--------|-------------|---------|
-| `software` | (package, machine) | name, version, manufacturer, hostname, description, client, site, department |
+| `software` | (package, machine, and user for per-user installs) | name, version, manufacturer, hostname, description, client, site, department, scope |
 | `hardware` | machine with inventory | hostname, description, os, arch, manufacturer, model, serial_number, cpu_model, cpu_cores, mem_total_bytes, gpu, storage, storage_bytes, bios, platform, platform_version, kernel_version, ip, mac, client, site, department, last_logged_in_user, last_logged_in_user_at |
 | `machines` | machine (online or not) | hostname, description, os, arch, status, agent_version, cpu_model, mem_total_bytes, ip, mac, client, site, department, logged_in_user, last_seen, collected_at |
 
@@ -106,8 +107,9 @@ operator's browser without passing through the model, and the link works only fo
 the account that asked, re-checked against its current scope. MCP and AI Chat do
 not advertise or execute either tool without `reports.view`. Read-only: neither
 creates a job. The streamed CSV's columns are the report's fields in a fixed
-order, and a field added later goes last (`description` is the last column of
-every report), so a script that reads them by position keeps working.
+order, and a field added later goes last (`description` comes after the older
+columns, and the software report's `scope` after it), so a script that reads
+them by position keeps working.
 
 ## Frontend
 
@@ -140,9 +142,31 @@ spreadsheet policy. CSV applications differ; the guard is not a promise about
 every spreadsheet version or later transformation. Programmatic consumers
 should use the JSON APIs when exact source text is required.
 
+## Software change log
+
+The server compares each complete software list a device reports with the last
+complete one and writes what changed to `software_changes` (migration 048): one
+`added` or `removed` row per name, version and scope. A version upgrade is a
+`removed` row for the old version and an `added` row for the new one, observed
+together. This answers "when did this appear" and "when was it fixed" without
+storing whole snapshots.
+
+- A device's first complete list is the starting point and writes nothing.
+- A snapshot whose software collection failed, was truncated or was partial is
+  not compared, so a failed collection never reads as everything being removed;
+  the next complete list is compared with the last complete one, so changes made
+  meanwhile are not lost.
+- Agents too old to report `software_total` get no change log.
+
+`GET /api/devices/{id}/software-changes?limit=` (`devices.view`, the caller's
+access scope) lists a device's changes, newest first, at most 1,000.
+`RMM_SOFTWARE_CHANGE_RETENTION_DAYS` (default 400) deletes older rows; `0` keeps
+them all.
+
 ## Future work — point-in-time history
 
-Today only the latest snapshot is stored. A trend report ("software added/removed
-over time", "RAM growth") would need an append-only `inventory_history` table
-plus retention/pruning. The report functions are written to accept an `as_of`
-parameter when/if that lands. Deferred — evaluate against the storage cost first.
+Only the latest snapshot is stored; software changes are kept as the change log
+above. A trend report on everything else ("RAM growth") would need an
+append-only `inventory_history` table plus retention/pruning. The report
+functions are written to accept an `as_of` parameter when/if that lands.
+Deferred — evaluate against the storage cost first.

@@ -98,8 +98,45 @@ for older agents; literal backslash sequences and numeric precision are kept.
 Before allocating the normalized snapshot, the server enforces an 8 MiB input
 limit, a maximum nesting depth of 32, and at most 50,000 JSON tokens (including
 keys, values and container delimiters). These bounds accommodate the reference
-agent's maximum of 600 software entries and reject excessive structure before
-building a large object graph. A rejected snapshot does not replace prior data.
+agent's maximum of 3,000 software entries (36,000 tokens) and reject excessive
+structure before building a large object graph. A rejected snapshot does not
+replace prior data.
+
+### Software in the snapshot
+
+Each `software[]` entry is `{name, version, manufacturer, scope, handle}`.
+Agents before this release send only the first three; the server accepts both.
+
+- `scope`: `machine`, or `user:<SID>` for software installed for one Windows
+  user. The same app installed for two users is two entries.
+- `handle`: where the agent read the entry, prefixed by its kind: `reg:` and the
+  uninstall registry key (Windows), `appx:` and the Store package's full name
+  (Windows), `dpkg:` or `rpm:` and the package name (Linux), `app:` and the
+  application bundle's path (macOS). Nothing acts on handles yet; they let a
+  later version find an entry again on the device.
+
+On Windows the agent lists, as SYSTEM, the machine-wide uninstall keys (64- and
+32-bit views), the uninstall key of every user whose registry is loaded, and
+Store/MSIX apps for all users (without Windows' own system packages and
+frameworks). A user's registry is loaded only while they are signed in, so the
+agent keeps each user's per-user entries in `<state>.user-software` and keeps
+reporting them while the user is signed out, until their profile is deleted.
+Entries are no longer collapsed by display name: two installs with one name
+(32- and 64-bit, or an old copy beside a new one) are both reported.
+
+The list is sorted (machine-wide first, then by name) and capped at 3,000
+entries. Beside it the agent sends:
+
+| Field | Meaning |
+|---|---|
+| `software_total` | entries before the cap |
+| `software_truncated` | `true` when the cap cut the list |
+| `software_partial` | `true` when a source failed (the Store listing), so apps may be missing |
+
+`software: null` means collection failed, which is not the same as an empty
+list. The server's software change log ([15](15-reports.md#software-change-log))
+compares only complete lists: present, not truncated, not partial, from an agent
+that sends `software_total`.
 
 When diagnosing missing inventory, compare the agent's `agent.log` beside its
 binary (Windows/macOS services) or its service journal (Linux) with the server

@@ -200,6 +200,11 @@ type Config struct {
 	// age — that record is the reason the log exists, and it is small. 0 keeps
 	// even the machine entries forever.
 	AuditRetentionDays int
+	// SoftwareHistoryDays bounds the software change log. It answers
+	// "when did this appear" and "when was it fixed", which audits and
+	// insurance questionnaires ask about a year back, so the default is longer
+	// than the monitoring history's. 0 keeps every change.
+	SoftwareHistoryDays int
 
 	// Sign in through an external identity provider (OpenID Connect). Off by
 	// default: a console that suddenly accepts a third party's word about who
@@ -389,6 +394,7 @@ func Load() (*Config, error) {
 		CheckResultRetentionDays:   envInt("RMM_CHECK_RESULT_RETENTION_DAYS", 90),
 		NotificationRetentionDays:  envInt("RMM_NOTIFICATION_RETENTION_DAYS", 90),
 		AuditRetentionDays:         envInt("RMM_AUDIT_RETENTION_DAYS", 90),
+		SoftwareHistoryDays:        envInt("RMM_SOFTWARE_CHANGE_RETENTION_DAYS", 400),
 
 		OIDCEnabled:       os.Getenv("RMM_OIDC_ENABLED") == "true",
 		OIDCIssuer:        strings.TrimRight(os.Getenv("RMM_OIDC_ISSUER"), "/"),

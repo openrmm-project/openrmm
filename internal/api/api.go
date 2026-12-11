@@ -284,6 +284,7 @@ func (s *Server) Router() http.Handler {
 		r.With(s.requirePermission(models.PermSettingsManage)).Delete("/support", s.removeSupportKey)
 		r.With(s.requirePermission(models.PermDevicesView)).Get("/devices/{id}", s.getDevice)
 		r.With(s.requirePermission(models.PermDevicesView)).Get("/devices/{id}/inventory", s.getInventory)
+		r.With(s.requirePermission(models.PermDevicesView)).Get("/devices/{id}/software-changes", s.getSoftwareChanges)
 		r.With(s.requirePermission(models.PermDevicesView)).Get("/devices/{id}/remote-capabilities", s.getRemoteCapabilities)
 		// What runs on this device: direct and policy-inherited (api_device_monitoring.go).
 		r.With(s.requirePermission(models.PermChecksView)).Get("/devices/{id}/checks", s.listDeviceChecks)
@@ -1477,6 +1478,25 @@ func (s *Server) getInventory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, inv)
+}
+
+// getSoftwareChanges lists when software versions appeared on or left the
+// device, newest first (?limit=, at most 1000).
+func (s *Server) getSoftwareChanges(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !s.requireAgent(w, r, id) {
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	changes, err := s.store.SoftwareChanges(r.Context(), id, limit)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if changes == nil {
+		changes = []store.SoftwareChange{}
+	}
+	writeJSON(w, http.StatusOK, changes)
 }
 
 func (s *Server) getRemoteCapabilities(w http.ResponseWriter, r *http.Request) {

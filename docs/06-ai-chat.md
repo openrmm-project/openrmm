@@ -59,7 +59,7 @@ server (`11-mcp`).
 |------|---------------------|------|-------------|
 | `list_devices` | `devices.view` | read | List agents (id, hostname, os, arch, status, site_id, group_id, role, logged_in_user). `logged_in_user` is the account name of whoever is logged in on the device — personal data that a hosted model provider receives with the tool result (as it does the `last_logged_in_user` of `inventory_report` hardware rows); use a local model to keep it in house |
 | `list_org` | `clients.view` | read | Companies, their sites and departments, with ids — scope-filtered |
-| `get_inventory` | `devices.view` | read | Latest inventory for a device |
+| `get_inventory` | `devices.view` | read | Latest inventory for a device. The software list is shown without removal handles and cut at 600 entries, with `software_omitted` saying how many were left out; `inventory_report` counts the rest in the database |
 | `get_job_status` | `jobs.view` | read | Status + result of a job |
 | `fleet_summary` | `devices.view` (+ `jobs.view` for recent jobs) | read | Aggregate counts + recent jobs when allowed |
 | `inventory_report` | `reports.view` | read | Fleet inventory (software/hardware/machines) by client/site/department, scope-filtered. Defaults to `mode: summary` — counts grouped in the database (`group_by`, `match`); `mode: rows` reads records, capped at 1000 — see [15-reports](15-reports.md) |

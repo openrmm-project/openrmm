@@ -440,6 +440,27 @@ function RunOnDevice({ script, devMap, onClose, onDone }) {
   );
 }
 
+// A parameter's list of accepted values, typed as "a, b, c". The text is kept
+// as typed while it still reads as the list the script holds: rebuilding it
+// from the parsed list on every keystroke would drop a comma or a trailing
+// space the moment it was typed, so a second value, or a value with a space in
+// it, could only be pasted. Leaving the field shows the list tidied.
+function parseParamValues(text) {
+  return text.split(',').map((v) => v.trim()).filter(Boolean);
+}
+
+function ParamValuesInput({ values, disabled, onChange }) {
+  const [draft, setDraft] = useState(null);
+  const list = values || [];
+  const tidy = list.join(', ');
+  const same = draft !== null && parseParamValues(draft).join('\n') === list.join('\n');
+  return (
+    <Input className="mono h-8" value={same ? draft : tidy} disabled={disabled} placeholder={t('script.paramValues')}
+      onChange={(e) => { setDraft(e.target.value); onChange(parseParamValues(e.target.value)); }}
+      onBlur={() => setDraft(null)} />
+  );
+}
+
 // The values a script accepts, each with a closed set: a list of values or a
 // pattern the whole value must match. They reach the script as environment
 // variables (OPENRMM_PARAM_<NAME>), never pasted into its text. cmd takes none:
@@ -467,7 +488,7 @@ function ScriptParamsEditor({ params, onChange, shell, readOnly }) {
               <option value="enum">{t('script.paramEnum')}</option><option value="pattern">{t('script.paramPattern')}</option>
             </Select>
             {p.kind === 'enum'
-              ? <Input className="mono h-8" value={(p.values || []).join(', ')} disabled={readOnly} placeholder={t('script.paramValues')} onChange={(e) => update(i, { values: e.target.value.split(',').map((v) => v.trim()).filter(Boolean) })} />
+              ? <ParamValuesInput values={p.values} disabled={readOnly} onChange={(values) => update(i, { values })} />
               : <Input className="mono h-8" value={p.pattern || ''} disabled={readOnly} placeholder="[A-Za-z0-9._-]{1,32}" onChange={(e) => update(i, { pattern: e.target.value })} />}{/* i18n-ignore: a regular expression */}
             <Input className="h-8 sm:col-span-3" value={p.description || ''} disabled={readOnly} placeholder={t('script.paramDescription')} onChange={(e) => update(i, { description: e.target.value })} />
           </div>

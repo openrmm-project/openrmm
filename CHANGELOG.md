@@ -83,6 +83,18 @@ tag.
   & Sites (with `devices.view`). Patches > Catalog has an operating-system
   filter (Windows, macOS, Linux) that combines with the lists and the search;
   the list counts follow the chosen system.
+- **Client/Site alert email recipient routing.** Configure alert email
+  recipients per Client or Site with explicit inheritance or replacement,
+  scoped existing-account selection and conflict-safe audited saves. Account
+  email addresses are shown only to editors who also hold `users.manage`. A
+  restricted editor's save keeps the selected accounts outside its access scope,
+  which the editor sees counted apart from selections that can no longer receive
+  alerts. New incidents capture their route for consistent recovery
+  notifications; current recipient rights are still enforced before delivery.
+  Migration 050 preserves automatic behavior for existing incidents. Upgrade all
+  server/worker instances together before configuring routes. Thanks to
+  Kevin-Nexio for the contribution in
+  [#324](https://github.com/openrmm-project/openrmm/pull/324).
 
 ### Changed
 

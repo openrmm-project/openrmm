@@ -177,6 +177,9 @@ var migrationV48SQL string
 //go:embed migrations/049_patch_scan_state.sql
 var migrationV49SQL string
 
+//go:embed migrations/050_client_site_notification_routing.sql
+var migrationV50SQL string
+
 var migrations = []migration{
 	{version: 1, name: "baseline", sql: migrationV1SQL},
 	{version: 2, name: "pending_totp_secret", sql: migrationV2SQL},
@@ -227,6 +230,7 @@ var migrations = []migration{
 	{version: 47, name: "job_task_timeout", sql: migrationV47SQL},
 	{version: 48, name: "reboot_status", sql: migrationV48SQL},
 	{version: 49, name: "patch_scan_state", sql: migrationV49SQL},
+	{version: 50, name: "client_site_notification_routing", sql: migrationV50SQL},
 }
 
 // Migrate applies pending migrations atomically. The transaction-scoped lock

@@ -75,16 +75,21 @@ type SoftwareRow struct {
 	Client       string `json:"client"`
 	Site         string `json:"site"`
 	Department   string `json:"department"`
+	// Scope is "machine" or "user:<SID>" for one user's install, so the same
+	// app installed for two users is two rows. Empty from older agents.
+	Scope string `json:"scope"`
 }
 
 // SoftwareReport returns one row per (package, machine) across the in-scope
-// fleet. Machines without a software array simply contribute no rows.
+// fleet, and per user for per-user installs. Machines without a software array
+// simply contribute no rows.
 func (s *Store) SoftwareReport(ctx context.Context, f ReportFilter) ([]SoftwareRow, error) {
 	where, args := f.where()
 	q := `
 		SELECT COALESCE(sw->>'name',''), COALESCE(sw->>'version',''),
 		       COALESCE(sw->>'manufacturer', sw->>'publisher', sw->>'vendor', ''),
-		       a.hostname, a.description, COALESCE(cl.name,''), COALESCE(s.name,''), COALESCE(g.name,'')
+		       a.hostname, a.description, COALESCE(cl.name,''), COALESCE(s.name,''), COALESCE(g.name,''),
+		       COALESCE(sw->>'scope','')
 		FROM inventory inv
 		JOIN agents a ON a.id = inv.agent_id` + reportJoins + `
 		CROSS JOIN LATERAL jsonb_array_elements(
@@ -100,7 +105,7 @@ func (s *Store) SoftwareReport(ctx context.Context, f ReportFilter) ([]SoftwareR
 	var out []SoftwareRow
 	for rows.Next() {
 		var r SoftwareRow
-		if err := rows.Scan(&r.Name, &r.Version, &r.Manufacturer, &r.Hostname, &r.Description, &r.Client, &r.Site, &r.Department); err != nil {
+		if err := rows.Scan(&r.Name, &r.Version, &r.Manufacturer, &r.Hostname, &r.Description, &r.Client, &r.Site, &r.Department, &r.Scope); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

@@ -1495,7 +1495,85 @@ ALTER TABLE jobs
 CREATE INDEX IF NOT EXISTS idx_jobs_task_unfinished ON jobs (task_id, agent_id)
     WHERE status IN ('pending', 'sent', 'running');
 
--- Migration 048: tasks that run when a check fails (#350).
+-- Migration 048: OS reboot observations separated from reboot requests.
+-- Legacy agents retain an unknown observation status.
+ALTER TABLE agents ADD COLUMN reboot_status TEXT NOT NULL DEFAULT 'unknown'
+ CHECK (reboot_status IN ('unknown','required','not_required'));
+ALTER TABLE agents ADD COLUMN reboot_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE agents ADD COLUMN reboot_checked_at TIMESTAMPTZ;
+ALTER TABLE agents ADD COLUMN reboot_boot_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE agents ADD COLUMN reboot_requested_at TIMESTAMPTZ;
+ALTER TABLE agents ADD COLUMN reboot_observed_at TIMESTAMPTZ;
+ALTER TABLE agents ADD COLUMN reboot_request_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE agents ADD COLUMN reboot_request_previous_at TIMESTAMPTZ;
+
+-- Before OS observations, pending flags came from patch installation results.
+ALTER TABLE agents ADD COLUMN reboot_patch_required BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE agents ADD COLUMN reboot_patch_required_at TIMESTAMPTZ;
+UPDATE agents SET reboot_patch_required=TRUE,
+ reboot_patch_required_at=COALESCE(reboot_pending_since, now()) WHERE reboot_pending;
+
+-- Track server-dispatched install request IDs and consumed reboot results:
+-- unsolicited agent IDs cannot grow the table or forge reboot generations, and
+-- delayed A-B-A replays cannot resurrect a cleared flag. Empty IDs share one
+-- conservative lifetime slot per agent.
+CREATE TABLE agent_reboot_patch_results (
+ agent_id UUID NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+ request_id TEXT NOT NULL CHECK (octet_length(request_id)<=128),
+ dispatched_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+ recorded_at TIMESTAMPTZ,
+ PRIMARY KEY (agent_id, request_id)
+);
+CREATE INDEX idx_agent_reboot_patch_results_retention
+ ON agent_reboot_patch_results (COALESCE(recorded_at, dispatched_at))
+ WHERE request_id <> '';
+INSERT INTO agent_reboot_patch_results (agent_id,request_id,recorded_at)
+ SELECT id,'',now() FROM agents WHERE reboot_pending;
+
+-- Migration 049: patch scan attempts and catalog freshness.
+-- Each attempt is reserved before delivery. Server timestamps only.
+CREATE TABLE agent_patch_scan_state (
+ agent_id UUID PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+ request_id TEXT NOT NULL DEFAULT '',
+ refresh_metadata BOOLEAN NOT NULL DEFAULT FALSE,
+ status TEXT NOT NULL DEFAULT 'unknown',
+ last_attempt TIMESTAMPTZ,
+ deadline TIMESTAMPTZ,
+ last_success TIMESTAMPTZ,
+ last_metadata_refresh TIMESTAMPTZ,
+ scan_mode TEXT NOT NULL DEFAULT 'legacy',
+ error_code TEXT NOT NULL DEFAULT '',
+ consecutive_failures INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO agent_patch_scan_state (agent_id, last_success)
+SELECT id, last_patch_scan FROM agents WHERE last_patch_scan IS NOT NULL;
+
+-- An inventory observation predating an install claim must not reopen it.
+ALTER TABLE agent_patches ADD COLUMN install_claimed_at TIMESTAMPTZ;
+ALTER TABLE agent_patches ADD COLUMN install_result_at TIMESTAMPTZ;
+
+-- Migration 050: Client and Site alert email recipient routing.
+CREATE TABLE IF NOT EXISTS notification_routes (
+    id UUID PRIMARY KEY,
+    client_id UUID UNIQUE REFERENCES clients(id) ON DELETE CASCADE,
+    site_id UUID UNIQUE REFERENCES sites(id) ON DELETE CASCADE,
+    mode TEXT NOT NULL CHECK (mode IN ('inherit','selected')),
+    version BIGINT NOT NULL CHECK (version > 0),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    updated_by TEXT NOT NULL,
+    CHECK ((client_id IS NOT NULL)::int + (site_id IS NOT NULL)::int = 1)
+);
+CREATE TABLE IF NOT EXISTS notification_route_users (
+    route_id UUID NOT NULL REFERENCES notification_routes(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (route_id,user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_notification_route_users_user ON notification_route_users (user_id);
+CREATE INDEX IF NOT EXISTS idx_user_scopes_type_id ON user_scopes (scope_type, scope_id);
+ALTER TABLE alerts ADD COLUMN IF NOT EXISTS notification_route_snapshot JSONB NOT NULL DEFAULT '{"mode":"automatic"}'
+    CHECK (jsonb_typeof(notification_route_snapshot) = 'object');
+
+-- Migration 051: tasks that run when a check fails (#350).
 ALTER TABLE tasks
     ADD COLUMN IF NOT EXISTS trigger_on_warning BOOLEAN NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS trigger_cooldown_sec INTEGER NOT NULL DEFAULT 900,

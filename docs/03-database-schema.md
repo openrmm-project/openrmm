@@ -379,7 +379,7 @@ Scheduled automation. Like checks, it applies through its rows in
 | run_at_minutes | int[] | for `weekly`: times of day, minutes since midnight in `timezone` |
 | timezone | text | IANA zone the times of day are in, daylight saving included; default `UTC` (migration 025) |
 | timeout_sec | int | maximum execution time in seconds for each job this task creates (5–86400, default 600; migration 047) |
-| trigger_on_warning | bool | `on_check_failure`: also run when a check reaches warning (default false; migration 048) |
+| trigger_on_warning | bool | `on_check_failure`: also run when a check reaches warning (default false; migration 051) |
 | trigger_cooldown_sec | int | `on_check_failure`: least time between two runs for the same check and device (60–86400, default 900) |
 | trigger_max_runs | int | `on_check_failure`: most runs for the same check and device in 24 hours (1–100, default 3) |
 | enabled | bool | default true |
@@ -390,7 +390,7 @@ Scheduled automation. Like checks, it applies through its rows in
 Each dispatched run links back via `jobs.task_id`.
 
 ### `task_check_triggers` / `task_check_runs`
-A task that runs on check failure (migration 048) has no `task_attachments`;
+A task that runs on check failure (migration 051) has no `task_attachments`;
 `task_check_triggers` (`task_id`, `check_id`, both cascading) lists the checks it
 runs for. `task_check_runs` records each decision to run it: `task_id`,
 `check_id`, `agent_id`, `alert_id`, `job_id` (set null when the job is purged),
@@ -473,7 +473,11 @@ must be recovered separately with the database backup.
 
 `patches` is the fleet catalog keyed by `(os, identifier)`.
 `agent_patches` tracks each device's missing/approved/installing/installed/failed/
-excluded state. `patch_approvals` stores the latest global/client/site/agent
+excluded state, with server times for the install claim (`install_claimed_at`)
+and its result (`install_result_at`) so an older scan cannot reopen them.
+`agent_patch_scan_state` holds one row per device: the current scan request and
+its deadline, the last attempt and last success, the last refreshed catalog,
+the scan source and the failure count used for backoff (migration 049). `patch_approvals` stores the latest global/client/site/agent
 approve-or-decline decision; a device reporting a patch takes the most specific
 one covering it, and a new decision replaces the narrower ones inside its scope. `patch_policies` stores auto-approval, exclusions,
 maintenance windows (with the IANA `timezone` their days and minutes are in,

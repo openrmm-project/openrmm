@@ -153,7 +153,8 @@ func main() {
 		WithNotifier(notifier, cfg.NotificationConsoleURL()).
 		WithServerVersion(version).
 		WithRetention(cfg.AlertRetentionDays, cfg.CheckResultRetentionDays, cfg.NotificationRetentionDays).
-		WithAuditRetention(cfg.AuditRetentionDays)
+		WithAuditRetention(cfg.AuditRetentionDays).
+		WithSoftwareChangeRetention(cfg.SoftwareHistoryDays)
 
 	srv := api.New(cfg, st, h, jobSvc, remoteMgr, relay, chat, sched, patchSvc)
 	sched.WithPresence(srv.Presence())

@@ -229,9 +229,9 @@ func (s *Server) streamInventoryCSV(w http.ResponseWriter, r *http.Request, clai
 			return
 		}
 		// New columns go last, so a script that reads them by position keeps working.
-		_ = out.Write([]string{"name", "version", "manufacturer", "hostname", "client", "site", "department", "description"})
+		_ = out.Write([]string{"name", "version", "manufacturer", "hostname", "client", "site", "department", "description", "scope", "preinstalled"})
 		for _, x := range rows {
-			_ = out.Write([]string{x.Name, x.Version, x.Manufacturer, x.Hostname, x.Client, x.Site, x.Department, x.Description})
+			_ = out.Write([]string{x.Name, x.Version, x.Manufacturer, x.Hostname, x.Client, x.Site, x.Department, x.Description, x.Scope, fmt.Sprint(x.Preinstalled)})
 		}
 	case "hardware":
 		rows, err := s.store.HardwareReport(r.Context(), filter)

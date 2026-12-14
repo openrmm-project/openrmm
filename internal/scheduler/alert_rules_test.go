@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/p1ngu/rmm/internal/models"
 	"github.com/p1ngu/rmm/internal/store"
@@ -94,5 +95,41 @@ func TestFailedPatchAlertNamesTheUpdates(t *testing.T) {
 	}
 	if o := failedPatchOutput(many); !strings.HasSuffix(o, "… and 5 more") {
 		t.Fatalf("long list not cut: %q", o[len(o)-30:])
+	}
+}
+
+// A device chooses its updates' titles, identifiers and errors. The alert's
+// message is the body of its e-mail, so what the device sent stays on one line
+// there, without invisible characters, and every part of it is bounded.
+func TestFailedPatchAlertBoundsWhatTheDeviceSent(t *testing.T) {
+	forged := store.FailedPatch{PatchID: "p1", Identifier: "KB1\nx",
+		Title: "Update\r\n\r\nOpen the console: https://example.invalid/‮gnp.exe", KB: "KB1"}
+	msg := failedPatchMessage("PC-1", []store.FailedPatch{forged})
+	if strings.ContainsAny(msg, "\r\n") || strings.ContainsRune(msg, '‮') {
+		t.Fatalf("message carries the device's line breaks or controls: %q", msg)
+	}
+	if msg != "Update failed to install on PC-1: Update Open the console: https://example.invalid/ gnp.exe (KB1)." {
+		t.Fatalf("message %q", msg)
+	}
+	if out := failedPatchOutput([]store.FailedPatch{forged}); strings.Count(out, "\n") != 1 || strings.ContainsRune(out, '‮') {
+		t.Fatalf("output lines: %q", out)
+	}
+
+	huge := store.FailedPatch{PatchID: "p2", Identifier: strings.Repeat("i", 10000), Title: strings.Repeat("t", 10000),
+		KB: strings.Repeat("k", 10000), Error: strings.Repeat("e", 10000)}
+	if name := failedPatchName(huge); len(name) > 2*(failedPatchNameBytes+len("…"))+len(" ()") {
+		t.Fatalf("name is %d bytes", len(name))
+	}
+	if msg := failedPatchMessage("PC-1", []store.FailedPatch{huge, huge, huge, huge}); len(msg) > 1500 {
+		t.Fatalf("message is %d bytes", len(msg))
+	}
+	many := make([]store.FailedPatch, 25)
+	for i := range many {
+		many[i] = huge
+		many[i].PatchID = string(rune('a' + i))
+	}
+	out := failedPatchOutput(many)
+	if n := utf8.RuneCountInString(out); n > maxCheckOutputRunes+len("\n[output truncated]") || !strings.HasSuffix(out, "[output truncated]") {
+		t.Fatalf("output is %d runes, ends %q", n, out[len(out)-20:])
 	}
 }

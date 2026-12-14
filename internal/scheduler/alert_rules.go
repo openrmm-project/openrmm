@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/p1ngu/rmm/internal/models"
@@ -327,17 +328,32 @@ const (
 	failedPatchNamesInMessage = 3
 	failedPatchLinesInOutput  = 20
 	failedPatchErrorBytes     = 300
+	failedPatchNameBytes      = 200
 )
+
+// alertLine is text a device reported, made fit for one line of an alert:
+// whitespace collapsed, control and invisible formatting characters dropped,
+// at most n bytes. The alert's message is also the body of its e-mail, so a
+// title must not be able to start a line of its own there.
+func alertLine(s string, n int) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(s, ""))
+	return truncateBytes(strings.Join(strings.Fields(s), " "), n)
+}
 
 // failedPatchName is how an alert names an update: its title, or its
 // identifier when it has none, with the KB when the title does not carry it.
 func failedPatchName(p store.FailedPatch) string {
-	name := strings.TrimSpace(p.Title)
+	name := alertLine(p.Title, failedPatchNameBytes)
 	if name == "" {
-		name = p.Identifier
+		name = alertLine(p.Identifier, failedPatchNameBytes)
 	}
-	if p.KB != "" && !strings.Contains(strings.ToUpper(name), strings.ToUpper(p.KB)) {
-		name += " (" + p.KB + ")"
+	if kb := alertLine(p.KB, failedPatchNameBytes); kb != "" && !strings.Contains(strings.ToUpper(name), strings.ToUpper(kb)) {
+		name += " (" + kb + ")"
 	}
 	return name
 }
@@ -369,18 +385,19 @@ func failedPatchOutput(patches []store.FailedPatch) string {
 			break
 		}
 		b.WriteString(failedPatchName(p))
-		if p.Identifier != "" && p.Identifier != p.KB && p.Identifier != strings.TrimSpace(p.Title) {
-			b.WriteString(" [" + p.Identifier + "]")
+		if id := alertLine(p.Identifier, failedPatchNameBytes); id != "" && id != alertLine(p.KB, failedPatchNameBytes) && id != alertLine(p.Title, failedPatchNameBytes) {
+			b.WriteString(" [" + id + "]")
 		}
 		b.WriteString("\n  ")
-		if e := strings.Join(strings.Fields(p.Error), " "); e != "" {
-			b.WriteString("Error: " + truncateBytes(e, failedPatchErrorBytes))
+		if e := alertLine(p.Error, failedPatchErrorBytes); e != "" {
+			b.WriteString("Error: " + e)
 		} else {
 			b.WriteString("The agent reported no error message.")
 		}
 		b.WriteString("\n")
 	}
-	return strings.TrimRight(b.String(), "\n")
+	// The same bound as a check's output.
+	return truncateCheckOutput(strings.TrimRight(b.String(), "\n"))
 }
 
 // failedPatchObservation identifies the set of failed updates: a different

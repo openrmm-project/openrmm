@@ -188,7 +188,9 @@ type FailedPatch struct {
 // FailedPatches returns, per device, the updates that failed to install and
 // are still failed, by title.
 func (s *Store) FailedPatches(ctx context.Context) (map[string][]FailedPatch, error) {
-	rows, err := s.pool.Query(ctx, `SELECT ap.agent_id, p.id, p.identifier, p.title, p.kb, ap.error
+	// Only the start of each text is read: the alert shows a few hundred
+	// bytes of it, and a device chose how long it is.
+	rows, err := s.pool.Query(ctx, `SELECT ap.agent_id, p.id, left(p.identifier, 512), left(p.title, 512), left(p.kb, 512), left(ap.error, 2048)
  FROM agent_patches ap JOIN patches p ON p.id = ap.patch_id
  WHERE ap.status = 'failed'
  ORDER BY ap.agent_id, lower(COALESCE(NULLIF(p.title, ''), p.identifier)), p.identifier`)

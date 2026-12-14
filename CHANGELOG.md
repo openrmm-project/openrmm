@@ -8,6 +8,23 @@ tag.
 
 ### Added
 
+- **Pagination and search across Devices, Clients & Sites, Jobs, Checks,
+  Policies, Scripts, Scheduled tasks, and Patches > Policies.** Each screen now
+  renders one bounded page at a time (50, 100 default, 250, or 500 items per
+  page, remembered per screen in `localStorage`, matching Reports and Patches)
+  alongside a search field with a clear action and explicit
+  empty/no-match/error states. List pagination bars (including Patches >
+  Compliance, Catalog, and Policies) stay hidden on a single page of 50 or
+  fewer items.
+- **Server-side list search and paging query parameters.** `GET /api/jobs` now
+  supports `status`, `q`, `limit` (`1`–`500`), `offset` (`0`–`1000000`),
+  `group_batches`, and `counts=0`, returning `{jobs, total, limit, offset,
+  next_offset?, counts?}` with a 2000-row expansion budget for grouped bulk
+  batches so multi-batch pages stay bounded while every returned batch stays
+  intact. `GET /api/checks`, `GET /api/tasks`, `GET /api/policies`,
+  `GET /api/scripts` (also `category`), and `GET /api/patch-policies` accept
+  optional `q`, `limit`, and `offset` parameters while remaining backward
+  compatible when omitted.
 - **A failed-update alert says what failed and opens the device.** The
   `patch_failure` alert used to read only "N update(s) failed to install on
   HOST". It now names the updates (title and KB, up to three, then "and N
@@ -24,6 +41,15 @@ tag.
 
 ### Fixed
 
+- **macOS updates are named by their title.** The macOS scanner stored the
+  whole detail line `softwareupdate -l` prints under each update as its name,
+  so Patches and alerts read "Title: macOS 27.2.1, Version: 27.2.1, Size:
+  6069131KiB, Recommended: YES, Action: restart,". The agent now reads the
+  title and version from that line ("macOS 27.2.1", "Safari 18.1") and reports
+  the version as well. The server tidies titles from agents that still send
+  the whole line, and replaces a title already stored that way at the next
+  scan.
+
 - **Patches > Compliance keeps every cell on one line.** When the table was
   short of room, the browser narrowed the columns that could wrap: hostnames
   broke at their hyphens (`AT-` / `REC-` / `01`), and OS names, status and
@@ -33,6 +59,20 @@ tag.
   full window width, as Devices does, and each row's Scan is an icon button
   (with a tooltip and a screen-reader name). So the table fits in a 1920 px
   window in English and Portuguese, and scrolls sideways in narrower ones.
+- **Scoped job visibility and approval-queue paging.** `GET /api/jobs` now
+  enforces device access scope in SQL before `LIMIT`/`OFFSET`, so restricted
+  users no longer lose older in-scope jobs behind newer activity on other
+  tenants, and older `awaiting_approval` jobs stay reachable past 100 entries.
+  `JobsScreen` debounces search input, pauses live polling while searching or
+  on later pages, returns to page 1 when the approval queue drains to zero so
+  live updates resume, and surfaces API load errors instead of showing an empty
+  queue.
+- **Redacted search filtering on shared checks and tasks.** Searching checks or
+  scheduled tasks via `?q=` runs strictly after attachment redaction so
+  restricted principals cannot infer out-of-scope policy or device attachments.
+- **Invalid search input validation.** List endpoints reject non-UTF-8 and
+  embedded NUL bytes in `q` and `category` with HTTP 400 instead of reaching
+  PostgreSQL.
 
 ## [0.14.0] - 2026-12-12
 

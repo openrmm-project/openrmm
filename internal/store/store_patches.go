@@ -126,13 +126,23 @@ func (s *Store) UpsertPatchReport(ctx context.Context, agentID string, rep *prot
 
 	seen := make([]string, 0, len(rep.Patches))
 	for _, p := range rep.Patches {
+		if rep.OS == "darwin" {
+			// Agents without the parser fix send softwareupdate's whole detail line as
+			// the title ("Title: macOS 27.2.1, Version: 27.2.1, Size: ...").
+			if title, version := protocol.SoftwareUpdateTitle(p.Title); title != "" {
+				p.Title = title
+				if p.Version == "" {
+					p.Version = version
+				}
+			}
+		}
 		class := normalizeClass(p.Classification)
 		var patchID string
 		err := tx.QueryRow(ctx, `
 			INSERT INTO patches (id, os, identifier, title, classification, kb, cves, reboot_required, first_seen, last_seen)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now(), now())
 			ON CONFLICT (os, identifier) DO UPDATE SET
-			    title=CASE WHEN $9 OR patches.title='' THEN EXCLUDED.title ELSE patches.title END,
+			    title=CASE WHEN $9 OR patches.title='' OR (patches.os='darwin' AND patches.title LIKE 'Title: %') THEN EXCLUDED.title ELSE patches.title END,
                 classification=CASE WHEN NOT $9 AND patches.classification IN ('security','critical') THEN patches.classification ELSE EXCLUDED.classification END,
                 kb=CASE WHEN $9 OR patches.kb='' THEN EXCLUDED.kb ELSE patches.kb END,
                 cves=CASE WHEN $9 OR cardinality(patches.cves)=0 THEN EXCLUDED.cves ELSE patches.cves END,

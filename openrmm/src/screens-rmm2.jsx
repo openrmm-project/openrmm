@@ -11,9 +11,13 @@ function ScriptsScreen() {
   const [q, setQ] = useState('');
   const [cat, setCat] = useState('');
   const categories = categoriesQ.data?.categories || [];
-  const scripts = (scriptsQ.data?.scripts || [])
+  const allScripts = scriptsQ.data?.scripts || [];
+  const needle = q.trim().toLowerCase();
+  const scripts = allScripts
     .filter((s) => !cat || s.category === cat)
-    .filter((s) => !q || s.name.toLowerCase().includes(q.toLowerCase()) || s.category.toLowerCase().includes(q.toLowerCase()));
+    .filter((s) => !needle || [s.name, s.category, s.description, s.shell].some((v) => String(v || '').toLowerCase().includes(needle)));
+  const paging = useListPaging('rmm-scripts-page-size', cat + '\n' + needle);
+  const paged = pageList(scripts, paging.page, paging.pageSize);
 
   return (
     <Page wide>
@@ -27,15 +31,22 @@ function ScriptsScreen() {
         {['library', ...(can('scripts.variables') ? ['variables'] : [])].map((key) => <Button key={key} role="tab" id={'scripts-tab-' + key} aria-controls={'scripts-panel-' + key} aria-selected={tab === key} onClick={() => setTab(key)} variant={tab === key ? 'secondary' : 'ghost'}>{t('vars.' + key)}</Button>)}
       </div>
       {tab === 'variables' && can('scripts.variables') ? <div role="tabpanel" id="scripts-panel-variables" aria-labelledby="scripts-tab-variables"><ScriptVariablesPanel /></div> : <div role="tabpanel" id="scripts-panel-library" aria-labelledby="scripts-tab-library">
-      <Card className="mb-4"><div className="flex items-center gap-2 p-2.5">
-        <div className="relative flex-1"><Icon name="search" size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('scripts.search')} className={cx(inputCls, 'pl-9')} /></div>
+      <Card className="mb-4"><div className="flex flex-wrap items-center gap-2 p-2.5">
+        <div className="relative flex-1 min-w-[200px]"><Icon name="search" size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" /><Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('scripts.search')} className="pl-9" /></div>
         <Select value={cat} onChange={(e) => setCat(e.target.value)} className="w-auto min-w-[170px]">
           <option value="">{t('scripts.everyCategory')}</option>
           {categories.map((c) => <option key={c.name} value={c.name}>{c.name} ({c.count})</option>)}
         </Select>
+        {(q || cat) && <Button variant="ghost" onClick={() => { setQ(''); setCat(''); }}>{t('action.clear')}</Button>}
       </div></Card>
+      {scriptsQ.error && allScripts.length > 0 && (
+        <div role="alert" className="mb-4 rounded-xl border border-bad/30 bg-badsoft px-4 py-3 text-[12.5px] text-bad flex items-center justify-between gap-3">
+          <div><div className="font-medium">{t('dmon.loadFailed')}</div>{scriptsQ.error.message && <div className="text-[12px] opacity-90">{scriptsQ.error.message}</div>}</div>
+          <Button size="sm" variant="ghost" onClick={scriptsQ.refetch}>{t('action.retry')}</Button>
+        </div>
+      )}
       <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-        {scripts.map((s) => (
+        {paged.items.map((s) => (
           <button key={s.id} onClick={() => setEditing(s)} className="text-left rounded-2xl border border-line bg-card hover:border-line2 hover:bg-elevated/40 transition p-4 group">
             <div className="flex items-start justify-between gap-2 mb-2">
               <div className="h-9 w-9 rounded-xl bg-elevated border border-line flex items-center justify-center text-muted"><Icon name="script" size={17} /></div>
@@ -51,7 +62,10 @@ function ScriptsScreen() {
           </button>
         ))}
       </div>
-      {!scriptsQ.loading && scripts.length === 0 && <Card><EmptyState icon="script" title={t('scripts.none')} msg={t('scripts.noneMsg')} /></Card>}
+      {!scriptsQ.loading && scriptsQ.error && allScripts.length === 0 && <Card><EmptyState icon="alert" title={t('dmon.loadFailed')} msg={scriptsQ.error.message} action={<Button variant="secondary" icon="refresh" onClick={scriptsQ.refetch}>{t('action.retry')}</Button>} /></Card>}
+      {!scriptsQ.loading && !scriptsQ.error && allScripts.length === 0 && <Card><EmptyState icon="script" title={t('scripts.none')} msg={t('scripts.noneMsg')} /></Card>}
+      {!scriptsQ.loading && allScripts.length > 0 && scripts.length === 0 && <Card><EmptyState icon="search" title={t('ui.noMatches')} msg={t('scripts.noMatch')} /></Card>}
+      {!scriptsQ.loading && scripts.length > 0 && <ListPager name="scripts" standalone pageSize={paging.pageSize} onPageSize={paging.onPageSize} info={paged} onPage={paging.setPage} />}
       </div>}
       {editing && <ScriptEditor script={editing === 'new' ? null : editing} onClose={() => setEditing(null)} categories={categories} />}
       {managing && <CategoryManager categories={categories} onClose={() => setManaging(false)} />}
@@ -544,6 +558,7 @@ function PoliciesScreen() {
   const { can } = useAuth();
   const toast = useToast();
   const policiesQ = useQuery(['policies'], () => api.listPolicies(), { invalidateOn: ['policies'] });
+  const [search, setSearch] = useState('');
   const [detail, setDetail] = useState(null);
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
@@ -551,6 +566,10 @@ function PoliciesScreen() {
   // policy read "No description" for good — there was no way to set it later.
   const [newDesc, setNewDesc] = useState('');
   const policies = policiesQ.data?.policies || [];
+  const needle = search.trim().toLowerCase();
+  const filtered = !needle ? policies : policies.filter((p) => [p.name, p.description, p.proposed_by, !p.enabled ? t('pol.inactive') : ''].some((v) => String(v || '').toLowerCase().includes(needle)));
+  const paging = useListPaging('rmm-policies-page-size', needle);
+  const paged = pageList(filtered, paging.page, paging.pageSize);
 
   const resetCreate = () => { setCreating(false); setNewName(''); setNewDesc(''); };
   const create = async () => {
@@ -569,9 +588,30 @@ function PoliciesScreen() {
       <PageHeader title={t('title.policies')} subtitle={t('pol.subtitle')}
         actions={can('policies.manage') && <Button variant="primary" icon="plus" onClick={() => setCreating(true)}>{t('pol.new')}</Button>} />
       <window.EditProposalsPanel kind="policy" />
-      <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-        {policies.map((p) => <PolicyCard key={p.id} policy={p} onClick={() => setDetail(p)} />)}
-      </div>
+      <Card className="mb-4">
+        <div className="flex flex-wrap items-center gap-2 p-2.5">
+          <div className="relative flex-1 min-w-[200px]">
+            <Icon name="search" size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+            <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('pol.search')} className="pl-9" />
+          </div>
+          {search && <Button variant="ghost" onClick={() => setSearch('')}>{t('action.clear')}</Button>}
+        </div>
+      </Card>
+      {policiesQ.error && policies.length > 0 && (
+        <div role="alert" className="mb-4 rounded-xl border border-bad/30 bg-badsoft px-4 py-3 text-[12.5px] text-bad flex items-center justify-between gap-3">
+          <div><div className="font-medium">{t('dmon.loadFailed')}</div>{policiesQ.error.message && <div className="text-[12px] opacity-90">{policiesQ.error.message}</div>}</div>
+          <Button size="sm" variant="ghost" onClick={policiesQ.refetch}>{t('action.retry')}</Button>
+        </div>
+      )}
+      {!policiesQ.loading && policiesQ.error && policies.length === 0 && <Card><EmptyState icon="alert" title={t('dmon.loadFailed')} msg={policiesQ.error.message} action={<Button variant="secondary" icon="refresh" onClick={policiesQ.refetch}>{t('action.retry')}</Button>} /></Card>}
+      {!policiesQ.loading && !policiesQ.error && policies.length === 0 && <Card><EmptyState icon="policy" title={t('pol.none')} msg={t('pol.noneMsg')} /></Card>}
+      {!policiesQ.loading && policies.length > 0 && filtered.length === 0 && <Card><EmptyState icon="search" title={t('ui.noMatches')} msg={t('pol.noMatch')} /></Card>}
+      {filtered.length > 0 && (
+        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {paged.items.map((p) => <PolicyCard key={p.id} policy={p} onClick={() => setDetail(p)} />)}
+        </div>
+      )}
+      {!policiesQ.loading && filtered.length > 0 && <ListPager name="policies" standalone pageSize={paging.pageSize} onPageSize={paging.onPageSize} info={paged} onPage={paging.setPage} />}
       {detail && <PolicyDetail policy={detail} onClose={() => setDetail(null)} onSaved={onPolicySaved} />}
       <Modal open={creating} onClose={resetCreate} width="max-w-md">
         <div className="p-5">
@@ -1253,13 +1293,33 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
   const [bulkMoveOpen, setBulkMoveOpen] = useState(false);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   useEffect(() => { setPicked([]); }, [site.id]);
-  useEffect(() => { setPicked((cur) => window.DeviceBulk.prune(cur, devices.map((d) => d.id))); }, [devices]);
-  const visibleIds = (focusDept ? devices.filter((d) => d.group_id === focusDept) : devices).map((d) => d.id);
-  const pickedDevices = devices.filter((d) => picked.includes(d.id));
-  const tooMany = picked.length > window.DeviceBulk.LIMIT;
+  const deptIds = new Set(depts.map((g) => g.id));
+  const filtering = !!query;
+  const unassigned = devices.filter((d) => !d.group_id || !deptIds.has(d.group_id));
+  // Focus a single department when one is clicked in the tree; otherwise
+  // show all. When filtering by device, hide departments with no match.
+  const groupsToShow = focusDept ? depts.filter((g) => g.id === focusDept) : depts;
+  const visibleDepts = groupsToShow.filter((g) => focusDept || !filtering || devices.some((d) => d.group_id === g.id));
+  const showUnassigned = !focusDept && (!filtering || unassigned.length > 0);
+  const deptItemsMap = new Map(visibleDepts.map((g) => [g.id, devices.filter((d) => d.group_id === g.id)]));
+  const orderedDevices = [
+    ...(showUnassigned ? unassigned : []),
+    ...visibleDepts.flatMap((g) => deptItemsMap.get(g.id) || []),
+  ];
+  const orderedIds = orderedDevices.map((d) => d.id);
+  // Keep bulk selection scoped to the active site/department/search filter so
+  // filtered-out devices cannot linger silently into a bulk move or delete.
+  useEffect(() => { setPicked((cur) => window.DeviceBulk.prune(cur, orderedIds)); }, [devices, focusDept, groupsQ.data]);
+  const activePicked = window.DeviceBulk.prune(picked, orderedIds);
+  const paging = useListPaging('rmm-site-devices-page-size', site.id + '\n' + (focusDept || '') + '\n' + (query || ''));
+  const paged = pageList(orderedDevices, paging.page, paging.pageSize);
+  const pageSet = new Set(paged.items.map((d) => d.id));
+  const visibleIds = paged.items.map((d) => d.id);
+  const pickedDevices = orderedDevices.filter((d) => activePicked.includes(d.id));
+  const tooMany = activePicked.length > window.DeviceBulk.LIMIT;
   const moveSelected = async (target) => {
     try {
-      const r = await api.bulkMoveDevices(picked, target.siteId, target.groupId || null);
+      const r = await api.bulkMoveDevices(activePicked, target.siteId, target.groupId || null);
       const dest = sites.find((x) => x.id === target.siteId)?.name || t('site.theSite');
       toast.success(t('site.moved'), t('site.nowIn', { devices: window.DeviceBulk.countLabel(r.moved), dest }));
       setBulkMoveOpen(false); setPicked([]);
@@ -1268,7 +1328,7 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
   };
   const deleteSelected = async () => {
     try {
-      const r = await api.bulkDeleteDevices(picked, picked.length);
+      const r = await api.bulkDeleteDevices(activePicked, activePicked.length);
       if (r.failed && r.failed.length) toast.error(t('site.notDeleted'), formatList(r.failed.map((f) => f.hostname || f.agent_id)));
       else toast.success(t('site.devicesDeleted'), window.DeviceBulk.countLabel(r.deleted));
       setPicked([]); window.dataBus.emit('devices'); window.dataBus.emit('org');
@@ -1305,16 +1365,13 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
     finally { setBusy(false); }
   };
 
-  // Group the site's devices by department; ungrouped devices fall under "No department".
-  const deptIds = new Set(depts.map((g) => g.id));
-  const unassigned = devices.filter((d) => !d.group_id || !deptIds.has(d.group_id));
   const renderDevice = (d) => (
     <div key={d.id} onClick={() => setSelected(d.id)} title={t('site.openDevice')}
       className={cx(canBulk ? 'grid-cols-[auto_auto_minmax(0,1fr)_minmax(0,1fr)_auto]' : 'grid-cols-[auto_minmax(0,1fr)_minmax(0,1fr)_auto]',
         'grid items-center gap-2.5 rounded-lg border px-3 py-2 cursor-pointer hover:border-line2 hover:bg-elevated/40 transition',
-        picked.includes(d.id) ? 'border-brand/40 bg-brandsoft/30' : 'border-line bg-card')}>
+        activePicked.includes(d.id) ? 'border-brand/40 bg-brandsoft/30' : 'border-line bg-card')}>
       {canBulk && <input type="checkbox" aria-label={t('site.selectDevice', { host: d.hostname })} className="h-4 w-4 accent-brand cursor-pointer"
-        checked={picked.includes(d.id)} onClick={(e) => e.stopPropagation()} onChange={() => setPicked((cur) => window.DeviceBulk.toggle(cur, d.id))} />}
+        checked={activePicked.includes(d.id)} onClick={(e) => e.stopPropagation()} onChange={() => setPicked((cur) => window.DeviceBulk.toggle(window.DeviceBulk.prune(cur, orderedIds), d.id))} />}
       <span className={cx('h-2 w-2 rounded-full', d.status === 'online' ? 'bg-ok' : 'bg-bad')} />
       <div className="min-w-0 flex items-center gap-2"><OsIcon os={d.os} size={14} className="text-muted shrink-0" /><span className="text-[12.5px] text-ink truncate">{d.hostname}</span></div>
       <div className="text-[12px] text-muted truncate">{d.description || <span className="text-faint">{t('site.noDescription')}</span>}</div>
@@ -1346,13 +1403,13 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
       <div className="mb-5">
         <div className="flex flex-wrap items-center gap-2 mb-2">
           {canBulk && visibleIds.length > 0 && <input type="checkbox" aria-label={t('site.selectAllShown')} title={t('site.selectAllShown')} className="h-4 w-4 accent-brand cursor-pointer"
-            checked={window.DeviceBulk.allVisibleSelected(picked, visibleIds)} onChange={() => setPicked((cur) => window.DeviceBulk.toggleAllVisible(cur, visibleIds))} />}
-          <div className="text-[12px] font-semibold text-muted">{t('site.devices')} <span className="text-faint font-normal">· {devices.length}</span>
-            {canBulk && picked.length > 0 && <span className="text-ink font-normal"> · {t('site.selected', { n: picked.length })} <button onClick={() => setPicked([])} className="text-faint hover:text-ink underline-offset-2 hover:underline">{t('site.clear')}</button></span>}
+            checked={window.DeviceBulk.allVisibleSelected(activePicked, visibleIds)} onChange={() => setPicked((cur) => window.DeviceBulk.toggleAllVisible(window.DeviceBulk.prune(cur, orderedIds), visibleIds))} />}
+          <div className="text-[12px] font-semibold text-muted">{t('site.devices')} <span className="text-faint font-normal">· {focusDept ? orderedDevices.length : devices.length}</span>
+            {canBulk && activePicked.length > 0 && <span className="text-ink font-normal"> · {t('site.selected', { n: activePicked.length })} <button onClick={() => setPicked([])} className="text-faint hover:text-ink underline-offset-2 hover:underline">{t('site.clear')}</button></span>}
           </div>
           <div className="flex-1" />
-          {canMoveDevices && picked.length > 0 && <Button size="sm" icon="pin" disabled={tooMany} onClick={() => setBulkMoveOpen(true)}>{t('site.moveN', { n: picked.length })}</Button>}
-          {canDeleteDevices && picked.length > 0 && <Button size="sm" variant="danger" icon="trash" disabled={tooMany} onClick={() => setBulkDeleteOpen(true)}>{t('site.deleteN', { n: picked.length })}</Button>}
+          {canMoveDevices && activePicked.length > 0 && <Button size="sm" icon="pin" disabled={tooMany} onClick={() => setBulkMoveOpen(true)}>{t('site.moveN', { n: activePicked.length })}</Button>}
+          {canDeleteDevices && activePicked.length > 0 && <Button size="sm" variant="danger" icon="trash" disabled={tooMany} onClick={() => setBulkDeleteOpen(true)}>{t('site.deleteN', { n: activePicked.length })}</Button>}
           {can('clients.manage') && !creatingDept && <button onClick={() => setCreatingDept(true)} className="text-[11.5px] text-faint hover:text-ink flex items-center gap-1"><Icon name="plus" size={12} />{t('site.department')}</button>}
         </div>
         {tooMany && <div className="text-[12px] text-bad mb-2">{t('site.tooMany', { limit: window.DeviceBulk.LIMIT })}</div>}
@@ -1364,25 +1421,24 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
           </div>
         )}
         {(() => {
-          const filtering = !!query;
-          // Focus a single department when one is clicked in the tree; otherwise
-          // show all. When filtering by device, hide departments with no match.
-          const groupsToShow = focusDept ? depts.filter((g) => g.id === focusDept) : depts;
-          const visibleDepts = groupsToShow.filter((g) => focusDept || !filtering || devices.some((d) => d.group_id === g.id));
-          const showUnassigned = !focusDept && (!filtering || unassigned.length > 0);
           if (!showUnassigned && visibleDepts.length === 0) {
             return <div className="text-[12.5px] text-faint py-3 text-center">{filtering || focusDept ? t('site.noDevicesHere') : t('site.noDevicesYet')}</div>;
           }
+          const onLastPage = paged.current === paged.pageCount - 1;
+          const unassignedPage = unassigned.filter((d) => pageSet.has(d.id));
+          const renderUnassigned = showUnassigned && (unassignedPage.length > 0 || (unassigned.length === 0 && onLastPage));
           return (
             <div className="space-y-3.5">
-              {showUnassigned && (
+              {renderUnassigned && (
                 <div className="space-y-1.5">
                   <div className="text-[11px] uppercase tracking-wide text-faint font-semibold px-0.5">{t('site.noDepartment')} <span className="font-normal text-faint/70">· {unassigned.length}</span></div>
-                  {unassigned.length ? unassigned.map(renderDevice) : <div className="text-[12px] text-faint px-0.5 py-1">—</div>}
+                  {unassignedPage.length ? unassignedPage.map(renderDevice) : <div className="text-[12px] text-faint px-0.5 py-1">—</div>}
                 </div>
               )}
               {visibleDepts.map((g) => {
-                const items = devices.filter((d) => d.group_id === g.id);
+                const items = deptItemsMap.get(g.id) || [];
+                const pageItems = items.filter((d) => pageSet.has(d.id));
+                if (pageItems.length === 0 && !(items.length === 0 && onLastPage)) return null;
                 return (
                   <div key={g.id} className="space-y-1.5">
                     <div className="flex items-center gap-1.5 px-0.5">
@@ -1400,10 +1456,11 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
                       {can('clients.manage') && renamingDept?.id !== g.id && <button onClick={() => setRenamingDept({ id: g.id, name: g.name, value: g.name })} title={t('site.renameNamed', { name: g.name })} className="text-faint hover:text-ink p-0.5"><Icon name="edit" size={12} /></button>}
                       {can('clients.manage') && <button onClick={() => setConfirmDelDept(g)} title={t('site.deleteDept')} className="text-faint hover:text-bad p-0.5"><Icon name="trash" size={12} /></button>}
                     </div>
-                    {items.length ? items.map(renderDevice) : <div className="text-[12px] text-faint px-0.5 py-1">{t('site.noDevicesDept')}</div>}
+                    {pageItems.length ? pageItems.map(renderDevice) : <div className="text-[12px] text-faint px-0.5 py-1">{t('site.noDevicesDept')}</div>}
                   </div>
                 );
               })}
+              <ListPager name="site-devices" standalone pageSize={paging.pageSize} onPageSize={paging.onPageSize} info={paged} onPage={paging.setPage} />
             </div>
           );
         })()}
@@ -1465,16 +1522,16 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
           : t('site.deleteBody', { site: site.name })}
         confirmLabel={t('site.delete')} />
       <ConfirmDialog open={!!confirmDelDept} onClose={() => setConfirmDelDept(null)} onConfirm={delDept} danger title={t('site.deleteDeptTitle')} body={t('site.deleteDeptBody', { name: confirmDelDept?.name || '' })} confirmLabel={t('site.deleteDept')} />
-      <DeviceMoveModal open={bulkMoveOpen} onClose={() => setBulkMoveOpen(false)} bulkCount={picked.length}
-        device={{ id: 'bulk', hostname: window.DeviceBulk.countLabel(picked.length), site_id: '', group_id: '' }}
+      <DeviceMoveModal open={bulkMoveOpen} onClose={() => setBulkMoveOpen(false)} bulkCount={activePicked.length} bulkDevices={pickedDevices}
+        device={{ id: 'bulk', hostname: window.DeviceBulk.countLabel(activePicked.length), site_id: '', group_id: '' }}
         clients={clients} sites={sites} groups={groupsQ.data?.groups || []} onSave={moveSelected} />
       <ConfirmDialog open={bulkDeleteOpen} onClose={() => setBulkDeleteOpen(false)} onConfirm={deleteSelected} danger
-        title={t('site.bulkDeleteTitle', { devices: window.DeviceBulk.countLabel(picked.length) })}
+        title={t('site.bulkDeleteTitle', { devices: window.DeviceBulk.countLabel(activePicked.length) })}
         body={<>
           <span>{pickedDevices.length > 8 ? t('site.andMore', { list: pickedDevices.slice(0, 8).map((d) => d.hostname).join(', '), n: pickedDevices.length - 8 }) : formatList(pickedDevices.map((d) => d.hostname))}.</span>
           <span className="block mt-2">{t('site.bulkDeleteWarning')}</span>
         </>}
-        requireType={String(picked.length)} confirmLabel={t('site.deleteDevicesConfirm', { devices: window.DeviceBulk.countLabel(picked.length) })} />
+        requireType={String(activePicked.length)} confirmLabel={t('site.deleteDevicesConfirm', { devices: window.DeviceBulk.countLabel(activePicked.length) })} />
     </Card>
     <DeviceDetail id={selected} onClose={() => setSelected(null)} sites={sites} clients={clients} />
     </>
@@ -1483,7 +1540,7 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
 
 // bulkCount > 0 moves several devices at once: there is no current placement to
 // compare with, and "Unassigned" is not offered — a bulk move names a site.
-function DeviceMoveModal({ open, onClose, device, clients, sites, groups, onSave, bulkCount = 0 }) {
+function DeviceMoveModal({ open, onClose, device, clients, sites, groups, onSave, bulkCount = 0, bulkDevices = [] }) {
   const [q, setQ] = useState('');
   const [siteId, setSiteId] = useState('');
   const [groupId, setGroupId] = useState('');
@@ -1506,6 +1563,13 @@ function DeviceMoveModal({ open, onClose, device, clients, sites, groups, onSave
           <div className="h-9 w-9 rounded-xl bg-brandsoft border border-brand/25 flex items-center justify-center text-brandhi"><Icon name="pin" size={18} /></div>
           <div><div className="text-[15px] font-semibold text-ink">{bulkCount > 0 ? t('move.moveBulk', { devices: device.hostname }) : t('move.moveDevice')}</div><div className="text-[12.5px] text-muted">{bulkCount > 0 ? t('move.bulkHint', { devices: device.hostname }) : t('move.hint', { host: device.hostname })}</div></div>
         </div>
+        {bulkCount > 0 && bulkDevices.length > 0 && (
+          <div data-bulk-move-devices className="rounded-lg border border-line bg-elevated/50 px-3 py-2 text-[12px] text-muted">
+            {bulkDevices.length > 8
+              ? t('site.andMore', { list: bulkDevices.slice(0, 8).map((d) => d.hostname).join(', '), n: bulkDevices.length - 8 })
+              : formatList(bulkDevices.map((d) => d.hostname))}
+          </div>
+        )}
         <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('org.search')} autoFocus />
         <div className="rounded-xl border border-line max-h-80 overflow-y-auto scroll-area p-1">
           {bulkCount === 0 && <button onClick={() => chooseSite('')} className={cx('w-full flex items-center gap-2 rounded-lg px-3 py-2 text-left text-[12.5px] transition', !siteId ? 'bg-brandsoft text-ink' : 'text-muted hover:bg-elevated/50')}><Icon name="close" size={13} />{t('devices.unassignedTitle')}</button>}

@@ -254,10 +254,10 @@ func parseSoftwareUpdateList(out string) []protocol.PatchItem {
 			continue
 		}
 		label := strings.TrimSpace(strings.TrimPrefix(l, "* Label:"))
-		title, reboot := label, false
+		title, version, reboot := label, "", false
 		if i+1 < len(lines) {
 			det := lines[i+1]
-			title = strings.TrimSpace(det)
+			title, version = protocol.SoftwareUpdateTitle(det)
 			reboot = strings.Contains(strings.ToLower(det), "restart")
 		}
 		class := protocol.PatchOther
@@ -265,7 +265,7 @@ func parseSoftwareUpdateList(out string) []protocol.PatchItem {
 			class = protocol.PatchSecurity
 		}
 		items = append(items, protocol.PatchItem{
-			Identifier: label, Title: title, Classification: class, RebootRequired: reboot,
+			Identifier: label, Title: title, Classification: class, RebootRequired: reboot, Version: version,
 		})
 	}
 	return items

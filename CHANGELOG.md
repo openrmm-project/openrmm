@@ -8,6 +8,15 @@ tag.
 
 ### Fixed
 
+- **macOS updates are named by their title.** The macOS scanner stored the
+  whole detail line `softwareupdate -l` prints under each update as its name,
+  so Patches and alerts read "Title: macOS 27.2.1, Version: 27.2.1, Size:
+  6069131KiB, Recommended: YES, Action: restart,". The agent now reads the
+  title and version from that line ("macOS 27.2.1", "Safari 18.1") and reports
+  the version as well. The server tidies titles from agents that still send
+  the whole line, and replaces a title already stored that way at the next
+  scan.
+
 - **Patches > Compliance keeps each hostname on one line.** When the table was
   short of room, the browser narrowed the hostname column and broke names at
   their hyphens, one piece per line (`AT-` / `REC-` / `01`), even on wide

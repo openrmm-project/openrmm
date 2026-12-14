@@ -6,6 +6,21 @@ tag.
 
 ## [Unreleased]
 
+### Added
+
+- **Each device has a History tab: what it has done, newest first.** OS
+  patch installs and failures (with the error the agent reported), failed
+  patch scans, scripts and scheduled task runs, alerts raised and resolved,
+  restarts, agent updates, remote sessions and the changes people made to the
+  device, with online/offline on request. Category buttons and "Problems only"
+  filter it, and failed entries expand to the error or the end of the job
+  output. Before, a failed OS update appeared nowhere: patch installs are not
+  jobs, and each result overwrote the last. Migration 052 adds
+  `device_events` for what is otherwise overwritten; the rest is read from
+  jobs, alert events and the audit log. `GET /api/devices/{id}/history`
+  serves it, each category behind the permission that guards its source.
+  See [docs/29-device-history.md](docs/29-device-history.md).
+
 ### Fixed
 
 - **Patches > Compliance keeps each hostname on one line.** When the table was

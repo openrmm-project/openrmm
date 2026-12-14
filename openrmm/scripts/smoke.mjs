@@ -131,6 +131,20 @@ let patchScanState = { status: 'failed', scan_mode: 'cached', error_code: 'refre
 let patchScanCalls = 0;
 let patchScanScenario = false;
 const patchFindings = [{ patch_id: 'patch-openssl', identifier: 'openssl', title: 'OpenSSL security update', classification: 'security', status: 'missing' }];
+// Alert to device: a patch_failure alert about dev-1, whose failed update keeps
+// the error the agent reported. Served only while the flow runs.
+let alertDeviceScenario = false;
+const alertDevicePatches = [
+  ...patchFindings,
+  { patch_id: 'patch-kb-failed', identifier: 'KB5034441', title: '2024-01 Security Update', kb: 'KB5034441', classification: 'security', status: 'failed', error: 'Installer exited with 0x80070643' },
+];
+const patchFailureAlert = {
+  id: 'alert-patch-e2e', agent_id: 'dev-1', source_type: 'rule', source_id: 'dev-1', condition_key: 'patch_failure',
+  severity: 'warning', status: 'new', occurrence_count: 1, version: 1,
+  message: 'Update failed to install on SMOKE-PC: 2024-01 Security Update (KB5034441).',
+  output: '2024-01 Security Update (KB5034441)\n  Error: Installer exited with 0x80070643',
+  first_seen_at: '2026-12-14T12:00:00Z', last_seen_at: '2026-12-14T12:05:00Z', created_at: '2026-12-14T12:00:00Z',
+};
 
 const server = createServer(async (req, res) => {
   try {
@@ -347,6 +361,11 @@ const server = createServer(async (req, res) => {
         if (!row) return json(res, 404, { error: 'suppression not found' });
         Object.assign(row, { canceled_at: new Date().toISOString(), canceled_by: user.id });
         return json(res, 200, { status: 'canceled' });
+      }
+      if (alertDeviceScenario) {
+        if (pathname === '/api/alerts') return json(res, 200, { alerts: [patchFailureAlert] });
+        if (pathname === '/api/alerts/alert-patch-e2e' && req.method === 'GET') return json(res, 200, { alert: patchFailureAlert, events: [] });
+        if (pathname === '/api/devices/dev-1/patches' && req.method === 'GET') return json(res, 200, { patches: alertDevicePatches });
       }
       if (pathname === '/api/alerts') return json(res, 200, { alerts: [] });
       if (pathname === '/api/sites') return json(res, 200, { sites: [{ id: 'site-main', client_id: 'client-north', name: 'Primary' }, { id: 'site-remote', client_id: 'client-south', name: 'Remote site' }] });
@@ -926,6 +945,24 @@ async function patchComplianceBrowserFlow() {
   await wait(() => document.body.textContent.includes('Device offline'));
   document.documentElement.dataset.patchComplianceE2e = 'passed';
   return true;
+}
+
+// Alerts: a failed update's alert opens its device on Patches, where the error
+// the agent reported is shown; the alert's drawer gives way to the device's.
+async function alertOpenDeviceBrowserFlow() {
+  const wait = async (fn) => { for (let i = 0; i < 150; i++) { const value = fn(); if (value) return value; await new Promise((r) => setTimeout(r, 50)); } throw new Error('Alert to device E2E timed out: ' + fn.toString()); };
+  (await wait(() => [...document.querySelectorAll('aside button, nav button')].find((el) => el.textContent.trim().startsWith('Alerts')))).click();
+  (await wait(() => [...document.querySelectorAll('tbody tr')].find((tr) => tr.textContent.includes('2024-01 Security Update')))).click();
+  const open = await wait(() => document.querySelector('[data-alert-open-device]'));
+  if (open.textContent.trim() !== 'Open device details') throw new Error('Open device button label: ' + open.textContent);
+  open.click();
+  const error = await wait(() => document.querySelector('[data-patch-error]'));
+  if (!error.textContent.includes('Installer exited with 0x80070643')) throw new Error('Failed update error missing: ' + error.textContent);
+  const tab = [...document.querySelectorAll('button.border-b-2')].find((el) => el.textContent.trim() === 'Patches');
+  if (!tab?.classList.contains('border-brand')) throw new Error('The device panel did not open on its Patches tab');
+  if (document.querySelector('[data-alert-open-device]')) throw new Error('The alert drawer stayed open under the device panel');
+  if (!document.body.textContent.includes('OpenSSL security update')) throw new Error('Patches tab lost the other findings');
+  document.documentElement.dataset.alertOpenDeviceE2e = 'passed'; return true;
 }
 
 async function patchScanFreshnessBrowserFlow() {
@@ -1580,6 +1617,13 @@ try {
     assert.equal(copies.length, 1, 'only the edited copy went as a one-off job');
     assert.ok(copies[0].payload.script.includes('echo edited'));
     assert.deepEqual(copies[0].payload.variables, ['customerKey'], 'the edited copy asked for the script variable');
+    alertDeviceScenario = true;
+    try {
+      const alertDeviceFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: alertOpenDeviceBrowserFlow });
+      assertBrowser(alertDeviceFlow, /data-alert-open-device-e2e="passed"/);
+    } finally {
+      alertDeviceScenario = false;
+    }
     const complianceFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: patchComplianceBrowserFlow });
     assertBrowser(complianceFlow, /data-patch-compliance-e2e="passed"/);
     assert.deepEqual(apiRequests.filter((r) => r.method === 'POST' && /\/patches\/scan$/.test(r.pathname)).map((r) => r.pathname), [

@@ -3,9 +3,11 @@ package store_test
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/p1ngu/rmm/internal/protocol"
 	"github.com/p1ngu/rmm/internal/store/storetest"
@@ -20,7 +22,10 @@ func TestDarwinPatchTitlesAreTidiedIntegration(t *testing.T) {
 		t.Skip("RMM_TEST_DATABASE_URL is not set")
 	}
 	ctx := context.Background()
-	st := storetest.NewSchema(t, "darwin_titles", dsn)
+	// A prefix of its own, so the lookup below finds this test's schema and
+	// not one another run left behind.
+	prefix := "darwin_titles_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	st := storetest.NewSchema(t, prefix, dsn)
 	a, err := st.CreateAgent(ctx, "mac", "darwin", "arm64", "0.14.0", "token", nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -62,11 +67,18 @@ func TestDarwinPatchTitlesAreTidiedIntegration(t *testing.T) {
 	}
 	defer db.Close()
 	var schema string
-	if err := db.QueryRow(ctx, `SELECT nspname FROM pg_namespace WHERE nspname LIKE 'darwin_titles_%'`).Scan(&schema); err != nil {
+	if err := db.QueryRow(ctx, `SELECT nspname FROM pg_namespace WHERE nspname LIKE $1`, prefix+"_%").Scan(&schema); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(ctx, `UPDATE "`+schema+`".patches SET title=$1 WHERE os='darwin'`, raw); err != nil {
+	tag, err := db.Exec(ctx, `UPDATE `+pgx.Identifier{schema, "patches"}.Sanitize()+` SET title=$1 WHERE os='darwin'`, raw)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("stored the raw title on %d rows, want 1", tag.RowsAffected())
+	}
+	if title, _ := stored(t); title != raw {
+		t.Fatalf("raw title not in place: %q", title)
 	}
 	report(t, raw, false)
 	if title, _ := stored(t); title != "macOS 27.2.1" {

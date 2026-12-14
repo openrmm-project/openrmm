@@ -250,6 +250,11 @@ func (s *Scheduler) tick(ctx context.Context) {
 		} else if purged > 0 {
 			log.Printf("scheduler: retention purged %d machine-written audit entries", purged)
 		}
+		if purged, err := s.store.PurgeDeviceEvents(ctx, now); err != nil {
+			s.recordError("device history retention", err)
+		} else if purged > 0 {
+			log.Printf("scheduler: retention purged %d device history events", purged)
+		}
 	}
 	if now.Sub(s.lastPatchTick) >= patchTickEvery {
 		s.lastPatchTick = now

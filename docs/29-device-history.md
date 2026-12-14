@@ -1,0 +1,72 @@
+# Device history
+
+Each device's drawer has a **History** tab: one timeline, newest first, of what
+the device has done. It answers "what happened to this machine?" without
+piecing together the Jobs screen, the Patches tab, Alerts and the audit log, and
+it keeps what those screens cannot. Before it, an OS patch install never
+appeared in Jobs (it reaches the agent as a `patch_install` message, not a job),
+and each result overwrote the device's single row in `agent_patches`. The error
+was stored but not shown, and the next attempt erased it.
+
+## What it shows
+
+| Category | Entries | Read from | Permission |
+|---|---|---|---|
+| Updates | OS patch installed or failed (with the error the agent reported), failed patch scans, patch install and scan requests | `device_events`, `audit_log` | `patches.view` |
+| Scripts | Scripts and device queries run on the device, with the end of the output when one failed | `jobs` | `jobs.view` |
+| Scheduled tasks | Task runs | `jobs` with a `task_id` | `jobs.view` |
+| Alerts | Alerts raised, reopened and resolved | `alert_events` | `alerts.view` |
+| Remote | Remote sessions started | `audit_log` | `devices.view` |
+| Device | Restarts (dated when the device booted), agent updates (from → to), restart requests, enrolment, edits, moves, role changes, revocation, credential rotation | `device_events`, `audit_log` | `devices.view` |
+| Online/offline | Connection changes. Off by default because they are frequent | `device_events` | `devices.view` |
+
+The tab needs `devices.view`, and the device must be in the person's access
+scope. A category they lack the permission for is left out, not refused.
+
+Category buttons choose what is shown, and **Problems only** narrows it to
+failed patches, scans and jobs, and alerts raised. Entries are grouped by day.
+A failed entry expands to the error or the end of the job output, and a job
+links to the Jobs screen.
+
+## What is recorded
+
+Most of the timeline is read from records that already keep their past. The
+`device_events` table (migration 052) keeps the rest:
+
+- **Patch results.** `ApplyPatchResult` writes one event per result in the
+  same transaction that updates `agent_patches`, and only for a patch the
+  device already has, so an agent cannot fill its own history with identifiers
+  of its choosing. The error text is limited to 4,000 bytes.
+- **Failed patch scans.** `FailPatchScan` records the error category. A scan
+  cut short because the device went offline is not recorded, since the
+  timeline already shows the device going offline.
+- **Online/offline, agent version changes and restarts.** A trigger on `agents`
+  (`AFTER UPDATE OF status, version, last_boot_at`) records them, so every code
+  path that changes those columns is covered: the socket attach and detach, the
+  offline sweep, heartbeats, re-registration and the inventory's boot time. A
+  revoked device records nothing.
+
+Events are kept for 365 days and removed by the daily retention sweep, or with
+the device. The other sources follow their own retention, so a job or alert
+purged there leaves the timeline too.
+
+History in `device_events` starts when the server is upgraded. Jobs, alerts
+and audit entries from before then appear straight away.
+
+## API
+
+`GET /api/devices/{id}/history` (`devices.view`)
+
+| Parameter | Meaning |
+|---|---|
+| `categories` | Comma-separated subset of `updates,scripts,tasks,alerts,remote,device,connection`. Default: every allowed category except `connection` |
+| `problems` | `1` for failures and alerts raised only |
+| `limit` | Page size, 1–200 (default 50) |
+| `cursor` | The previous page's `next_cursor` |
+
+The response carries `items` (each with `id`, `at`, `category`, `kind`,
+`outcome` of `ok`/`failed`/`warning`/`pending`/`info`, `title`, `actor` and a
+`detail` object), `has_more`, `next_cursor` and `categories`, the categories
+this caller may read. Entries are ordered by time and then id, so entries
+written in one transaction, which share a timestamp, page without loss or
+repetition.

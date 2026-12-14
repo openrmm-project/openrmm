@@ -562,9 +562,25 @@ func (s *Store) ApplyPatchResult(ctx context.Context, agentID string, res *proto
 		if !r.Success {
 			status, installedAt = models.PatchStatusFailed, nil
 		}
-		if _, err := tx.Exec(ctx, `UPDATE agent_patches ap SET status=$3, installed_at=$4, error=$5, install_result_at=now()
-			FROM patches p WHERE p.id=ap.patch_id AND ap.agent_id=$1 AND p.identifier=$2`,
-			agentID, cleanPatchText(r.Identifier), status, installedAt, cleanPatchText(r.Error)); err != nil {
+		// agent_patches keeps only the latest result; the device's history
+		// keeps each one. Only a patch the device actually has is recorded,
+		// so an agent cannot fill its history with identifiers of its own.
+		eventKind := "patch_installed"
+		if !r.Success {
+			eventKind = "patch_failed"
+		}
+		errText := cleanPatchText(r.Error)
+		if _, err := tx.Exec(ctx, `WITH upd AS (
+			UPDATE agent_patches ap SET status=$3, installed_at=$4, error=$5, install_result_at=now()
+			FROM patches p WHERE p.id=ap.patch_id AND ap.agent_id=$1 AND p.identifier=$2
+			RETURNING ap.agent_id, p.identifier, p.title, p.kb, p.classification
+		) INSERT INTO device_events (agent_id, kind, title, detail)
+			SELECT agent_id, $6, COALESCE(NULLIF(title, ''), identifier),
+				jsonb_build_object('identifier', identifier, 'kb', kb, 'classification', classification,
+					'error', $7::text, 'reboot_required', $8::boolean)
+			FROM upd`,
+			agentID, cleanPatchText(r.Identifier), status, installedAt, errText,
+			eventKind, truncateEventText(errText), r.RebootRequired); err != nil {
 			return err
 		}
 	}

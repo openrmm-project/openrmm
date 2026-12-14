@@ -68,9 +68,15 @@ func (s *Store) ReservePatchScan(ctx context.Context, agentID, requestID string,
 // FailPatchScan releases only this request, never a newer reservation.
 func (s *Store) FailPatchScan(ctx context.Context, agentID, requestID, code string) error {
 	code = protocol.SafePatchScanError(code)
-	_, err := s.pool.Exec(ctx, `UPDATE agent_patch_scan_state SET status=CASE WHEN $3='offline' THEN 'offline' ELSE 'failed' END,
+	// A scan that failed is kept in the device's history; one cut short by the
+	// device going offline is not, since the history already shows that.
+	_, err := s.pool.Exec(ctx, `WITH upd AS (
+ UPDATE agent_patch_scan_state SET status=CASE WHEN $3='offline' THEN 'offline' ELSE 'failed' END,
  deadline=NULL,error_code=$3,consecutive_failures=consecutive_failures+1
- WHERE agent_id=$1 AND request_id=$2 AND status='pending'`, agentID, requestID, code)
+ WHERE agent_id=$1 AND request_id=$2 AND status='pending' RETURNING agent_id
+) INSERT INTO device_events (agent_id, kind, detail)
+ SELECT agent_id, 'patch_scan_failed', jsonb_build_object('error_code', $3::text) FROM upd WHERE $3::text <> 'offline'`,
+		agentID, requestID, code)
 	return err
 }
 

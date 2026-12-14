@@ -6,6 +6,20 @@ tag.
 
 ## [Unreleased]
 
+### Added
+
+- **A failed-update alert says what failed and opens the device.** The
+  `patch_failure` alert used to read only "N update(s) failed to install on
+  HOST". It now names the updates (title and KB, up to three, then "and N
+  more"), so notifications do too, and the alert detail lists each failed
+  update with the error the agent reported. Alert detail has an **Open device
+  details** button for any alert about a device (`devices.view`): a failed
+  update opens the device on its Patches tab, a failed job on its Jobs tab.
+  The device Patches tab shows a failed update's error under it. A different
+  set of failed updates now counts as a new occurrence; the same ones seen
+  again do not, so alerts already open count one more occurrence once after
+  the upgrade, without a notification.
+
 ### Fixed
 
 - **Patches > Compliance keeps each hostname on one line.** When the table was

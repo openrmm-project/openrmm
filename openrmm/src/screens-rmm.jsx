@@ -148,6 +148,7 @@ function AlertsScreen({ navigate }) {
   const [cursors, setCursors] = useState(['']);
   const [selected, setSelected] = useState([]);
   const [detailID, setDetailID] = useState(null);
+  const [openDevice, setOpenDevice] = useState(null); // { id, tab }
   const [showSuppressions, setShowSuppressions] = useState(false);
   const cursor = cursors[cursors.length - 1];
   const params = { limit: 50, cursor, status: statusF === 'all' ? '' : statusF, severity: sevF === 'all' ? '' : sevF, source_type: sourceF === 'all' ? '' : sourceF, q: search.trim() };
@@ -290,14 +291,24 @@ function AlertsScreen({ navigate }) {
           <Button size="sm" variant="secondary" disabled={!alertsQ.data?.next_cursor} onClick={() => { setCursors((xs) => [...xs, alertsQ.data.next_cursor]); setSelected([]); }}>{t('audit.next')}</Button>
         </div>}
       </Card>
-      <AlertDetail navigate={navigate} alertID={detailID} onClose={() => setDetailID(null)} canManage={can('alerts.manage')} onAction={act} />
+      <AlertDetail navigate={navigate} alertID={detailID} onClose={() => setDetailID(null)} canManage={can('alerts.manage')} onAction={act}
+        onOpenDevice={(id, tab) => { setDetailID(null); setOpenDevice({ id, tab }); }} />
+      {openDevice && window.DevicePanel && <window.DevicePanel id={openDevice.id} initialTab={openDevice.tab} navigate={navigate} onClose={() => setOpenDevice(null)} />}
       <FormDialog open={!!dialog} onClose={() => setDialog(null)} {...(dialogProps || {})} />
       {showSuppressions && <AlertSuppressionsModal onClose={() => setShowSuppressions(false)} devMap={devMap} />}
     </Page>
   );
 }
 
-function AlertDetail({ alertID, onClose, canManage, onAction, navigate }) {
+// alertDeviceTab is the device panel tab that shows what an alert is about:
+// the device's updates for a failed update, its jobs for a failed job.
+function alertDeviceTab(a, can) {
+  if (a.condition_key === 'patch_failure' && can('patches.view')) return 'patches';
+  if ((a.condition_key || '').startsWith('job:') && can('jobs.view')) return 'jobs';
+  return 'inventory';
+}
+
+function AlertDetail({ alertID, onClose, canManage, onAction, navigate, onOpenDevice }) {
   const { can } = useAuth();
   const q = useQuery(['alert-detail', alertID], () => alertID ? api.getAlert(alertID) : Promise.resolve(null), { invalidateOn: ['alerts'], poll: alertID ? 5000 : 0 });
   const a = q.data?.alert;
@@ -313,7 +324,10 @@ function AlertDetail({ alertID, onClose, canManage, onAction, navigate }) {
         <Card className="p-4 space-y-3">
           <div className="text-[14px] text-ink font-medium">{a.message}</div>
           <div className="grid grid-cols-2 gap-3 text-[12px]"><div><span className="text-faint">{t('alerts.firstSeen')}</span><div className="text-muted mt-0.5">{fmtTime(a.first_seen_at)}</div></div><div><span className="text-faint">{t('alerts.lastSeen')}</span><div className="text-muted mt-0.5">{fmtTime(a.last_seen_at)}</div></div><div><span className="text-faint">{t('alerts.occurrences')}</span><div className="text-muted mt-0.5">{a.occurrence_count}</div></div><div><span className="text-faint">{t('alerts.col.source')}</span><div className="text-muted mt-0.5">{tEnum('alerts.source', a.source_type)}</div></div></div>
-          {a.rule_id && can('checks.view') && navigate && <Button size="sm" variant="ghost" icon="check" onClick={() => { onClose(); navigate('checks', { focus: a.rule_id }); }}>{t('rules.ruleLink')}</Button>}
+          {((a.agent_id && can('devices.view') && onOpenDevice) || (a.rule_id && can('checks.view') && navigate)) && <div className="flex flex-wrap gap-2">
+            {a.agent_id && can('devices.view') && onOpenDevice && <Button size="sm" variant="subtle" icon="devices" data-alert-open-device onClick={() => onOpenDevice(a.agent_id, alertDeviceTab(a, can))}>{t('site.openDevice')}</Button>}
+            {a.rule_id && can('checks.view') && navigate && <Button size="sm" variant="ghost" icon="check" onClick={() => { onClose(); navigate('checks', { focus: a.rule_id }); }}>{t('rules.ruleLink')}</Button>}
+          </div>}
           {(a.observed_value != null || a.threshold_value != null) && <div className="text-[12px] mono text-muted">{t('alerts.observed', { value: a.observed_value ?? '—', threshold: a.threshold_value ?? '—' })}</div>}
           {a.output && <pre className="rounded-lg border border-line bg-elevated/50 p-3 text-[11.5px] text-muted whitespace-pre-wrap break-words max-h-48 overflow-y-auto">{a.output}</pre>}
           {a.status === 'suppressed' && <div className="rounded-lg bg-runsoft border border-run/20 px-3 py-2 text-[12px] text-run">{t('alerts.suppressedUntil', { when: fmtTime(a.silenced_until) })}{a.silence_reason ? ` — ${a.silence_reason}` : ''}</div>}

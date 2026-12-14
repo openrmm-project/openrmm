@@ -175,22 +175,35 @@ func (s *Store) CheckCoveredAgents(ctx context.Context, checkID string) ([]strin
 	return out, rows.Err()
 }
 
-// FailedPatchCounts returns, per device, how many updates failed to install
-// and are still failed.
-func (s *Store) FailedPatchCounts(ctx context.Context) (map[string]int, error) {
-	rows, err := s.pool.Query(ctx, `SELECT agent_id, count(*) FROM agent_patches WHERE status = 'failed' GROUP BY agent_id`)
+// FailedPatch is one update that failed to install on a device and is still
+// failed: what the patch_failure rule's alert names.
+type FailedPatch struct {
+	PatchID    string
+	Identifier string
+	Title      string
+	KB         string
+	Error      string
+}
+
+// FailedPatches returns, per device, the updates that failed to install and
+// are still failed, by title.
+func (s *Store) FailedPatches(ctx context.Context) (map[string][]FailedPatch, error) {
+	rows, err := s.pool.Query(ctx, `SELECT ap.agent_id, p.id, p.identifier, p.title, p.kb, ap.error
+ FROM agent_patches ap JOIN patches p ON p.id = ap.patch_id
+ WHERE ap.status = 'failed'
+ ORDER BY ap.agent_id, lower(COALESCE(NULLIF(p.title, ''), p.identifier)), p.identifier`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]int{}
+	out := map[string][]FailedPatch{}
 	for rows.Next() {
 		var id string
-		var n int
-		if err := rows.Scan(&id, &n); err != nil {
+		var f FailedPatch
+		if err := rows.Scan(&id, &f.PatchID, &f.Identifier, &f.Title, &f.KB, &f.Error); err != nil {
 			return nil, err
 		}
-		out[id] = n
+		out[id] = append(out[id], f)
 	}
 	return out, rows.Err()
 }

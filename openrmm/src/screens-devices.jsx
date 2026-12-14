@@ -635,11 +635,11 @@ function DeviceRole({ device, canEdit }) {
   );
 }
 
-function DeviceDetail({ id, onClose, navigate, sites, clients }) {
+function DeviceDetail({ id, onClose, navigate, sites, clients, initialTab }) {
   const { can } = useAuth();
   const toast = useToast();
-  const [tab, setTab] = useState('inventory');
-  useEffect(() => { setTab('inventory'); }, [id]);
+  const [tab, setTab] = useState(initialTab || 'inventory');
+  useEffect(() => { setTab(initialTab || 'inventory'); }, [id, initialTab]);
   const devQ = useQuery([id, 'dev'], () => id ? api.getDevice(id) : Promise.resolve(null), { invalidateOn: ['devices'], poll: 15000 });
   const d = devQ.data;
   const cfgQ = useQuery(['config'], () => api.getConfig(), {});
@@ -2769,11 +2769,14 @@ function DevicePatches({ id, hostname }) {
       {q.loading ? <Skeleton className="h-20 w-full" />
         : !patches.length ? <EmptyState icon="shield" title={t(patchScanVerified(q.data?.scan_state) ? 'dpatch.none' : 'pscan.noneRecorded')} msg={t(patchScanVerified(q.data?.scan_state) ? 'dpatch.noneMsg' : 'pscan.unverified')} />
           : <div className="space-y-1.5">{patches.map((p) => (
-            <div key={p.patch_id} className="flex items-center gap-2.5 rounded-lg border border-line bg-card px-3 py-2 text-[12.5px]">
+            <div key={p.patch_id} className="rounded-lg border border-line bg-card px-3 py-2 text-[12.5px]">
+              <div className="flex items-center gap-2.5">
               <span className={cx('text-[10.5px] font-semibold uppercase tracking-wide w-16 shrink-0', classColor(p.classification))}>{tEnum('patch.class', p.classification)}</span>
               <span className="flex-1 min-w-0 truncate text-ink" title={p.title}>{p.title || p.identifier}</span>
               {p.kb && <span className="mono text-faint shrink-0">{p.kb}</span>}
               <span className={cx('text-[11px] shrink-0', p.status === 'installed' ? 'text-ok' : p.status === 'failed' ? 'text-bad' : p.status === 'approved' ? 'text-brandhi' : 'text-faint')}>{tEnum('patch.status', p.status)}</span>
+              </div>
+              {p.status === 'failed' && p.error && <div data-patch-error className="mt-1 pl-[74px] text-[11.5px] text-bad whitespace-pre-wrap break-words">{p.error}</div>}
             </div>
           ))}</div>}
       <ConfirmDialog open={confirmReboot} onClose={() => setConfirmReboot(false)} danger
@@ -2786,6 +2789,19 @@ function DevicePatches({ id, hostname }) {
 
 window.DevicesScreen = DevicesScreen;
 window.DeviceDetail = DeviceDetail;
+
+// DevicePanel opens a device's full panel from another screen (an alert, for
+// one), optionally on a given tab. Mounted only while open, so the organization
+// lists the panel needs are not fetched until then.
+function DevicePanel({ id, initialTab, onClose, navigate }) {
+  const { can } = useAuth();
+  const canSeeOrg = can('clients.view');
+  const sitesQ = useQuery(['sites-all'], () => canSeeOrg ? api.listSites() : Promise.resolve({ sites: [] }), { invalidateOn: ['org'] });
+  const clientsQ = useQuery(['clients-all'], () => canSeeOrg ? api.listClients() : Promise.resolve({ clients: [] }), { invalidateOn: ['org'] });
+  return <DeviceDetail id={id} initialTab={initialTab} onClose={onClose} navigate={navigate}
+    sites={canSeeOrg ? sitesQ.data?.sites || [] : []} clients={canSeeOrg ? clientsQ.data?.clients || [] : []} />;
+}
+window.DevicePanel = DevicePanel;
 window.DevicePatches = DevicePatches;
 window.RemoteViewer = RemoteViewer;
 

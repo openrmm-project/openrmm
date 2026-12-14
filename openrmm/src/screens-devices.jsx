@@ -2776,7 +2776,7 @@ function DevicePatches({ id, hostname }) {
               {p.kb && <span className="mono text-faint shrink-0">{p.kb}</span>}
               <span className={cx('text-[11px] shrink-0', p.status === 'installed' ? 'text-ok' : p.status === 'failed' ? 'text-bad' : p.status === 'approved' ? 'text-brandhi' : 'text-faint')}>{tEnum('patch.status', p.status)}</span>
               </div>
-              {p.status === 'failed' && p.error && <div data-patch-error className="mt-1 pl-[74px] text-[11.5px] text-bad whitespace-pre-wrap break-words">{p.error}</div>}
+              {p.status === 'failed' && p.error && <div data-patch-error className="mt-1 pl-[74px] text-[11.5px] text-bad whitespace-pre-wrap break-words max-h-24 overflow-y-auto">{p.error}</div>}
             </div>
           ))}</div>}
       <ConfirmDialog open={confirmReboot} onClose={() => setConfirmReboot(false)} danger

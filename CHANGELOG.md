@@ -19,6 +19,18 @@ tag.
   then grant `SystemPolicyAllFiles` to `/usr/local/libexec/openrmm/rmm-agent`
   with `identifier "io.openrmm.agent"`; see "Full Disk Access on macOS (MDM)"
   in `docs/02-getting-started.md`.
+- **The macOS agent comes signed or ad hoc, like the remote-desktop bundle.**
+  Each release also publishes `rmm-agent-darwin-<arch>.adhoc`, the same agent
+  signed ad hoc under `io.openrmm.agent`. A Mac installed with
+  `install.sh --macos-bundle adhoc` now takes that agent too, at install and at
+  every self-update, so nothing on it depends on the project's certificate; the
+  choice is the one already recorded in `/etc/rmm-agent/remote-bundle`, and the
+  default stays the signed agent under its earlier name. A Mac that chose
+  `adhoc` before this release runs the signed agent until its first update
+  check after upgrading, then switches. The console's install command calls the
+  choice "Code signature (agent and remote desktop)". `make agent-dist`, which
+  has no `codesign`, publishes the `.adhoc` name as a copy, so a build without a
+  Mac still serves every Mac its update.
 
 ## [0.14.1] - 2026-12-14
 

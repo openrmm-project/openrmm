@@ -216,6 +216,10 @@ jobs:
           for arch in arm64 amd64; do
             codesign -dvv "deploy/public/rmm-agent-darwin-$arch" 2>&1 | grep -q 'Identifier=io.openrmm.agent'
             codesign --verify --strict -R='identifier "io.openrmm.agent"' "deploy/public/rmm-agent-darwin-$arch"
+            # The variant for Macs installed with --macos-bundle adhoc.
+            codesign -dvv "deploy/public/rmm-agent-darwin-$arch.adhoc" > "$RUNNER_TEMP/agent-$arch.adhoc" 2>&1
+            grep -q 'Signature=adhoc' "$RUNNER_TEMP/agent-$arch.adhoc"
+            codesign --verify --strict -R='identifier "io.openrmm.agent"' "deploy/public/rmm-agent-darwin-$arch.adhoc"
           done
           file deploy/public/rmm-agent-darwin-amd64 | grep -q 'x86_64'
           # The signed agent still starts: -h prints its usage without a server.

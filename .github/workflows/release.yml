@@ -385,16 +385,21 @@ jobs:
       # MDM privacy grant (Full Disk Access) only to signed code, named by a
       # requirement it must still meet after the agent updates itself, so both
       # are signed here under io.openrmm.agent, with the persistent identity
-      # when the repository has one. Before publish: codesign rewrites the file
-      # that the release signature and checksum then cover.
+      # when the repository has one. Each also comes as <name>.adhoc, signed ad
+      # hoc under the same identifier, for the Macs installed with
+      # --macos-bundle adhoc. Before publish: codesign rewrites the file that
+      # the release signature and checksum then cover.
       - name: Build and sign the macOS agents
         run: |
           set -eux
           test -n "$RMM_UPDATE_PUBLIC_KEY"
           make VERSION="${GITHUB_REF_NAME}" agent-dist-darwin
-          cp deploy/public/rmm-agent-darwin-arm64 deploy/public/rmm-agent-darwin-amd64 .
-          file rmm-agent-darwin-arm64 | grep -q 'arm64'
-          file rmm-agent-darwin-amd64 | grep -q 'x86_64'
+          for arch in arm64 amd64; do
+            cp "deploy/public/rmm-agent-darwin-$arch" "deploy/public/rmm-agent-darwin-$arch.adhoc" .
+          done
+          # -b: without the file name, which says arm64 whatever the binary is.
+          for f in rmm-agent-darwin-arm64 rmm-agent-darwin-arm64.adhoc; do file -b "$f" | grep -q 'arm64'; done
+          for f in rmm-agent-darwin-amd64 rmm-agent-darwin-amd64.adhoc; do file -b "$f" | grep -q 'x86_64'; done
           for arch in arm64 amd64; do
             codesign -dvv "rmm-agent-darwin-$arch" > "$RUNNER_TEMP/agent-$arch" 2>&1
             grep -q 'Identifier=io.openrmm.agent' "$RUNNER_TEMP/agent-$arch"
@@ -404,6 +409,10 @@ jobs:
               echo "rmm-agent-darwin-$arch is ad-hoc signed: the identity was not used" >&2
               exit 1
             fi
+            # And the opt-out must really opt out, with or without an identity.
+            codesign -dvv "rmm-agent-darwin-$arch.adhoc" > "$RUNNER_TEMP/agent-$arch.adhoc" 2>&1
+            grep -q 'Signature=adhoc' "$RUNNER_TEMP/agent-$arch.adhoc"
+            grep -q 'Identifier=io.openrmm.agent' "$RUNNER_TEMP/agent-$arch.adhoc"
           done
       - name: Remove the signing keychain
         if: always() && env.HAS_APPLE_SIGNING == 'true'
@@ -423,7 +432,9 @@ jobs:
             rmm-remote-darwin-amd64.app.tar.gz
             rmm-remote-darwin-amd64.adhoc.app.tar.gz
             rmm-agent-darwin-arm64
+            rmm-agent-darwin-arm64.adhoc
             rmm-agent-darwin-amd64
+            rmm-agent-darwin-amd64.adhoc
 
   # Syft, which writes the SBOM, is a program download-syft fetches when the
   # job runs, so a compromised Syft release runs as whichever job calls it.

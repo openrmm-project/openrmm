@@ -223,6 +223,21 @@ signed with a persistent identity, a stricter requirement can name it as well.
 Read it from an installed agent with
 `codesign -d -r- /usr/local/libexec/openrmm/rmm-agent`.
 
+Like the remote-desktop bundle, each macOS agent comes in two variants, and a
+Mac takes the one it was installed with (`install.sh --macos-bundle
+signed|adhoc`, see
+[Signing the macOS sidecar yourself](08-remote-access.md#signing-the-macos-sidecar-yourself)):
+
+| | `rmm-agent-darwin-<arch>` (`signed`, default) | `rmm-agent-darwin-<arch>.adhoc` |
+|---|---|---|
+| Signature | the project's certificate | ad hoc |
+| Identifier | `io.openrmm.agent` | `io.openrmm.agent` |
+| Full Disk Access allowed by hand in System Settings | kept across agent updates | lost at every agent update, to be allowed again |
+
+The `CodeRequirement` in the payload above names only the identifier, which
+both variants carry. A stricter requirement that also names the certificate
+matches the signed variant only.
+
 Agents from earlier releases carry no such identifier. The Intel agent is
 unsigned, and macOS applies an MDM grant only to signed code. The Apple Silicon
 agent is signed ad hoc as `a.out`, an identifier every Go binary shares, so a

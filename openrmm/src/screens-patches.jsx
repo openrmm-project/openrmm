@@ -118,7 +118,7 @@ function PatchesScreen({ navigate }) {
     ...(can('patches.policies.manage') ? [{ value: 'policies', label: t('patches.tab.policies') }] : []),
   ];
   return (
-    <div className="p-5 max-w-[1400px] mx-auto">
+    <div className="p-5">
       <div className="mb-4">
         <h1 className="text-[18px] font-semibold text-ink">{t('title.patches')}</h1>
         <p className="text-[13px] text-muted mt-0.5">{t('patches.subtitle')}</p>
@@ -183,6 +183,7 @@ function savePageSize(key, n) {
 }
 // info: { total, first, last, current, pageCount }, current counted from 0.
 function PatchPager({ name, pageSize, onPageSize, info, onPage }) {
+  if (!info || !(info.total > PATCH_PAGE_SIZES[0] || info.pageCount > 1 || info.current > 0)) return null;
   return (
     <div data-pager={name} className="flex flex-wrap items-center justify-between gap-3 px-4 min-h-11 py-1.5 border-t border-line">
       <div className="flex items-center gap-2 text-[12px] text-muted">
@@ -305,7 +306,7 @@ function ComplianceTab({ navigate } = {}) {
         : !rows.length ? <EmptyState icon="shield" title={t('patches.noDevices')} msg={t('patches.noDevicesMsg')} />
           : (<>
             <div className="overflow-auto scroll-area max-h-[calc(100vh-260px)]">
-              <table className="w-full text-[12.5px] border-collapse">
+              <table className="w-full text-[12.5px] border-collapse whitespace-nowrap">
                 <thead className="sticky top-0 bg-elevated/95 backdrop-blur-sm text-left text-faint">
                   <tr>
                     {sortTh('hostname', t('patches.col.host'))}
@@ -333,7 +334,7 @@ function ComplianceTab({ navigate } = {}) {
                           : r.hostname}
                       </td>
                       <td className="px-3 py-2 truncate max-w-[220px]" title={r.description || undefined}>{r.description?.trim() ? <span className="text-ink">{r.description}</span> : <span className="text-faint">—</span>}</td>
-                      <td className="px-3 py-2"><span className="inline-flex items-center gap-1.5"><OsIcon os={r.os} />{r.os}</span></td>
+                      <td className="px-3 py-2"><span className="inline-flex items-center gap-1.5 max-w-[170px]" title={r.os || undefined}><OsIcon os={r.os} className="shrink-0" /><span className="truncate min-w-0">{window.osLabel(r.os)}</span></span></td>
                       <td className="px-3 py-2"><ComplianceBadge s={r.status} /></td>
                       <td className="px-3 py-2 tabular">{r.missing_total}</td>
                       <td className={cx('px-3 py-2 tabular', r.missing_security > 0 && 'text-bad font-semibold')}>{r.missing_security}</td>
@@ -343,7 +344,7 @@ function ComplianceTab({ navigate } = {}) {
                       <td className="px-3 py-2 text-faint whitespace-nowrap"><PatchScanSummary state={r.scan_state} lastScan={r.last_scan} compact expanded={rowOpen(r.agent_id)} onToggle={() => toggleRow(r.agent_id)} /></td>
                       <td className="px-3 py-2 text-right whitespace-nowrap">{can('patches.manage') && (
                         <span className="inline-flex gap-1.5 justify-end">
-                          <Button size="sm" variant="ghost" icon="refresh" disabled={r.scan_state?.status === 'pending'} onClick={() => scan(r.agent_id)}>{t('dpatch.scan')}</Button>
+                          <Button size="sm" variant="ghost" icon="refresh" aria-label={t('dpatch.scan')} title={t('dpatch.scan')} disabled={r.scan_state?.status === 'pending'} onClick={() => scan(r.agent_id)} />
                           <Button size="sm" variant="primary" icon="download" disabled={!r.approved} title={r.approved ? '' : t('patches.approveFirst')} onClick={() => install(r)}>{r.approved ? t('patches.installN', { n: r.approved }) : t('patches.install')}</Button>
                           {r.reboot_pending && <Button size="sm" variant="secondary" icon="refresh" onClick={() => setRebootRow(r)}>{t('reboot.button')}</Button>}
                         </span>
@@ -464,21 +465,54 @@ function CatalogTab() {
   );
 }
 
+const PATCH_POLICIES_PAGE_SIZE_KEY = 'rmm-patch-policies-page-size';
 function PoliciesTab() {
   const { can } = useAuth();
   const toast = useToast();
   const q = useQuery(['patch-pol'], () => api.listPatchPolicies(), { invalidateOn: ['patch-pol'] });
+  const [search, setSearch] = useState('');
+  const [pageSize, setPageSize] = useState(() => readPageSize(PATCH_POLICIES_PAGE_SIZE_KEY));
+  const [page, setPage] = useState(0);
   const [editing, setEditing] = useState(null);
   const [activating, setActivating] = useState(null);
   const pols = q.data?.policies || [];
+  const needle = search.trim().toLowerCase();
+  const filtered = !needle ? pols : pols.filter((p) => [
+    p.name, p.reboot, p.timezone, p.proposed_by,
+    ...asList(p.auto_approve), ...asList(p.exclusions),
+  ].some((v) => String(v || '').toLowerCase().includes(needle)));
+  const changeSearch = (value) => { setSearch(value); setPage(0); };
+  const changePageSize = (n) => { setPageSize(savePageSize(PATCH_POLICIES_PAGE_SIZE_KEY, n)); setPage(0); };
+  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const current = Math.min(page, pageCount - 1);
+  const pageRows = filtered.slice(current * pageSize, (current + 1) * pageSize);
+  const firstShown = filtered.length ? current * pageSize + 1 : 0;
+  const lastShown = Math.min(filtered.length, (current + 1) * pageSize);
   const del = async (p) => { try { await api.deletePatchPolicy(p.id); window.dataBus.emit('patch-pol'); toast.info(t('patchpol.deleted')); } catch (e) { toast.error(t('common.failed'), e.message); } };
   return (
     <div className="space-y-3">
       <window.EditProposalsPanel kind="patch_policy" />
-      {can('patches.policies.manage') && <div className="flex justify-end"><Button variant="primary" icon="plus" onClick={() => setEditing({})}>{t('patchpol.new')}</Button></div>}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative flex-1 min-w-[200px] max-w-xs">
+          <Icon name="search" size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+          <Input value={search} onChange={(e) => changeSearch(e.target.value)} placeholder={t('patchpol.search')} className="pl-9 h-8" />
+        </div>
+        {search && <Button size="sm" variant="ghost" onClick={() => changeSearch('')}>{t('action.clear')}</Button>}
+        <div className="flex-1" />
+        {can('patches.policies.manage') && <Button variant="primary" icon="plus" onClick={() => setEditing({})}>{t('patchpol.new')}</Button>}
+      </div>
+      {q.error && pols.length > 0 && (
+        <div role="alert" className="rounded-xl border border-bad/30 bg-badsoft px-4 py-3 text-[12.5px] text-bad flex items-center justify-between gap-3">
+          <div><div className="font-medium">{t('dmon.loadFailed')}</div>{q.error.message && <div className="text-[12px] opacity-90">{q.error.message}</div>}</div>
+          <Button size="sm" variant="ghost" onClick={q.refetch}>{t('action.retry')}</Button>
+        </div>
+      )}
       {q.loading ? <Card className="p-4"><Skeleton className="h-16 w-full" /></Card>
+        : q.error && !pols.length ? <Card><EmptyState icon="alert" title={t('dmon.loadFailed')} msg={q.error.message} action={<Button variant="secondary" icon="refresh" onClick={q.refetch}>{t('action.retry')}</Button>} /></Card>
         : !pols.length ? <Card><EmptyState icon="policy" title={t('patchpol.empty')} msg={t('patchpol.emptyMsg')} /></Card>
-          : pols.map((p) => (
+          : !filtered.length ? <Card><EmptyState icon="search" title={t('ui.noMatches')} msg={t('patchpol.noMatch')} /></Card>
+          : (<>
+            {pageRows.map((p) => (
             <Card key={p.id} className="p-4">
               <div className="flex items-start gap-3">
                 <div className="flex-1 min-w-0">
@@ -504,7 +538,13 @@ function PoliciesTab() {
                 )}
               </div>
             </Card>
-          ))}
+            ))}
+            {(filtered.length > PATCH_PAGE_SIZES[0] || pageCount > 1 || current > 0) && (
+              <Card className="overflow-hidden">
+                <PatchPager name="patch-policies" pageSize={pageSize} onPageSize={changePageSize} info={{ total: filtered.length, first: firstShown, last: lastShown, current, pageCount }} onPage={setPage} />
+              </Card>
+            )}
+          </>)}
       {editing && <PolicyModal policy={editing} onClose={() => setEditing(null)} />}
       {activating && <PatchPolicyActivation policy={activating} onClose={() => setActivating(null)} />}
     </div>

@@ -240,6 +240,8 @@ function DevicesScreen({ navigate }) {
     siteDir: sort.key === 'site' ? sort.dir : 'asc',
     deptDir: sort.key === 'department' ? sort.dir : 'asc',
   }) : filtered.map((row) => ({ kind: 'agent', key: 'agent:' + row.id, row }));
+  const paging = useListPaging('rmm-devices-page-size', filterKey + '\n' + sort.key + ':' + sort.dir + '\n' + tree.mode);
+  const paged = window.FleetTree.page(entries, paging.page, paging.pageSize);
   // A sortable header cell (a render helper, not a component, so the header
   // keeps its focus across renders).
   const sortTh = (k, label, className = 'px-3') => (
@@ -262,6 +264,7 @@ function DevicesScreen({ navigate }) {
             <Icon name="search" size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
             <input value={q} onChange={(e) => setQ(e.target.value)}  placeholder={t('devices.searchPlaceholder')} className={cx(inputCls, 'pl-9')} />
           </div>
+          {q && <Button variant="ghost" onClick={() => setQ('')}>{t('action.clear')}</Button>}
           <Select value={osF} onChange={(e) => setOsF(e.target.value)} className="w-auto min-w-[120px]">
             <option value="all">{t('devices.filter.allOs')}</option><option>Windows</option><option>macOS</option><option>Linux</option>
           </Select>
@@ -295,6 +298,13 @@ function DevicesScreen({ navigate }) {
 
       <PendingDeviceOperations devices={devices} sites={sites} groups={groups} />
 
+      {devicesQ.error && devices.length > 0 && (
+        <div role="alert" className="mb-4 rounded-xl border border-bad/30 bg-badsoft px-4 py-3 text-[12.5px] text-bad flex items-center justify-between gap-3">
+          <div><div className="font-medium">{t('dmon.loadFailed')}</div>{devicesQ.error.message && <div className="text-[12px] opacity-90">{devicesQ.error.message}</div>}</div>
+          <Button size="sm" variant="ghost" onClick={devicesQ.refetch}>{t('action.retry')}</Button>
+        </div>
+      )}
+
       <Card className="overflow-hidden">
         <table className="w-full text-left">
           <thead>
@@ -317,7 +327,7 @@ function DevicesScreen({ navigate }) {
             {devicesQ.loading && Array.from({ length: 6 }).map((_, i) => (
               <tr key={i}><td className="px-4 py-3" colSpan={visibleCount}><Skeleton className="h-5 w-full" /></td></tr>
             ))}
-            {!devicesQ.loading && entries.map((entry) => {
+            {!devicesQ.loading && paged.entries.map((entry) => {
               if (entry.kind !== 'agent') return <window.FleetTree.GroupRow key={entry.key} node={entry} colSpan={visibleCount} onToggle={tree.toggle} />;
               const d = entry.row;
               return <tr key={entry.key} data-agent-id={d.id} onClick={() => setSelected(d.id)} className="cursor-pointer hover:bg-elevated/50 transition group">
@@ -344,7 +354,12 @@ function DevicesScreen({ navigate }) {
             })}
           </tbody>
         </table>
-        {!devicesQ.loading && filtered.length === 0 && <EmptyState icon="devices" title={t('devices.empty.title')} msg={t('devices.empty.msg')} />}
+        {!devicesQ.loading && devicesQ.error && devices.length === 0 && (
+          <EmptyState icon="alert" title={t('dmon.loadFailed')} msg={devicesQ.error.message}
+            action={<Button variant="secondary" icon="refresh" onClick={devicesQ.refetch}>{t('action.retry')}</Button>} />
+        )}
+        {!devicesQ.loading && (!devicesQ.error || devices.length > 0) && filtered.length === 0 && <EmptyState icon="devices" title={t('devices.empty.title')} msg={t('devices.empty.msg')} />}
+        {!devicesQ.loading && <ListPager name="devices" pageSize={paging.pageSize} onPageSize={paging.onPageSize} info={paged} onPage={paging.setPage} />}
       </Card>
 
       <DeviceDetail id={selected} onClose={() => setSelected(null)} navigate={navigate} sites={sites} clients={clients} />
@@ -635,11 +650,11 @@ function DeviceRole({ device, canEdit }) {
   );
 }
 
-function DeviceDetail({ id, onClose, navigate, sites, clients }) {
+function DeviceDetail({ id, onClose, navigate, sites, clients, initialTab }) {
   const { can } = useAuth();
   const toast = useToast();
-  const [tab, setTab] = useState('inventory');
-  useEffect(() => { setTab('inventory'); }, [id]);
+  const [tab, setTab] = useState(initialTab || 'inventory');
+  useEffect(() => { setTab(initialTab || 'inventory'); }, [id, initialTab]);
   const devQ = useQuery([id, 'dev'], () => id ? api.getDevice(id) : Promise.resolve(null), { invalidateOn: ['devices'], poll: 15000 });
   const d = devQ.data;
   const cfgQ = useQuery(['config'], () => api.getConfig(), {});
@@ -2769,11 +2784,14 @@ function DevicePatches({ id, hostname }) {
       {q.loading ? <Skeleton className="h-20 w-full" />
         : !patches.length ? <EmptyState icon="shield" title={t(patchScanVerified(q.data?.scan_state) ? 'dpatch.none' : 'pscan.noneRecorded')} msg={t(patchScanVerified(q.data?.scan_state) ? 'dpatch.noneMsg' : 'pscan.unverified')} />
           : <div className="space-y-1.5">{patches.map((p) => (
-            <div key={p.patch_id} className="flex items-center gap-2.5 rounded-lg border border-line bg-card px-3 py-2 text-[12.5px]">
+            <div key={p.patch_id} className="rounded-lg border border-line bg-card px-3 py-2 text-[12.5px]">
+              <div className="flex items-center gap-2.5">
               <span className={cx('text-[10.5px] font-semibold uppercase tracking-wide w-16 shrink-0', classColor(p.classification))}>{tEnum('patch.class', p.classification)}</span>
               <span className="flex-1 min-w-0 truncate text-ink" title={p.title}>{p.title || p.identifier}</span>
               {p.kb && <span className="mono text-faint shrink-0">{p.kb}</span>}
               <span className={cx('text-[11px] shrink-0', p.status === 'installed' ? 'text-ok' : p.status === 'failed' ? 'text-bad' : p.status === 'approved' ? 'text-brandhi' : 'text-faint')}>{tEnum('patch.status', p.status)}</span>
+              </div>
+              {p.status === 'failed' && p.error && <div data-patch-error className="mt-1 pl-[74px] text-[11.5px] text-bad whitespace-pre-wrap break-words max-h-24 overflow-y-auto">{p.error}</div>}
             </div>
           ))}</div>}
       <ConfirmDialog open={confirmReboot} onClose={() => setConfirmReboot(false)} danger
@@ -2786,6 +2804,19 @@ function DevicePatches({ id, hostname }) {
 
 window.DevicesScreen = DevicesScreen;
 window.DeviceDetail = DeviceDetail;
+
+// DevicePanel opens a device's full panel from another screen (an alert, for
+// one), optionally on a given tab. Mounted only while open, so the organization
+// lists the panel needs are not fetched until then.
+function DevicePanel({ id, initialTab, onClose, navigate }) {
+  const { can } = useAuth();
+  const canSeeOrg = can('clients.view');
+  const sitesQ = useQuery(['sites-all'], () => canSeeOrg ? api.listSites() : Promise.resolve({ sites: [] }), { invalidateOn: ['org'] });
+  const clientsQ = useQuery(['clients-all'], () => canSeeOrg ? api.listClients() : Promise.resolve({ clients: [] }), { invalidateOn: ['org'] });
+  return <DeviceDetail id={id} initialTab={initialTab} onClose={onClose} navigate={navigate}
+    sites={canSeeOrg ? sitesQ.data?.sites || [] : []} clients={canSeeOrg ? clientsQ.data?.clients || [] : []} />;
+}
+window.DevicePanel = DevicePanel;
 window.DevicePatches = DevicePatches;
 window.RemoteViewer = RemoteViewer;
 

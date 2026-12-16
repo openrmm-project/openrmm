@@ -30,7 +30,7 @@ function harness({ rows = [], stored = {} } = {}) {
     localStorage: { getItem: (k) => (storage.has(k) ? storage.get(k) : null), setItem: (k, v) => storage.set(k, v) },
     t: (key, values) => key + (values ? JSON.stringify(values) : ''), tn: (key, n) => key + ':' + n, tEnum: (key, value) => key + '.' + value,
     cx: (...args) => args.filter(Boolean).join(' '), timeAgo: (v) => 'ago:' + v, Date,
-    window: { dataBus: { emit() {} }, RebootStatusBadge: 'RebootStatusBadge' },
+    window: { dataBus: { emit() {} }, RebootStatusBadge: 'RebootStatusBadge', osLabel: (os) => os },
     ...Object.fromEntries(['Card', 'Button', 'Icon', 'Input', 'Select', 'Skeleton', 'EmptyState', 'OsIcon', 'ConfirmDialog', 'ComplianceBadge'].map((name) => [name, name])),
   };
   vm.createContext(sandbox);
@@ -194,7 +194,8 @@ test('Scan all still covers every device the filter leaves, not only the page', 
   assert.equal(ui.calls[0][1].length, 230);
 });
 
-test('no devices: the empty state, and no pager', () => {
-  const ui = harness({ rows: [] });
-  assert.equal(ui.pager(), undefined);
+test('no devices or up to minimum page size: no pager; above 50: pager shown', () => {
+  assert.equal(harness({ rows: [] }).pager(), undefined);
+  assert.equal(harness({ rows: devices('h', 50) }).pager(), undefined);
+  assert.ok(harness({ rows: devices('h', 51) }).pager());
 });

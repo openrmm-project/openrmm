@@ -79,10 +79,11 @@ Software Update found the following new or updated software:
 	if len(items) != 3 {
 		t.Fatalf("items = %+v", items)
 	}
-	if items[0].Identifier != "macOS Sonoma 14.7.1-23H222" || !items[0].RebootRequired {
+	if items[0].Identifier != "macOS Sonoma 14.7.1-23H222" || !items[0].RebootRequired ||
+		items[0].Title != "macOS Sonoma 14.7.1" || items[0].Version != "14.7.1" {
 		t.Fatalf("macOS = %+v", items[0])
 	}
-	if items[1].RebootRequired || items[1].Classification != protocol.PatchOther {
+	if items[1].RebootRequired || items[1].Classification != protocol.PatchOther || items[1].Title != "Safari 18.1" {
 		t.Fatalf("Safari = %+v", items[1])
 	}
 	if items[2].Classification != protocol.PatchSecurity {

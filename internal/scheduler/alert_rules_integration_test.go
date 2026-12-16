@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,7 +137,7 @@ func TestPatchJobAndRebootRuleLifecycleIntegration(t *testing.T) {
 	if err := st.UpsertPatchReport(ctx, a.ID, &protocol.PatchReportMsg{OS: "linux", Patches: []protocol.PatchItem{{Identifier: "test-update", Title: "test update"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.ApplyPatchResult(ctx, a.ID, &protocol.PatchResultMsg{Results: []protocol.PatchResultItem{{Identifier: "test-update", Success: false}}, RebootRequired: true}); err != nil {
+	if err := st.ApplyPatchResult(ctx, a.ID, &protocol.PatchResultMsg{Results: []protocol.PatchResultItem{{Identifier: "test-update", Success: false, Error: "installer exited with 0x80070643"}}, RebootRequired: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.CreateJob(ctx, &models.Job{AgentID: a.ID, Type: "script", Shell: "bash", Script: "exit 1", Status: models.JobFailed, Description: "failed ad-hoc job"}); err != nil {
@@ -152,6 +153,11 @@ func TestPatchJobAndRebootRuleLifecycleIntegration(t *testing.T) {
 	run()
 	if got := open(); len(got) != 2 || got[models.CheckPatchFailure].ID == "" || got[models.CheckRebootPending].ID == "" {
 		t.Fatalf("patch/reboot or tasks-only rule incorrect: %+v", got)
+	}
+	// The alert names the update that failed and carries the agent's error.
+	if got := open()[models.CheckPatchFailure]; got.Message != "Update failed to install on conditions: test update." ||
+		!strings.Contains(got.Output, "test update [test-update]") || !strings.Contains(got.Output, "Error: installer exited with 0x80070643") {
+		t.Fatalf("patch alert detail: message %q output %q", got.Message, got.Output)
 	}
 	set(models.CheckJobFailure, `{"mode":"alert","scope":"all"}`)
 	run()

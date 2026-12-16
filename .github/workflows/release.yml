@@ -316,8 +316,9 @@ jobs:
           # Intel release that no Intel Mac can start, and nothing downstream
           # would notice: the bundle unpacks, the signature verifies, and the
           # sidecar simply never runs.
-          file rmm-remote-darwin-arm64 | grep -q 'arm64'
-          file rmm-remote-darwin-amd64 | grep -q 'x86_64'
+          # -b: without the file name, which says arm64 whatever the binary is.
+          file -b rmm-remote-darwin-arm64 | grep -q 'arm64'
+          file -b rmm-remote-darwin-amd64 | grep -q 'x86_64'
           # And that they start on the oldest macOS the release claims to support.
           vtool -show-build rmm-remote-darwin-arm64 | grep -qE 'minos 12\.0$'
           vtool -show-build rmm-remote-darwin-amd64 | grep -qE 'minos 12\.0$'

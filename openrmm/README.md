@@ -4,6 +4,7 @@ Frontend React conectado ao backend Go. `src/mockapi.jsx` manteve o nome
 histórico, mas é o cliente `fetch` real (`window.api`); não contém dados mockados.
 As telas cobrem login (senha com segundo fator, ou SSO), dashboard, devices (com
 as abas Inventory, Jobs, Checks, Tasks, Patches, Run script e Notes no detalhe),
+software (o catálogo da frota por aplicação, com dispositivos e versões em uso),
 jobs/aprovações, operações propostas pela IA, AI Chat, auditoria, alertas,
 checks, tasks, policies, scripts, clientes/sites/departamentos, patches,
 relatórios, usuários, papéis, tokens de API e aplicações MCP, configuração e

@@ -74,6 +74,7 @@ foreach ($u in $r.Updates) {
     severity   = $u.MsrcSeverity
     categories = ($cats -join ',')
     kb         = ($kbs -join ',')
+    cves       = (@($u.CveIDs) -join ',')
     reboot     = ($u.InstallationBehavior.RebootBehavior -eq 1)
   }
 }
@@ -100,8 +101,8 @@ func parseWindowsPatchOutput(out string) ([]protocol.PatchItem, error) {
 		trimmed = "[" + trimmed + "]"
 	}
 	var arr []struct {
-		Identifier, Title, Severity, Categories, KB string
-		Reboot                                      bool
+		Identifier, Title, Severity, Categories, KB, CVEs string
+		Reboot                                            bool
 	}
 	if json.Unmarshal([]byte(trimmed), &arr) != nil {
 		return nil, fmt.Errorf("windows update scan returned invalid JSON")
@@ -116,6 +117,7 @@ func parseWindowsPatchOutput(out string) ([]protocol.PatchItem, error) {
 			Title:          u.Title,
 			Classification: classifyWindows(u.Severity, u.Categories),
 			KB:             u.KB,
+			CVEs:           protocol.NormalizeCVEs(strings.Split(u.CVEs, ",")),
 			RebootRequired: u.Reboot,
 		})
 	}
@@ -193,13 +195,56 @@ func parseAptUpgrade(out string) []protocol.PatchItem {
 	return items
 }
 
-// scanDnfPatches parses `dnf -q updateinfo list` (advisory type/severity pkg).
+// scanDnfPatches parses `dnf -q updateinfo list` (advisory type/severity pkg),
+// then the same list by CVE to attach each package's CVE ids. The CVE listing
+// is best effort: when it fails the advisories are still reported, without CVEs.
 func scanDnfPatches(ctx context.Context) ([]protocol.PatchItem, error) {
-	out, err := exec.CommandContext(ctx, "dnf", "-q", "updateinfo", "list", "--available").Output()
+	return scanDnfWithRunner(ctx, runPatchCommand)
+}
+
+func scanDnfWithRunner(ctx context.Context, run patchCommandRunner) ([]protocol.PatchItem, error) {
+	out, err := run(ctx, "dnf", "-q", "updateinfo", "list", "--available")
 	if err != nil {
-		return nil, fmt.Errorf("dnf patch scan: %w", err)
+		return nil, patchScanError(err, "scan_failed")
 	}
-	return parseDnfUpdateinfo(string(out)), nil
+	if len(out) > patchScanOutputLimit {
+		return nil, errPatchOutputLimit
+	}
+	items := parseDnfUpdateinfo(string(out))
+	if len(items) == 0 {
+		return items, nil
+	}
+	if cveOut, err := run(ctx, "dnf", "-q", "updateinfo", "list", "--available", "--with-cve"); err == nil && len(cveOut) <= patchScanOutputLimit {
+		attachDnfCVEs(items, parseDnfCVEs(string(cveOut)))
+	} else {
+		if err == nil {
+			err = errPatchOutputLimit
+		}
+		log.Printf("patch: dnf CVE listing failed, reporting advisories without CVEs: %v", err)
+	}
+	return items, nil
+}
+
+// parseDnfCVEs reads `dnf updateinfo list --with-cve`, which prints one line
+// per CVE and package ("CVE-2026-1234 Important/Sec. openssl-1:3.0.7-27.el9.x86_64"),
+// into the CVE ids for each package. Lines without a CVE id are skipped.
+func parseDnfCVEs(out string) map[string][]string {
+	byPkg := map[string][]string{}
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || !protocol.IsCVE(strings.ToUpper(fields[0])) {
+			continue
+		}
+		pkg := fields[len(fields)-1]
+		byPkg[pkg] = append(byPkg[pkg], fields[0])
+	}
+	return byPkg
+}
+
+func attachDnfCVEs(items []protocol.PatchItem, byPkg map[string][]string) {
+	for i := range items {
+		items[i].CVEs = protocol.NormalizeCVEs(append(items[i].CVEs, byPkg[items[i].Identifier]...))
+	}
 }
 
 func parseDnfUpdateinfo(out string) []protocol.PatchItem {

@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // ===================== Software catalog =====================
@@ -306,6 +308,35 @@ type SoftwareRef struct {
 	// list here add up to the count shown there when the same name is an
 	// application on one operating system and a component on another.
 	Kind string
+}
+
+// MaxSoftwareRefLen bounds the name and the publisher a caller looks up. It is
+// far above any name or publisher an inventory reports, so it refuses only
+// input that could not match.
+const MaxSoftwareRefLen = 1024
+
+// Validate refuses a name or a publisher that PostgreSQL cannot compare as
+// text (invalid UTF-8, a NUL byte) or that no inventory entry is long enough to
+// match. Without it such input reaches the query and fails there, so a caller's
+// mistake is answered as a server error.
+func (r SoftwareRef) Validate() error {
+	if err := validSoftwareRefField("name", r.Name); err != nil {
+		return err
+	}
+	if r.Publisher != nil {
+		return validSoftwareRefField("publisher", *r.Publisher)
+	}
+	return nil
+}
+
+func validSoftwareRefField(field, v string) error {
+	if !utf8.ValidString(v) || strings.ContainsRune(v, 0) {
+		return fmt.Errorf("%s contains invalid characters", field)
+	}
+	if utf8.RuneCountInString(v) > MaxSoftwareRefLen {
+		return fmt.Errorf("%s must be at most %d characters", field, MaxSoftwareRefLen)
+	}
+	return nil
 }
 
 // SoftwareInstalls returns the in-scope devices that have a catalog entry.

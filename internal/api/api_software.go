@@ -67,6 +67,10 @@ func (s *Server) listSoftwareInstalls(w http.ResponseWriter, r *http.Request) {
 		publisher := strings.TrimSpace(q.Get("publisher"))
 		ref.Publisher = &publisher
 	}
+	if err := ref.Validate(); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	var ok bool
 	if ref.Kind, ok = softwareKindParam(r, ""); !ok {
 		writeErr(w, http.StatusBadRequest, "kind must be application, component or all")

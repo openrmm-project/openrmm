@@ -14,6 +14,8 @@ import { SCREENS } from './i18n-scan.mjs';
 const src = (name) => readFile(new URL('../' + name, import.meta.url), 'utf8');
 const ui = await src('src/ui.jsx');
 const csvCode = ui.slice(ui.indexOf('const CSV_FORMULA_PREFIX'), ui.indexOf('// downloadText saves'));
+// The shared list pager's helpers (#380); ListPager itself stays an element here.
+const pagingCode = ui.slice(ui.indexOf('/* ------------------------------ list paging'), ui.indexOf('function ListPager'));
 const icons = await src('src/icons.jsx');
 const osCode = icons.slice(icons.indexOf('function osFamily'), icons.indexOf('function OsIcon'));
 const { code } = transformSync(await src('src/screens-software.jsx'), { loader: 'jsx' });
@@ -40,7 +42,7 @@ const org = {
 // element tree, and one hook store per component so the screen and the drawer
 // can each be rendered again after a click. answer(key) is what useQuery
 // returns for that query.
-function mount({ can = () => true, answer, listSoftware, softwareInstalls } = {}) {
+function mount({ can = () => true, answer, listSoftware, softwareInstalls, stored = {} } = {}) {
   const downloads = [], asked = [], requests = [], stores = new Map();
   let store, cursor;
   const components = Object.fromEntries([...code.matchAll(/React\.createElement\(\s*([A-Z]\w*)/g)].map((m) => [m[1], m[1]]));
@@ -73,14 +75,14 @@ function mount({ can = () => true, answer, listSoftware, softwareInstalls } = {}
       listSoftware: listSoftware || ((params) => { requests.push(['listSoftware', params]); return Promise.resolve(catalog); }),
       softwareInstalls: softwareInstalls || ((params) => { requests.push(['softwareInstalls', params]); return Promise.resolve({ installs }); }),
     },
-    localStorage: { getItem: () => null, setItem() {} },
+    localStorage: { getItem: (k) => (k in stored ? stored[k] : null), setItem: (k, v) => { stored[k] = String(v); } },
     t: (k) => k, tn: (k, n, vars) => k + ' ' + n + (vars ? ' ' + JSON.stringify(vars) : ''), tEnum: (prefix, value) => prefix + '.' + value,
     cx: (...v) => v.filter(Boolean).join(' '), fmtTime: (v) => v, timeAgo: (v) => v, inputCls: 'input',
     downloadText: (name, text) => downloads.push([name, text]),
   };
   sandbox.window = sandbox;
   vm.createContext(sandbox);
-  vm.runInContext(csvCode + osCode + code, sandbox);
+  vm.runInContext(csvCode + pagingCode + osCode + code, sandbox);
   const render = (name, fn, props) => {
     if (!stores.has(name)) stores.set(name, []);
     store = stores.get(name); cursor = 0;
@@ -396,4 +398,40 @@ test('CSV exports guard inventory text and keep counts as numbers', () => {
   const rows = installsCsv.split('\r\n');
   assert.equal(rows[0], 'rep.col.name,software.col.publisher,rep.col.version,rep.col.hostname,rep.col.description,rep.col.client,rep.col.site,rep.col.department,rep.col.os,rep.col.status,software.col.collected');
   assert.equal(rows[1], '"\'=HYPERLINK(""https://example.invalid"",""x"")",,"\'+1","\'=1+1","\'-2+3",Acme,HQ,,Windows,online,2026-12-01T10:00:00Z');
+});
+
+test('the list pages with the shared pager, remembered per list and back to page 1 on a new filter', () => {
+  const many = Array.from({ length: 120 }, (_, i) => ({ name: 'App ' + String(i).padStart(3, '0'), publisher: 'Vendor', kind: 'application',
+    devices: 200 - i, os: ['windows'], versions: [{ version: '1.0', devices: 200 - i }] }));
+  const stored = { 'rmm-software-page-size': '9999' };
+  const answer = (key) => (key[0] === 'software' ? { data: { ...catalog, software: many, answers: key[1] }, loading: false, error: null, refetch() {} } : undefined);
+  const { screen } = mount({ answer, stored });
+  const pager = (tree) => find(tree, (n) => n.type === 'ListPager')[0];
+
+  let tree = screen();
+  assert.equal(pager(tree).props.name, 'software');
+  assert.equal(pager(tree).props.pageSize, 100, 'a tampered stored size falls back to 100');
+  assert.equal(bodyRows(tree).length, 100);
+  assert.deepEqual([pager(tree).props.info.first, pager(tree).props.info.last, pager(tree).props.info.total], [1, 100, 120]);
+
+  pager(tree).props.onPage(1);
+  tree = screen();
+  assert.equal(bodyRows(tree).length, 20, 'the second page holds the rest');
+  assert.match(text(bodyRows(tree)[0]), /App 100/);
+
+  pager(tree).props.onPageSize(50);
+  tree = screen();
+  assert.equal(stored['rmm-software-page-size'], '50', 'the size is kept for this list');
+  assert.equal(pager(tree).props.info.current, 0, 'a new page size starts at page 1');
+  assert.equal(bodyRows(tree).length, 50);
+  pager(tree).props.onPage(2);
+  tree = screen();
+  assert.equal(bodyRows(tree).length, 20);
+
+  // Searching from the last page must not leave an empty page on screen.
+  const search = find(tree, (n) => n.type === 'input' && n.props.placeholder === 'software.searchPlaceholder')[0];
+  search.props.onChange({ target: { value: 'App 00' } });
+  tree = screen();
+  assert.equal(pager(tree).props.info.current, 0);
+  assert.equal(bodyRows(tree).length, 10);
 });

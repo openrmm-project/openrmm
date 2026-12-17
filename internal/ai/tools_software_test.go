@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/p1ngu/rmm/internal/models"
+	"github.com/p1ngu/rmm/internal/store"
 )
 
 // The catalog is the software report regrouped, so it is offered with the same
@@ -45,11 +46,14 @@ func TestSoftwareCatalogFollowsReportsView(t *testing.T) {
 func TestSoftwareCatalogRejectsBadArguments(t *testing.T) {
 	tc := ToolContext{Permissions: map[string]bool{models.PermReportsView: true}}
 	for args, want := range map[string]string{
-		`{"kind":"apps"}`:                            `kind must be`,
-		`{"scope_type":"client"}`:                    `scope_id is required`,
-		`{"scope_type":"tenant","scope_id":"x"}`:     `unknown scope_type`,
-		`{"publisher":"Google LLC"}`:                 `publisher is only read together with name`,
-		`{"name":"Google Chrome","kind":"plumbing"}`: `kind must be`,
+		`{"kind":"apps"}`:                                                   `kind must be`,
+		`{"scope_type":"client"}`:                                           `scope_id is required`,
+		`{"scope_type":"tenant","scope_id":"x"}`:                            `unknown scope_type`,
+		`{"publisher":"Google LLC"}`:                                        `publisher is only read together with name`,
+		`{"name":"Google Chrome","kind":"plumbing"}`:                        `kind must be`,
+		`{"name":"bad\u0000name"}`:                                          `name contains invalid characters`,
+		`{"name":"Google Chrome","publisher":"a\u0000"}`:                    `publisher contains invalid characters`,
+		`{"name":"` + strings.Repeat("a", store.MaxSoftwareRefLen+1) + `"}`: `name must be at most`,
 	} {
 		res := Execute(context.Background(), tc, "software_catalog", json.RawMessage(args))
 		if !strings.Contains(res.Output, want) {

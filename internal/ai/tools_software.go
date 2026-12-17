@@ -70,6 +70,9 @@ func softwareCatalogTool(ctx context.Context, tc ToolContext, args json.RawMessa
 		if in.Kind != "all" {
 			ref.Kind = in.Kind
 		}
+		if err := ref.Validate(); err != nil {
+			return nil, err
+		}
 		installs, err := tc.Store.SoftwareInstalls(ctx, f, ref)
 		if err != nil {
 			return nil, err

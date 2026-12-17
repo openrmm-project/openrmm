@@ -112,7 +112,7 @@ function SoftwareDetail({ app, scope, hidden, onClose, onOpenDevice }) {
     <Drawer open={!hidden} onClose={onClose} width="max-w-[860px]">
       <div className="px-5 pt-4 pb-4 border-b border-line">
         <div className="flex items-start gap-3">
-          <div className="h-11 w-11 rounded-xl bg-elevated border border-line flex items-center justify-center text-muted shrink-0"><Icon name="package" size={22} /></div>
+          <div className="h-11 w-11 rounded-xl bg-raised border border-line flex items-center justify-center text-muted shrink-0"><Icon name="package" size={22} /></div>
           <div className="min-w-0 flex-1">
             <h2 className="text-[17px] font-semibold text-ink tracking-tight break-words">{app.name}</h2>
             <div className="text-[12.5px] text-muted mt-0.5 flex items-center gap-2 flex-wrap">
@@ -186,7 +186,7 @@ function SoftwareDetail({ app, scope, hidden, onClose, onOpenDevice }) {
                   return (
                     <tr key={r.device_id + '\u0000' + r.publisher + '\u0000' + r.version} data-agent-id={r.device_id}
                       onClick={onOpenDevice ? () => onOpenDevice(r.device_id) : undefined}
-                      className={cx('group', onOpenDevice && 'cursor-pointer hover:bg-white/[0.02] transition')}>
+                      className={cx('group', onOpenDevice && 'cursor-pointer hover:bg-white/[0.02] [.light_&]:hover:bg-elevated transition')}>
                       <td className="px-3 py-2">
                         <div className="flex items-center gap-2 min-w-0">
                           <OsIcon os={r.os} size={14} className="text-faint shrink-0" />
@@ -232,11 +232,8 @@ function SoftwareScreen({ navigate }) {
   const [clientId, setClientId] = useState('');
   const [siteId, setSiteId] = useState('');
   const [sort, setSort] = useState({ key: 'devices', dir: 'desc' });
-  const [pageSize, setPageSize] = useState(() => Number(localStorage.getItem('rmm-software-page-size')) || 100);
-  const [page, setPage] = useState(0);
   const [opened, setOpened] = useState(null);
   const [device, setDevice] = useState(null);
-  useEffect(() => { try { localStorage.setItem('rmm-software-page-size', String(pageSize)); } catch (e) {} }, [pageSize]);
 
   const clientsQ = useQuery(['software-clients'], () => canSeeOrg ? api.listClients() : Promise.resolve({ clients: [] }), { invalidateOn: ['org'] });
   const sitesQ = useQuery(['software-sites'], () => canSeeOrg ? api.listSites() : Promise.resolve({ sites: [] }), { invalidateOn: ['org'] });
@@ -277,12 +274,9 @@ function SoftwareScreen({ navigate }) {
 
   // Page bounds follow the filtered set, as in Reports: searching from page 12
   // must not leave the viewer on an empty page.
-  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
-  const current = Math.min(page, pageCount - 1);
-  useEffect(() => { setPage(0); }, [listKey, needle, osF, versionsF, sort.key, sort.dir, pageSize]);
-  const pageRows = filtered.slice(current * pageSize, current * pageSize + pageSize);
-  const firstShown = filtered.length ? current * pageSize + 1 : 0;
-  const lastShown = Math.min(filtered.length, (current + 1) * pageSize);
+  const paging = useListPaging('rmm-software-page-size', [listKey, needle, osF, versionsF, sort.key + ':' + sort.dir].join('\n'));
+  const paged = pageList(filtered, paging.page, paging.pageSize);
+  const pageRows = paged.items;
 
   // A count is most useful largest first, a name from A; the second click on a
   // column turns it round.
@@ -355,7 +349,7 @@ function SoftwareScreen({ navigate }) {
       <Card className="overflow-hidden">
         <div className="flex items-center justify-between gap-3 px-4 min-h-11 border-b border-line">
           <div className="text-[12.5px] text-muted py-2 flex items-center gap-x-3 gap-y-1 flex-wrap">
-            <span>{loading ? t('common.loading') : <>{t('rep.showing', { range: `${firstShown}–${lastShown}`, total: filtered.length })}{apps.length !== filtered.length ? ' ' + t('rep.filteredFrom', { n: apps.length }) : ''}</>}</span>
+            <span>{loading ? t('common.loading') : <>{t('rep.showing', { range: `${paged.first}–${paged.last}`, total: filtered.length })}{apps.length !== filtered.length ? ' ' + t('rep.filteredFrom', { n: apps.length }) : ''}</>}</span>
             {silent > 0 && (
               <span className="inline-flex items-center gap-1.5 text-warn" title={t('software.notReportingHint')}>
                 <Icon name="info" size={13} />{tn('software.notReporting', silent)}
@@ -391,7 +385,7 @@ function SoftwareScreen({ navigate }) {
                 the name: the publisher first, then — beside the navigation on
                 a tablet, or on a phone — the mark for more than one version. */}
             <table className="w-full text-left table-fixed">
-              <thead className="sticky top-0 z-10 bg-card">
+              <thead className="sticky top-0 z-10 bg-card [&_th]:shadow-[inset_0_-1px_0_var(--line)]">
                 <tr className="text-[11px] uppercase tracking-wide text-faint border-b border-line">
                   {sortTh('name', t('rep.col.name'), 'px-4')}
                   {sortTh('publisher', t('software.col.publisher'), 'px-3 hidden xl:table-cell w-[24%]')}
@@ -407,13 +401,13 @@ function SoftwareScreen({ navigate }) {
                   const drift = (className) => known.length > 1 &&
                     <span className={cx('shrink-0 rounded-md bg-warnsoft text-warn text-[10.5px] font-medium px-1.5 py-0.5', className)}>{tn('software.versionCount', known.length)}</span>;
                   return (
-                    <tr key={softwareKey(app)} onClick={() => setOpened(app)} className="cursor-pointer hover:bg-white/[0.02] transition group">
+                    <tr key={softwareKey(app)} onClick={() => setOpened(app)} className="cursor-pointer hover:bg-white/[0.02] [.light_&]:hover:bg-elevated transition group">
                       <td className="px-4 py-2.5">
                         <div className="flex items-center gap-2 min-w-0">
                           {/* A button with no handler of its own: Enter on it is a
                               click, and the click reaches the row like any other. */}
                           <button type="button" title={app.name} className="min-w-0 truncate text-left text-[13px] font-medium text-ink group-hover:text-brandhi transition-colors">{app.name}</button>
-                          {kind === 'all' && app.kind === 'component' && <span className="shrink-0 rounded-md bg-elevated border border-line text-[10.5px] text-muted px-1.5 py-0.5">{t('software.kindLabel.component')}</span>}
+                          {kind === 'all' && app.kind === 'component' && <span className="shrink-0 rounded-md bg-raised border border-line text-[10.5px] text-muted px-1.5 py-0.5">{t('software.kindLabel.component')}</span>}
                         </div>
                         <div className="xl:hidden flex items-center gap-2 min-w-0">
                           {app.publisher && <span className="min-w-0 truncate text-[11.5px] text-faint">{app.publisher}</span>}
@@ -442,22 +436,7 @@ function SoftwareScreen({ navigate }) {
           </div>
         )}
 
-        {!loading && !listQ.error && filtered.length > 0 && (
-          <div className="flex items-center justify-between gap-3 px-4 h-11 border-t border-line">
-            <div className="flex items-center gap-2 text-[12px] text-muted">
-              <span>{t('rep.rowsPerPage')}</span>
-              <Select value={String(pageSize)} onChange={(e) => setPageSize(Number(e.target.value) || 100)} className="h-7 w-[84px] text-[12px]">
-                {[50, 100, 250, 500].map((n) => <option key={n} value={String(n)}>{n}</option>)}
-              </Select>
-              <span className="text-faint hidden sm:inline">{t('rep.csvAll', { n: filtered.length })}</span>
-            </div>
-            <div className="flex items-center gap-1.5 text-[12px] text-muted">
-              <Button size="icon" variant="ghost" icon="chevleft" disabled={current === 0} onClick={() => setPage(current - 1)} title={t('rep.prevPage')} />
-              <span className="tabular px-1">{t('audit.pageOf', { page: current + 1, pages: pageCount })}</span>
-              <Button size="icon" variant="ghost" icon="chevright" disabled={current >= pageCount - 1} onClick={() => setPage(current + 1)} title={t('rep.nextPage')} />
-            </div>
-          </div>
-        )}
+        {!loading && !listQ.error && filtered.length > 0 && <ListPager name="software" pageSize={paging.pageSize} onPageSize={paging.onPageSize} info={paged} onPage={paging.setPage} />}
       </Card>
 
       {opened && (

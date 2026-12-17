@@ -3,6 +3,7 @@ package protocol
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -16,6 +17,9 @@ func TestNormalizeCVEs(t *testing.T) {
 	if NormalizeCVEs(nil) != nil || NormalizeCVEs([]string{"junk"}) != nil {
 		t.Fatal("nothing valid must give nil")
 	}
+	if IsCVE("CVE-2026-1234\n") {
+		t.Fatal("trailing newline must not be accepted as a CVE id")
+	}
 }
 
 func TestNormalizeCVEsCapsTheList(t *testing.T) {
@@ -25,5 +29,19 @@ func TestNormalizeCVEsCapsTheList(t *testing.T) {
 	}
 	if got := NormalizeCVEs(in); len(got) != MaxPatchCVEs {
 		t.Fatalf("len = %d, want %d", len(got), MaxPatchCVEs)
+	}
+}
+
+func TestNormalizeCVEsRejectsOversizedInvalidInput(t *testing.T) {
+	empty := make([]string, 50_000)
+	if got := NormalizeCVEs(empty); got != nil {
+		t.Fatalf("empty burst = %v, want nil", got)
+	}
+	if got := NormalizeCVEs([]string{strings.Repeat("a", 1<<20)}); got != nil {
+		t.Fatalf("oversized string = %v, want nil", got)
+	}
+	empty[len(empty)-1] = "cve-2026-4242"
+	if got := NormalizeCVEs(empty); !reflect.DeepEqual(got, []string{"CVE-2026-4242"}) {
+		t.Fatalf("trailing valid CVE = %v", got)
 	}
 }

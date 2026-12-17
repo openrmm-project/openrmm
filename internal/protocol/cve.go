@@ -5,9 +5,13 @@ import (
 	"strings"
 )
 
-// MaxPatchCVEs bounds the CVE ids one patch may carry. Cumulative Windows
-// updates list a few hundred; anything beyond this is not a real advisory.
-const MaxPatchCVEs = 500
+const (
+	// MaxPatchCVEs bounds the CVE ids one patch may carry. Cumulative Windows
+	// updates list a few hundred; anything beyond this is not a real advisory.
+	MaxPatchCVEs = 500
+	minCVELen    = len("CVE-0000-0000")
+	maxCVELen    = len("CVE-0000-0000000")
+)
 
 var cvePattern = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,7}$`)
 
@@ -22,12 +26,19 @@ func NormalizeCVEs(in []string) []string {
 	if len(in) == 0 {
 		return nil
 	}
-	seen := make(map[string]bool, len(in))
+	var seen map[string]bool
 	var out []string
 	for _, c := range in {
-		c = strings.ToUpper(strings.TrimSpace(c))
+		c = strings.TrimSpace(c)
+		if len(c) < minCVELen || len(c) > maxCVELen {
+			continue
+		}
+		c = strings.ToUpper(c)
 		if !IsCVE(c) || seen[c] {
 			continue
+		}
+		if seen == nil {
+			seen = make(map[string]bool, min(len(in), MaxPatchCVEs))
 		}
 		seen[c] = true
 		out = append(out, c)

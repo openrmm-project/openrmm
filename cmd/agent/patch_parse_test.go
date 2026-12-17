@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"reflect"
@@ -282,4 +283,57 @@ func TestDnfParsersReadRealRocky9Output(t *testing.T) {
 	if tz := got["tzdata-2026f-1.el10_2.noarch"]; tz.Classification != protocol.PatchOptional || tz.CVEs != nil {
 		t.Errorf("tzdata bugfix = %+v", tz)
 	}
+}
+
+func TestScanDnfWithRunnerBoundsAndFallbacks(t *testing.T) {
+	t.Run("skips CVE listing when no advisories exist", func(t *testing.T) {
+		calls := 0
+		items, err := scanDnfWithRunner(context.Background(), func(_ context.Context, name string, args ...string) ([]byte, error) {
+			calls++
+			if name != "dnf" {
+				t.Fatalf("command = %s", name)
+			}
+			return nil, nil
+		})
+		if err != nil || len(items) != 0 || calls != 1 {
+			t.Fatalf("items=%+v err=%v calls=%d", items, err, calls)
+		}
+	})
+
+	t.Run("reports advisories without CVEs when CVE listing fails", func(t *testing.T) {
+		calls := 0
+		items, err := scanDnfWithRunner(context.Background(), func(_ context.Context, name string, args ...string) ([]byte, error) {
+			calls++
+			if calls == 1 {
+				return []byte("RHSA-2026:1234 Important/Sec. openssl-1:3.0.7-27.el9.x86_64\n"), nil
+			}
+			return nil, errors.New("scan_failed")
+		})
+		if err != nil || calls != 2 || len(items) != 1 || items[0].CVEs != nil {
+			t.Fatalf("items=%+v err=%v calls=%d", items, err, calls)
+		}
+	})
+
+	t.Run("rejects oversized advisory listing with output_limit", func(t *testing.T) {
+		_, err := scanDnfWithRunner(context.Background(), func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+			return make([]byte, patchScanOutputLimit+1), nil
+		})
+		if err == nil || err.Error() != "output_limit" {
+			t.Fatalf("err = %v, want output_limit", err)
+		}
+	})
+
+	t.Run("ignores oversized CVE listing best-effort", func(t *testing.T) {
+		calls := 0
+		items, err := scanDnfWithRunner(context.Background(), func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+			calls++
+			if calls == 1 {
+				return []byte("RHSA-2026:1234 Important/Sec. openssl-1:3.0.7-27.el9.x86_64\n"), nil
+			}
+			return make([]byte, patchScanOutputLimit+1), nil
+		})
+		if err != nil || calls != 2 || len(items) != 1 || items[0].CVEs != nil {
+			t.Fatalf("items=%+v err=%v calls=%d", items, err, calls)
+		}
+	})
 }

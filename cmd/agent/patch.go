@@ -199,14 +199,27 @@ func parseAptUpgrade(out string) []protocol.PatchItem {
 // then the same list by CVE to attach each package's CVE ids. The CVE listing
 // is best effort: when it fails the advisories are still reported, without CVEs.
 func scanDnfPatches(ctx context.Context) ([]protocol.PatchItem, error) {
-	out, err := exec.CommandContext(ctx, "dnf", "-q", "updateinfo", "list", "--available").Output()
+	return scanDnfWithRunner(ctx, runPatchCommand)
+}
+
+func scanDnfWithRunner(ctx context.Context, run patchCommandRunner) ([]protocol.PatchItem, error) {
+	out, err := run(ctx, "dnf", "-q", "updateinfo", "list", "--available")
 	if err != nil {
-		return nil, fmt.Errorf("dnf patch scan: %w", err)
+		return nil, patchScanError(err, "scan_failed")
+	}
+	if len(out) > patchScanOutputLimit {
+		return nil, errPatchOutputLimit
 	}
 	items := parseDnfUpdateinfo(string(out))
-	if cveOut, err := exec.CommandContext(ctx, "dnf", "-q", "updateinfo", "list", "--available", "--with-cve").Output(); err == nil {
+	if len(items) == 0 {
+		return items, nil
+	}
+	if cveOut, err := run(ctx, "dnf", "-q", "updateinfo", "list", "--available", "--with-cve"); err == nil && len(cveOut) <= patchScanOutputLimit {
 		attachDnfCVEs(items, parseDnfCVEs(string(cveOut)))
 	} else {
+		if err == nil {
+			err = errPatchOutputLimit
+		}
 		log.Printf("patch: dnf CVE listing failed, reporting advisories without CVEs: %v", err)
 	}
 	return items, nil

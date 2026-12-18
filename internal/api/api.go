@@ -271,6 +271,9 @@ func (s *Server) Router() http.Handler {
 		r.Put("/me/notifications", s.updateMyNotifications)
 		r.Post("/me/email/verify", s.requestMyEmailVerification)
 		r.Get("/config", s.getConfig)
+		r.Get("/config/remote-logo", s.getRemoteLogo)
+		r.With(s.requirePermission(models.PermSettingsManage)).Put("/config/remote-logo", s.putRemoteLogo)
+		r.With(s.requirePermission(models.PermSettingsManage)).Delete("/config/remote-logo", s.deleteRemoteLogo)
 		// The dashboard's counts. Open to every principal; each part is
 		// filled only with the permission that guards its full list.
 		r.Get("/dashboard", s.getDashboard)
@@ -294,6 +297,16 @@ func (s *Server) Router() http.Handler {
 		r.With(s.requirePermission(models.PermClientsManage)).Post("/sites", s.createSite)
 		r.With(s.requirePermission(models.PermClientsManage)).Patch("/sites/{id}", s.updateSite)
 		r.With(s.requirePermission(models.PermClientsManage)).Delete("/sites/{id}", s.deleteSite)
+		r.With(s.requirePermission(models.PermDevicesRemoteApproval)).Put("/clients/{id}/remote-approval", s.setScopeRemoteApproval(models.ScopeClient))
+		r.With(s.requirePermission(models.PermDevicesRemoteApproval)).Put("/sites/{id}/remote-approval", s.setScopeRemoteApproval(models.ScopeSite))
+		r.With(s.requirePermission(models.PermDevicesRemoteApproval)).Put("/groups/{id}/remote-approval", s.setScopeRemoteApproval(models.ScopeGroup))
+		r.With(s.requirePermission(models.PermDevicesRemoteApproval)).Put("/devices/{id}/remote-approval", s.setScopeRemoteApproval(models.ScopeAgent))
+		r.With(s.requirePermission(models.PermDevicesRemoteApproval)).Post("/devices/bulk/remote-approval", s.bulkSetRemoteApproval)
+		// AI / MCP proposals for remote access approval policy changes. Listing
+		// requires visibility; deciding always requires devices.remote.approval.
+		r.With(s.requirePermissionAny(models.PermDevicesView, models.PermClientsView, models.PermDevicesRemoteApproval)).Get("/remote-approval-proposals", s.listRemoteApprovalProposals)
+		r.With(s.requirePermission(models.PermDevicesRemoteApproval)).Post("/remote-approval-proposals/{id}/approve", s.approveRemoteApprovalProposal)
+		r.With(s.requirePermission(models.PermDevicesRemoteApproval)).Post("/remote-approval-proposals/{id}/reject", s.rejectRemoteApprovalProposal)
 
 		r.With(s.requirePermission(models.PermDevicesView)).Get("/devices", s.listDevices)
 		r.With(s.requirePermission(models.PermDevicesView)).Get("/devices/limit", s.deviceLimitInfo)
@@ -816,6 +829,9 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 			"rustdesk_enabled":           eff.RustDeskEnabled,
 			"guest_access":               eff.RemoteGuestAccess,
 			"e2e_policy":                 eff.RemoteE2EPolicy,
+			"show_technician_name":       eff.RemoteShowTechnicianName,
+			"chat_logo_set":              eff.RemoteChatLogoSHA256 != "",
+			"chat_logo_sha256":           eff.RemoteChatLogoSHA256,
 		},
 		"jobs": map[string]any{
 			"allow_unapproved": eff.JobsAllowUnapproved,
@@ -970,6 +986,7 @@ func changedSettings(before, after settings.Editable, in settings.SaveRequest) [
 	add("remote.rustdesk_enabled", before.RustDeskEnabled != after.RustDeskEnabled)
 	add("remote.guest_access", before.RemoteGuestAccess != after.RemoteGuestAccess)
 	add("remote.e2e_policy", before.RemoteE2EPolicy != after.RemoteE2EPolicy)
+	add("remote.show_technician_name", before.RemoteShowTechnicianName != after.RemoteShowTechnicianName)
 	add("ai.autonomy_paused", before.AIAutonomyPaused != after.AIAutonomyPaused)
 	add("jobs.allow_unapproved", before.JobsAllowUnapproved != after.JobsAllowUnapproved)
 	add("devices.macos_name", before.MacOSNameSource != after.MacOSNameSource)
@@ -1530,9 +1547,10 @@ func (s *Server) startRemote(w http.ResponseWriter, r *http.Request) {
 		ViewerKey string `json:"viewer_key"`
 	}
 	_ = decode(r, &in)
+	eff, effErr := settings.Effective(r.Context(), s.store, s.cfg)
 	if in.Provider == "" {
 		// Resolve the live default (DB-overlaid) without reading the shared cfg.
-		if eff, err := settings.Effective(r.Context(), s.store, s.cfg); err == nil && eff.RemoteDefaultProvider != "" {
+		if effErr == nil && eff.RemoteDefaultProvider != "" {
 			in.Provider = eff.RemoteDefaultProvider
 		} else {
 			in.Provider = s.cfg.DefaultRemoteProvider
@@ -1582,7 +1600,15 @@ func (s *Server) startRemote(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if agent.EffectiveRemoteApproval && (in.Provider == "meshcentral" || in.Provider == "rustdesk") {
+		writeCodedErr(w, http.StatusConflict, "remote_approval_native_only", "remote access approval is required for this device and is only enforced by the native remote desktop provider")
+		return
+	}
 	if in.Provider == "native" {
+		if agent.EffectiveRemoteApproval && !models.AgentVersionAtLeast(agent.Version, models.MinAgentVersionRemoteApproval) {
+			writeCodedErr(w, http.StatusConflict, "remote_approval_agent_update_required", remote.ErrAgentRemoteApprovalRequired.Error())
+			return
+		}
 		live := s.presence.ForUser(agent.ID, principal, "native")
 		for _, v := range live {
 			if v.SessionID != in.Resume && !in.Replace {
@@ -1595,7 +1621,7 @@ func (s *Server) startRemote(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for _, v := range live {
-			s.endReplacedSession(r.Context(), v, principal)
+			s.endReplacedSession(r.Context(), v, principal, agent.EffectiveRemoteApproval)
 		}
 	}
 	opts := remote.StartOptions{
@@ -1604,6 +1630,23 @@ func (s *Server) startRemote(w http.ResponseWriter, r *http.Request) {
 		// OpenRMM's scopes do not reach inside MeshCentral: a restricted
 		// principal signs in there only with an account of their own.
 		Unrestricted: s.scopeUserID(r) == "",
+	}
+	if in.Provider == "native" {
+		opts.RequireApproval = agent.EffectiveRemoteApproval
+		opts.ApprovalTimeoutSec = models.DefaultRemoteApprovalTimeoutSec
+		if opts.RequireApproval || (effErr == nil && eff.RemoteShowTechnicianName) {
+			techName := s.principalUsername(r.Context(), principal)
+			if opts.RequireApproval {
+				opts.RequesterName = techName
+			}
+			if effErr == nil && eff.RemoteShowTechnicianName {
+				opts.ChatTechName = techName
+			}
+		}
+		if effErr == nil && eff.RemoteChatLogoSHA256 != "" && eff.RemoteChatLogoPNG != "" {
+			opts.ChatLogoSHA256 = eff.RemoteChatLogoSHA256
+			opts.ChatLogoPNG = eff.RemoteChatLogoPNG
+		}
 	}
 	if in.Provider == "meshcentral" {
 		meshUser, err := s.principalMeshCentralUser(r.Context(), principal)
@@ -1614,6 +1657,10 @@ func (s *Server) startRemote(w http.ResponseWriter, r *http.Request) {
 		opts.MeshUser = meshUser
 	}
 	sess, err := s.remote.Start(r.Context(), in.Provider, agent, principal, opts)
+	if errors.Is(err, remote.ErrAgentRemoteApprovalRequired) {
+		writeCodedErr(w, http.StatusConflict, "remote_approval_agent_update_required", err.Error())
+		return
+	}
 	if errors.Is(err, remote.ErrAgentEncryptionRequired) {
 		writeCodedErr(w, http.StatusConflict, "remote_agent_update_required", err.Error())
 		return
@@ -1627,6 +1674,19 @@ func (s *Server) startRemote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, sess)
+}
+
+// principalUsername returns the sanitized username for a signed-in user or
+// user-bound API token, or "" for bootstrap/unbound tokens.
+func (s *Server) principalUsername(ctx context.Context, principal string) string {
+	if principal == "" || principal == "admin" || strings.HasPrefix(principal, "api:") {
+		return ""
+	}
+	u, err := s.store.GetUserByID(ctx, principal)
+	if err != nil || u == nil {
+		return ""
+	}
+	return models.CleanRemoteDisplayName(u.Username)
 }
 
 // principalMeshCentralUser is the MeshCentral account an administrator set
@@ -1648,9 +1708,15 @@ func (s *Server) principalMeshCentralUser(ctx context.Context, principal string)
 
 // endReplacedSession closes an operator's earlier desktop session on an
 // endpoint so a new one can take its place. The old tab is told it was moved,
-// which stops it from reconnecting and taking the session back.
-func (s *Server) endReplacedSession(ctx context.Context, v remote.Viewer, principal string) {
+// which stops it from reconnecting and taking the session back. When the
+// replacement session requires end-user approval, any live guests sponsored by
+// the replaced session are disconnected immediately so they cannot remain on
+// the endpoint without an approved sponsor.
+func (s *Server) endReplacedSession(ctx context.Context, v remote.Viewer, principal string, evictGuests bool) {
 	s.presence.Remove(v.AgentID, v.SessionID)
+	if evictGuests {
+		s.sponsorLeft(v.AgentID, principal)
+	}
 	s.relay.CloseSession(v.SessionID, remote.CloseSessionReplaced, "remote_session_replaced")
 	_ = s.store.SetRemoteSessionStatus(ctx, v.SessionID, "ended")
 	detail, _ := json.Marshal(map[string]string{"session": v.SessionID, "agent": v.AgentID})

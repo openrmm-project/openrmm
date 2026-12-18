@@ -16,6 +16,7 @@ package main
 
 import (
 	"bufio"
+	"image"
 	"io"
 	"net"
 	"strings"
@@ -44,16 +45,30 @@ const (
 	evtMotionNotify  = 6
 	evtExpose        = 12
 
-	chatW, chatH = 420, 320
+	chatW, chatH = 420, 354
+	chatHeaderH  = 34
+	chatLogoMaxW = 160
+	chatLogoMaxH = 24
+	chatBgRGB    = 0xFFFFFF // the window's white background, under the logo
 	chatLineH    = 15
 	chatPad      = 8
 	chatMaxLines = 17 // visible message lines above the input row
 )
 
+type chatLinuxOpts struct {
+	TechLabel string
+	LogoPNG   []byte
+	LogoImg   *image.NRGBA
+}
+
 type chatLinux struct {
-	self string // how the person here is named (selfLabel)
-	conn net.Conn
-	r    *bufio.Reader
+	self       string // how the person here is named (selfLabel)
+	techLabel  string // technician label ("Technician" or username)
+	logoScaled *image.NRGBA
+	rootDepth  byte
+	maxReqLen  int
+	conn       net.Conn
+	r          *bufio.Reader
 
 	white, black uint32
 	root, win    uint32
@@ -83,13 +98,27 @@ type chatLinux struct {
 // newChatWindowLinux opens and maps a chat window on the given display/auth.
 // Returns nil (no error surfaced) if anything in the X handshake fails — chat is
 // best-effort and must never break the remote session.
-func newChatWindowLinux(display, authPath, title string, onSend func(string)) *chatLinux {
-	conn, dnum, err := dialDisplay(display)
+func newChatWindowLinux(display, authPath string, opts chatLinuxOpts, onSend func(string)) *chatLinux {
+	conn, dnum, err := dialDisplayVerified(display, allowedXServerUIDs()...)
 	if err != nil {
 		return nil
 	}
 	name, data := authFromFile(authPath, dnum)
-	c := &chatLinux{conn: conn, onSend: onSend, self: selfLabel(desktopAccount(authPath))}
+	logoSrc := opts.LogoImg
+	if logoSrc == nil {
+		logoSrc = embeddedLogoImage()
+	}
+	var logoScaled *image.NRGBA
+	if w, h := chatLogoSize(logoSrc, chatLogoMaxW, chatLogoMaxH); w > 0 {
+		logoScaled = scaleNRGBA(logoSrc, w, h)
+	}
+	c := &chatLinux{
+		conn:       conn,
+		onSend:     onSend,
+		self:       selfLabel(desktopAccount(authPath)),
+		techLabel:  chatTechLabel(opts.TechLabel),
+		logoScaled: logoScaled,
+	}
 	if !c.handshake(name, data) {
 		conn.Close()
 		return nil
@@ -108,9 +137,19 @@ func newChatWindowLinux(display, authPath, title string, onSend func(string)) *c
 	c.createWindow()
 	c.gc = c.newXID()
 	c.createGC()
-	c.setTitle(title)
-	if icon := embeddedIcon(); wmIcon != 0 && len(icon) > 0 {
-		c.write(changePropCardinals(c.win, wmIcon, icon))
+	// No title in the window manager's title bar: the logo in the window
+	// names it.
+	c.setTitle("")
+	var icon []uint32
+	if opts.LogoImg != nil {
+		icon = netWMIconScaled(opts.LogoImg)
+	} else {
+		icon = embeddedIcon()
+	}
+	if wmIcon != 0 && len(icon) > 0 {
+		if req := changePropCardinalsBounded(c.win, wmIcon, icon, c.maxReqLen); len(req) > 0 {
+			c.write(req)
+		}
 	}
 	// Don't grab keyboard focus when the window maps: the technician injects
 	// input into whatever host window is focused, so a chat window that stole
@@ -169,18 +208,18 @@ func (c *chatLinux) handshake(name, data []byte) bool {
 	u32 := func() uint32 { v := le.Uint32(b[p:]); p += 4; return v }
 	u16 := func() uint16 { v := le.Uint16(b[p:]); p += 2; return v }
 	u8 := func() byte { v := b[p]; p++; return v }
-	_ = u32()          // release number
-	c.xidBase = u32()  // resource-id base
-	c.xidMask = u32()  // resource-id mask
-	_ = u32()          // motion buffer size
-	vlen := int(u16()) // vendor length
-	_ = u16()          // max request length
-	_ = u8()           // number of screens
-	nfmt := int(u8())  // number of pixmap formats
-	_ = u8()           // image byte order
-	_ = u8()           // bitmap bit order
-	_ = u8()           // scanline unit
-	_ = u8()           // scanline pad
+	_ = u32()                // release number
+	c.xidBase = u32()        // resource-id base
+	c.xidMask = u32()        // resource-id mask
+	_ = u32()                // motion buffer size
+	vlen := int(u16())       // vendor length
+	c.maxReqLen = int(u16()) // max request length
+	_ = u8()                 // number of screens
+	nfmt := int(u8())        // number of pixmap formats
+	_ = u8()                 // image byte order
+	_ = u8()                 // bitmap bit order
+	_ = u8()                 // scanline unit
+	_ = u8()                 // scanline pad
 	c.minKey = int(u8())
 	_ = u8() // max keycode
 	p += 4   // unused
@@ -193,6 +232,7 @@ func (c *chatLinux) handshake(name, data []byte) bool {
 	_ = u32() // default colormap
 	c.white = u32()
 	c.black = u32()
+	c.rootDepth = b[p-16+38]
 	return true
 }
 
@@ -357,7 +397,7 @@ func (c *chatLinux) mapWindow() {
 }
 
 func (c *chatLinux) setTitle(title string) {
-	tb := []byte(title)
+	tb := latin1(title)
 	body := 24 + len(tb) + pad4(len(tb))
 	req := make([]byte, body)
 	req[0] = opChangeProperty
@@ -415,22 +455,31 @@ func (c *chatLinux) redraw() {
 		return
 	}
 	c.clearArea()
+	// Header: the company (or OpenRMM) logo alone on the white background,
+	// no bar and no text.
+	if c.logoScaled != nil {
+		y := (chatHeaderH - c.logoScaled.Bounds().Dy()) / 2
+		if req := putImageNRGBA(c.win, c.gc, c.rootDepth, chatPad, y, c.logoScaled, chatBgRGB); len(req) > 0 {
+			c.write(req)
+		}
+	}
+
+	c.setColors(c.black, c.white)
 	start := 0
 	if len(c.msgs) > chatMaxLines {
 		start = len(c.msgs) - chatMaxLines
 	}
-	y := chatPad + chatLineH
+	y := chatHeaderH + chatPad + chatLineH
 	for _, m := range c.msgs[start:] {
 		color := c.black
-		if strings.HasPrefix(m, "Tech: ") {
+		switch {
+		case strings.HasPrefix(m, "Tech: "):
 			color = 0x7135a8
-			m = "Technician: " + strings.TrimPrefix(m, "Tech: ")
-		}
-		if strings.HasPrefix(m, "You: ") {
+			m = c.techLabel + ": " + strings.TrimPrefix(m, "Tech: ")
+		case strings.HasPrefix(m, "You: "):
 			color = 0x146b38
 			m = c.self + ": " + strings.TrimPrefix(m, "You: ")
-		}
-		if strings.HasPrefix(m, chatGuestPrefix) {
+		case strings.HasPrefix(m, chatGuestPrefix):
 			color = 0xa15c00 // amber: a guest, neither the technician nor the person here
 			m = strings.TrimPrefix(m, chatGuestPrefix)
 		}
@@ -440,6 +489,17 @@ func (c *chatLinux) redraw() {
 	}
 	c.foreground(0x146b38)
 	c.imageText(chatPad, chatH-chatPad, clip(c.self+" > "+string(c.input), 68))
+}
+
+func (c *chatLinux) setColors(fg, bg uint32) {
+	req := make([]byte, 20)
+	req[0] = 56 // ChangeGC
+	le.PutUint16(req[2:], 5)
+	le.PutUint32(req[4:], c.gc)
+	le.PutUint32(req[8:], 0x0004|0x0008)
+	le.PutUint32(req[12:], fg)
+	le.PutUint32(req[16:], bg)
+	c.write(req)
 }
 
 func (c *chatLinux) foreground(color uint32) {

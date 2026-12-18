@@ -29,6 +29,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"image"
 	"io"
 	"log"
 	"net/http"
@@ -127,20 +128,43 @@ func main() {
 	if *filesOnly {
 		run = runFilesOnly // file transfer without screen capture
 	}
+	logoPNG, logoImg := decodeCustomLogo(sp.ChatLogoPNG)
 	opts := sessionOptions{
-		allowFiles: !*noFiles && !isGuest,
-		chat:       !*noChat && !isGuest,
-		clipboard:  !isGuest,
+		allowFiles:         !*noFiles && !isGuest,
+		chat:               !*noChat && !isGuest,
+		clipboard:          !isGuest,
+		banner:             !*filesOnly && !isGuest,
+		requireApproval:    !*filesOnly && !isGuest && sp.RequireApproval,
+		approvalTimeoutSec: sp.ApprovalTimeoutSec,
+		requesterName:      sp.RequesterName,
+		chatTechName:       sp.ChatTechName,
+		chatLogoPNG:        logoPNG,
+		chatLogoImg:        logoImg,
+		consentResultPath:  sp.ConsentResultPath,
+		approvalLockDir:    sp.ApprovalLockDir,
 	}
 	if *filesOnly {
 		opts.allowFiles = !isGuest
 	}
-	if err := runPlatformUI(!*filesOnly, func() error { return run(conn, opts) }); err != nil {
+	if err := runPlatformUI(!*filesOnly, func() error {
+		sessionConn := conn
+		if opts.requireApproval {
+			nextConn, approved, err := awaitEndUserApproval(conn, opts)
+			if err != nil {
+				return err
+			}
+			if !approved {
+				return nil
+			}
+			sessionConn = nextConn
+		}
+		return run(sessionConn, opts)
+	}); err != nil {
 		log.Printf("rmm-remote: session ended: %v", err)
 	}
 }
 
-const remoteVersion = "0.19.0"
+const remoteVersion = "0.20.0"
 
 // sessionOptions is what the agent asked of one session.
 type sessionOptions struct {
@@ -152,6 +176,19 @@ type sessionOptions struct {
 	// clipboard mirrors the host clipboard and accepts remote paste events;
 	// disabled in guest sessions.
 	clipboard bool
+	// banner shows the subtle top-center "Remote session active" pill on the
+	// endpoint screen during active technician desktop sessions.
+	banner bool
+	// requireApproval blocks capture/input/clipboard/files/chat until the local
+	// user explicitly clicks Allow on the native approval prompt.
+	requireApproval    bool
+	approvalTimeoutSec int
+	requesterName      string
+	chatTechName       string
+	chatLogoPNG        []byte
+	chatLogoImg        *image.NRGBA
+	consentResultPath  string
+	approvalLockDir    string
 }
 
 // sessionParams is what the agent hands to a sidecar via -session.
@@ -165,7 +202,7 @@ func readSessionFile(path string) (sessionParams, error) {
 	if err != nil {
 		return p, err
 	}
-	const maxSessionParams = 16 << 10
+	const maxSessionParams = 64 << 10
 	b, err := io.ReadAll(io.LimitReader(f, maxSessionParams+1))
 	_ = f.Close()
 	_ = os.Remove(path)

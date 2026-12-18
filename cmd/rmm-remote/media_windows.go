@@ -434,21 +434,22 @@ type wsMsg struct {
 // A single writer goroutine serializes all sends (gorilla forbids concurrent
 // writes).
 type session struct {
-	conn       e2e.WSConn
-	out        chan wsMsg
-	done       chan struct{}
-	inputCh    chan []byte // input events handed to the desktop worker
-	chat       *chatWindow
-	mu         sync.Mutex
-	uploads    map[uint8]*os.File // active viewer->agent uploads, by transfer id
-	uacOff     bool               // true while we've moved UAC prompts off the secure desktop
-	kfReq      atomic.Bool        // a viewer asked for a full keyframe (e.g. on reconnect)
-	lockWanted atomic.Bool        // a viewer asked to block the host's physical input
-	monitor    atomic.Int32       // 0 = whole virtual desktop, 1..N = one display
-	monReq     atomic.Bool        // the selection changed; rebuild the capturer
-	clipMirror *clipboardMirror   // what has already crossed, so nothing bounces back
-	allowFiles bool
-	clipboard  bool
+	conn          e2e.WSConn
+	out           chan wsMsg
+	done          chan struct{}
+	inputCh       chan []byte // input events handed to the desktop worker
+	chat          *chatWindow
+	mu            sync.Mutex
+	uploads       map[uint8]*os.File // active viewer->agent uploads, by transfer id
+	uacOff        bool               // true while we've moved UAC prompts off the secure desktop
+	kfReq         atomic.Bool        // a viewer asked for a full keyframe (e.g. on reconnect)
+	lockWanted    atomic.Bool        // a viewer asked to block the host's physical input
+	monitor       atomic.Int32       // 0 = whole virtual desktop, 1..N = one display
+	monReq        atomic.Bool        // the selection changed; rebuild the capturer
+	clipMirror    *clipboardMirror   // what has already crossed, so nothing bounces back
+	approvalGuard *approvalLockGuard // suppresses input while any approval prompt is open
+	allowFiles    bool
+	clipboard     bool
 }
 
 func (s *session) send(mt int, data []byte) {
@@ -467,7 +468,8 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 	allowFiles := opts.allowFiles
 	s := &session{conn: conn, out: make(chan wsMsg, 32), done: make(chan struct{}),
 		inputCh: make(chan []byte, 256), uploads: map[uint8]*os.File{}, allowFiles: allowFiles,
-		clipboard: opts.clipboard, clipMirror: &clipboardMirror{}}
+		clipboard: opts.clipboard, clipMirror: &clipboardMirror{},
+		approvalGuard: newApprovalLockGuard(opts.approvalLockDir)}
 	defer close(s.done)
 	// Mirror the endpoint's clipboard for as long as the session lasts, so a
 	// copy on the remote screen can be pasted on the technician's machine.
@@ -476,12 +478,20 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 			s.sendJSON(map[string]any{"t": "clip", "text": text})
 		}, s.done)
 	}
+	var banner *sessionBanner
+	if opts.banner {
+		banner = openSessionBanner()
+	}
 	if opts.chat {
-		s.chat = newChatWindow("OpenRMM — Chat with technician", func(text string) {
+		title := chatWindowTitle(opts.chatTechName, opts.chatLogoImg != nil)
+		s.chat = newChatWindowWithBranding(title, opts.chatTechName, opts.chatLogoImg, func(text string) {
 			s.sendJSON(map[string]any{"t": "chat", "from": "user", "text": text})
 		})
 	}
 	defer func() {
+		if banner != nil {
+			banner.close()
+		}
 		if s.chat != nil {
 			s.chat.close()
 		}
@@ -685,6 +695,9 @@ func (s *session) onMessage(mt int, data []byte) {
 	}
 	switch e.T {
 	case "m", "b", "w", "k":
+		if s.approvalGuard.pending() {
+			return
+		}
 		// hand to the desktop worker so injection runs on the active desktop;
 		// drop if backed up (mouse-move spam) rather than block the reader.
 		select {
@@ -701,6 +714,9 @@ func (s *session) onMessage(mt int, data []byte) {
 	case "uac":
 		go s.setUAC(e.Enable)
 	case "lockinput":
+		if s.approvalGuard.pending() {
+			return
+		}
 		go s.setInputLock(e.Enable)
 	case "mon":
 		// Clamp here: the desktop worker falls back to the whole desktop for an
@@ -721,11 +737,14 @@ func (s *session) onMessage(mt int, data []byte) {
 			s.clipMirror.remember(cm.Text)
 			if err := setClipboard(cm.Text); err != nil {
 				log.Printf("rmm-remote: clipboard: %v", err)
-			} else if cm.Paste {
+			} else if cm.Paste && !s.approvalGuard.pending() {
 				pasteShortcut()
 			}
 		}
 	case "cad":
+		if s.approvalGuard.pending() {
+			return
+		}
 		// The named-pipe round-trip can wait on the broker; don't stall input.
 		go func() {
 			if err := sendSecureAttention(); err != nil {

@@ -265,8 +265,21 @@ func reapSessionJobs(uid, dir string) {
 	if err != nil {
 		return
 	}
+	cutoff := time.Now().Add(-15 * time.Minute)
 	for _, e := range entries {
 		name := e.Name()
+		if strings.HasPrefix(name, "consent-") && strings.HasSuffix(name, ".json") {
+			if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+				_ = os.Remove(filepath.Join(dir, name))
+			}
+			continue
+		}
+		if strings.HasPrefix(name, "approval-pending-") {
+			if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+				_ = os.Remove(filepath.Join(dir, name))
+			}
+			continue
+		}
 		if !strings.HasPrefix(name, sessionJobPrefix) || !strings.HasSuffix(name, ".plist") {
 			continue
 		}
@@ -368,4 +381,88 @@ func writeSessionParamsFile(path, uid string, sp e2e.SessionParams) error {
 		return fmt.Errorf("session file ownership: %w", err)
 	}
 	return nil
+}
+
+func approvalLockDir(baseDir string) string {
+	if os.Geteuid() == 0 {
+		dir := sessionJobDir()
+		_ = os.MkdirAll(dir, 0o755)
+		_ = os.Chown(dir, 0, 0)
+		_ = os.Chmod(dir, 0o755)
+		return dir
+	}
+	dir := filepath.Join(baseDir, "approval-locks")
+	_ = os.MkdirAll(dir, 0o700)
+	return dir
+}
+
+func createApprovalPendingMarker(lockDir string) func() {
+	if lockDir == "" {
+		return func() {}
+	}
+	var id [8]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return func() {}
+	}
+	path := filepath.Join(lockDir, "approval-pending-"+hex.EncodeToString(id[:]))
+	mode := os.FileMode(0o600)
+	if os.Geteuid() == 0 {
+		mode = 0o644 // readable by console-user LaunchAgent sidecars, writable only by root
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return func() {}
+	}
+	_ = f.Close()
+	if os.Geteuid() == 0 {
+		_ = os.Chown(path, 0, 0)
+	}
+	return func() { _ = os.Remove(path) }
+}
+
+// createConsentResultFile pre-creates an empty 0600 file owned by the console
+// user inside the root-owned 0755 sessionJobDir so the macOS LaunchAgent
+// sidecar can write its one-shot consent outcome and the root daemon can read
+// and remove it without ever writing inside the signed .app bundle.
+func createConsentResultFile(baseDir string) (string, func(), error) {
+	dir := baseDir
+	var uid string
+	if os.Geteuid() == 0 {
+		var err error
+		uid, err = consoleUID()
+		if err != nil {
+			return "", func() {}, err
+		}
+		dir = sessionJobDir()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", func() {}, err
+		}
+		_ = os.Chown(dir, 0, 0)
+		_ = os.Chmod(dir, 0o755)
+	}
+	var id [8]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", func() {}, err
+	}
+	path := filepath.Join(dir, "consent-"+hex.EncodeToString(id[:])+".json")
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", func() {}, err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", func() {}, err
+	}
+	if uid != "" {
+		n, err := strconv.Atoi(uid)
+		if err != nil {
+			_ = os.Remove(path)
+			return "", func() {}, err
+		}
+		if err := os.Chown(path, n, -1); err != nil {
+			_ = os.Remove(path)
+			return "", func() {}, err
+		}
+	}
+	return path, func() { _ = os.Remove(path) }, nil
 }

@@ -48,7 +48,8 @@ tag.
   rebuilds the stage each image ships, so its `apk upgrade` runs every time;
   release images were already built without the cache. The workflow policy
   check requires this of any cached image build, and the production upgrade
-  runbook now builds without the cache for the same reason.
+  runbook now builds without the cache for the same reason
+  ([#404](https://github.com/openrmm-project/openrmm/pull/404)).
 
 ## [0.14.2] - 2026-12-16
 

@@ -32,6 +32,11 @@
    `apk upgrade`, whose result changes when Alpine publishes a fix while
    nothing it reads changes, so a cached copy outlives the fix until the base
    image's digest moves.
+10. An image build that uses the Actions cache (`type=gha`) gives
+    `cache-from` and `cache-to` a `scope` that names its `target`. Without
+    one every image shares the scope `buildkit`, and each export replaces
+    that scope's index: an image finds its build stages in the cache only
+    when it was the last image exported, and otherwise rebuilds them all.
 
 The parsing is line-based on purpose. The runner's Python has no YAML parser,
 and these workflows keep one layout: jobs at two spaces, steps at six.
@@ -68,6 +73,7 @@ PERMISSIONS_KEY = re.compile(r'^    permissions:')
 WITH_BLOCK = re.compile(r'^(\s*)(?:-\s+)?with:\s*(.*)$')
 WITH_KV = re.compile(r'^([A-Za-z0-9_-]+):\s*(.*)$')
 TAG_GUARD = "startsWith(github.ref, 'refs/tags/')"
+TEMPLATE = re.compile(r'^\$\{\{\s*(.*?)\s*\}\}$')
 DOCKER_RUN = re.compile(r'(?:^|[\s;&|(])docker\s+(?:container\s+)?run\s+(.*)$')
 DIGEST = re.compile(r'@sha256:[0-9a-f]{64}$')
 SHELL_VAR = re.compile(r'^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$')
@@ -315,17 +321,23 @@ def check(path):
 
     for job_name, job in jobs.items():
         for step in job['steps']:
-            # 9. A cached image build rebuilds the stage it ships.
             if not uses_of(step).startswith('docker/build-push-action@'):
                 continue
             inputs = with_inputs(step)
-            if not inputs.get('cache-from'):
-                continue
             target = inputs.get('target', '')
-            rebuilt = [stage.strip() for stage in inputs.get('no-cache-filters', '').split(',')]
-            if not target or target not in rebuilt:
-                report(step[0][0], f'{job_name} builds an image from a layer cache without rebuilding the stage it ships; '
-                                   'set `target` and name it in `no-cache-filters` (one line)')
+            # 9. A cached image build rebuilds the stage it ships.
+            if inputs.get('cache-from'):
+                rebuilt = [stage.strip() for stage in inputs.get('no-cache-filters', '').split(',')]
+                if not target or target not in rebuilt:
+                    report(step[0][0], f'{job_name} builds an image from a layer cache without rebuilding the stage it ships; '
+                                       'set `target` and name it in `no-cache-filters` (one line)')
+            # 10. One Actions cache scope per image.
+            target_name = TEMPLATE.sub(r'\1', target)
+            for key in ('cache-from', 'cache-to'):
+                value = inputs.get(key, '')
+                if 'type=gha' in value and ('scope=' not in value or target_name not in value):
+                    report(step[0][0], f'{job_name} {key} uses the Actions cache without a scope named after its target; '
+                                       "add one, e.g. format('type=gha,scope={0}', matrix.target)")
 
     for job_name, job in jobs.items():
         saves_go_cache = False

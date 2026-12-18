@@ -43,6 +43,12 @@ tag.
   nginx 1.27.5 and now use the same image as the release, and CI checks that
   each image is pinned the same way everywhere
   ([#403](https://github.com/openrmm-project/openrmm/pull/403)).
+- **Images built from `main` carry Alpine's current packages.** The image
+  workflow still takes the Go and console builds from its layer cache, but now
+  rebuilds the stage each image ships, so its `apk upgrade` runs every time;
+  release images were already built without the cache. The workflow policy
+  check requires this of any cached image build, and the production upgrade
+  runbook now builds without the cache for the same reason.
 
 ## [0.14.2] - 2026-12-16
 

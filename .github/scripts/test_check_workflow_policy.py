@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for check-workflow-policy.py rules 6, 7 and 8, run by CI next to it."""
+"""Tests for check-workflow-policy.py rules 6 to 9, run by CI next to it."""
 import importlib.util
 import pathlib
 import tempfile
@@ -153,6 +153,52 @@ class DockerRunImages(unittest.TestCase):
         for label, script in cases.items():
             with self.subTest(label):
                 self.assertEqual(problems(job('scan', run_step(script))), [])
+
+
+BRANCH_HEADER = """\
+on:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+"""
+
+
+def image_build(**inputs):
+    lines = ''.join(f'          {key}: {value}\n' for key, value in inputs.items())
+    return f'      - uses: docker/build-push-action@{SHA}\n        with:\n          context: .\n{lines}'
+
+
+class CachedImageBuilds(unittest.TestCase):
+    def found(self, **inputs):
+        return problems(job('images', image_build(**inputs)), header=BRANCH_HEADER)
+
+    def test_cache_without_rebuilding_the_shipped_stage(self):
+        # main's images.yml before the fix: the stage holding `apk upgrade`
+        # came from the cache.
+        for inputs in (
+            {'target': '${{ matrix.target }}', 'cache-from': 'type=gha'},
+            {'target': 'frontend', 'cache-from': 'type=gha', 'no-cache-filters': 'frontend-build'},
+            {'cache-from': 'type=gha', 'no-cache-filters': 'frontend'},
+        ):
+            with self.subTest(inputs=inputs):
+                found = self.found(**inputs)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn('images builds an image from a layer cache without rebuilding the stage it ships', found[0])
+
+    def test_shipped_stage_rebuilt(self):
+        for filters in ('${{ matrix.target }}', 'server-build, ${{ matrix.target }}'):
+            with self.subTest(filters=filters):
+                self.assertEqual(self.found(**{
+                    'target': '${{ matrix.target }}',
+                    'cache-from': "${{ !startsWith(github.ref, 'refs/tags/') && 'type=gha' || '' }}",
+                    'no-cache-filters': filters,
+                }), [])
+
+    def test_build_without_a_cache(self):
+        # release.yml's artifacts image: a fresh builder, nothing cached.
+        self.assertEqual(self.found(target='artifacts', push='true'), [])
+        self.assertEqual(self.found(target='artifacts', **{'cache-from': "''"}), [])
 
 
 class RepositoryWorkflows(unittest.TestCase):

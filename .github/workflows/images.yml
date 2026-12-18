@@ -108,6 +108,14 @@ jobs:
           no-cache: ${{ startsWith(github.ref, 'refs/tags/') }}
           cache-from: ${{ !startsWith(github.ref, 'refs/tags/') && 'type=gha' || '' }}
           cache-to: ${{ !startsWith(github.ref, 'refs/tags/') && 'type=gha,mode=max' || '' }}
+          # The stage the image ships is always rebuilt; only the build stages
+          # it copies from (the Go binary, the console bundle) come from the
+          # cache. Its `apk upgrade` gives a different answer whenever Alpine
+          # publishes a fix, but nothing it reads changes, so a cached copy
+          # would be kept until the base image's digest moved: `main` images
+          # kept a busybox that Alpine had already fixed. Rebuilding the stage
+          # costs seconds.
+          no-cache-filters: ${{ matrix.target }}
           provenance: true
           sbom: true
 

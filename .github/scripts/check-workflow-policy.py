@@ -27,6 +27,11 @@
    variable the same step sets, with its digest. A variable may instead take
    a command's output, when that command reads the reference from a file kept
    pinned in turn (a Compose file, .github/trivy/Dockerfile).
+9. An image build that reads a Docker layer cache (`cache-from`) rebuilds the
+   stage it ships: `no-cache-filters` names its `target`. That stage runs
+   `apk upgrade`, whose result changes when Alpine publishes a fix while
+   nothing it reads changes, so a cached copy outlives the fix until the base
+   image's digest moves.
 
 The parsing is line-based on purpose. The runner's Python has no YAML parser,
 and these workflows keep one layout: jobs at two spaces, steps at six.
@@ -307,6 +312,20 @@ def check(path):
                     problem = unpinned_image(image, values)
                     if problem:
                         report(n, f'{job_name} runs {problem}; pin it by digest (name:tag@sha256:...)')
+
+    for job_name, job in jobs.items():
+        for step in job['steps']:
+            # 9. A cached image build rebuilds the stage it ships.
+            if not uses_of(step).startswith('docker/build-push-action@'):
+                continue
+            inputs = with_inputs(step)
+            if not inputs.get('cache-from'):
+                continue
+            target = inputs.get('target', '')
+            rebuilt = [stage.strip() for stage in inputs.get('no-cache-filters', '').split(',')]
+            if not target or target not in rebuilt:
+                report(step[0][0], f'{job_name} builds an image from a layer cache without rebuilding the stage it ships; '
+                                   'set `target` and name it in `no-cache-filters` (one line)')
 
     for job_name, job in jobs.items():
         saves_go_cache = False

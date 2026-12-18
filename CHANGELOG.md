@@ -36,12 +36,20 @@ tag.
 
 ### Security
 
-- **The console image is built on nginx 1.30, on Alpine 3.24.** Its base,
-  `nginx:1.29-alpine`, has not been rebuilt since April, so the image relied on
-  `apk upgrade` for Alpine's fixes. On `main` that layer came from the build
-  cache, and the image kept a busybox with a HIGH advisory (CVE-2026-124747,
-  in `wget`'s FTP resume), which the image scan refused. nginx 1.30 is the
-  stable line that 1.29 became, pinned by digest like before
+- **The console image is built on nginx 1.30.9, on Alpine 3.24, and every pin
+  of it agrees.** Its base, `nginx:1.29-alpine`, has not been rebuilt since
+  April, so the image relied on `apk upgrade` for Alpine's fixes. On `main`
+  that layer came from the build cache, and the image kept a busybox with a
+  HIGH advisory (CVE-2026-124747, in `wget`'s FTP resume), which the image
+  scan refused. nginx 1.30 is the stable line that 1.29 became. The Compose
+  default for a build from source, `deploy/.env.example` and the `nginx -t`
+  checks in CI and the release had stayed on nginx 1.27.5 since July, so a
+  build from source ran another nginx than the release image; they now name
+  the same image, and `.github/scripts/check-image-pins.py` fails CI and the
+  release when one image is pinned two ways. A new CI job builds the stack
+  from source as `deploy/README-production.md` does, and checks that the
+  frontend runs the pinned nginx as uid 101, renders its configuration and
+  sends the console's security headers
   ([#403](https://github.com/openrmm-project/openrmm/pull/403)).
 
 ## [0.14.2] - 2026-12-16

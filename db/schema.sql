@@ -1664,3 +1664,7 @@ ALTER TABLE alert_events DROP CONSTRAINT IF EXISTS alert_events_type_valid;
 ALTER TABLE alert_events ADD CONSTRAINT alert_events_type_valid CHECK (
     event_type IN ('opened', 'occurrence', 'escalated', 'acknowledged',
                    'resolved', 'reopened', 'suppressed', 'unsuppressed', 'task_run'));
+
+-- Migration 052: pin AI chat conversations to the top of the sidebar.
+ALTER TABLE chat_sessions
+    ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;

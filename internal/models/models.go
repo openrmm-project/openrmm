@@ -442,9 +442,10 @@ type AuditEntry struct {
 
 // ChatSession groups a conversation with the AI.
 type ChatSession struct {
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	CreatedAt time.Time `json:"created_at"`
+	ID        string     `json:"id"`
+	Title     string     `json:"title"`
+	PinnedAt  *time.Time `json:"pinned_at,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
 }
 
 // ChatMessage is one message in a chat session. tool_calls / tool_call_id mirror

@@ -1400,9 +1400,10 @@ func (s *Store) ChatSessionOwner(ctx context.Context, id string) (string, error)
 	return *owner, err
 }
 
-// ListChatSessions returns a user's own conversations, newest first.
+// ListChatSessions returns a user's own conversations, pinned first (most
+// recently pinned on top), then newest unpinned.
 func (s *Store) ListChatSessions(ctx context.Context, owner string) ([]models.ChatSession, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, title, created_at FROM chat_sessions WHERE created_by=$1 ORDER BY created_at DESC`, owner)
+	rows, err := s.pool.Query(ctx, `SELECT id, title, pinned_at, created_at FROM chat_sessions WHERE created_by=$1 ORDER BY pinned_at DESC NULLS LAST, created_at DESC`, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -1410,12 +1411,45 @@ func (s *Store) ListChatSessions(ctx context.Context, owner string) ([]models.Ch
 	var out []models.ChatSession
 	for rows.Next() {
 		var c models.ChatSession
-		if err := rows.Scan(&c.ID, &c.Title, &c.CreatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.Title, &c.PinnedAt, &c.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// UpdateChatSession renames and/or pins or unpins a conversation. Only non-nil
+// fields are modified; re-pinning an already pinned conversation keeps its
+// existing pinned_at timestamp so its sidebar position stays stable.
+func (s *Store) UpdateChatSession(ctx context.Context, id string, title *string, pinned *bool) (*models.ChatSession, error) {
+	var sets []string
+	var args []any
+	if title != nil {
+		args = append(args, *title)
+		sets = append(sets, fmt.Sprintf("title=$%d", len(args)))
+	}
+	if pinned != nil {
+		if *pinned {
+			sets = append(sets, "pinned_at=COALESCE(pinned_at, now())")
+		} else {
+			sets = append(sets, "pinned_at=NULL")
+		}
+	}
+	if len(sets) == 0 {
+		return nil, errors.New("no fields to update")
+	}
+	args = append(args, id)
+	query := fmt.Sprintf("UPDATE chat_sessions SET %s WHERE id=$%d RETURNING id, title, pinned_at, created_at", strings.Join(sets, ", "), len(args))
+	var c models.ChatSession
+	err := s.pool.QueryRow(ctx, query, args...).Scan(&c.ID, &c.Title, &c.PinnedAt, &c.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
 }
 
 // DeleteChatSession removes a conversation and its messages (FK cascade).

@@ -276,6 +276,7 @@ apostrophe.
 |--------|------|------------|-------------|
 | GET | `/api/chat/sessions` | `ai_chat.use` | List conversations |
 | POST | `/api/chat/sessions` | `ai_chat.use` | Create a conversation `{ "title": "..." }` |
+| PATCH | `/api/chat/sessions/{id}` | `ai_chat.use` | Rename or pin/unpin a conversation owned by the caller `{ "title"?: "...", "pinned"?: bool }` |
 | GET | `/api/chat/sessions/{id}/messages` | `ai_chat.use` | Full message history |
 | DELETE | `/api/chat/sessions/{id}` | `ai_chat.use` | Delete a conversation owned by the caller |
 | POST | `/api/chat/sessions/{id}/messages` | `ai_chat.use` | Send a user message; runs the tool-calling loop |

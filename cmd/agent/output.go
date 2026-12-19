@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os/exec"
 	"strings"
 	"unicode/utf8"
@@ -119,12 +121,39 @@ const psUTF8Output = "try { [Console]::OutputEncoding = New-Object System.Text.U
 // "Instalação" in an event message arrived as "Instala\ufffd\ufffdo". Customer
 // scripts do not get this request: it also changes how PowerShell reads the
 // output of the programs a script runs, and a script parsing that could break.
+//
+// When the program fails, the error carries what it wrote to stderr (its last
+// stderrLimit bytes): "exit status 1" alone said nothing about why.
 func agentPowerShell(ctx context.Context, script string) (string, error) {
 	out, err := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", psUTF8Output+script).Output()
 	if err != nil {
-		return "", err
+		return "", withStderr(err)
 	}
 	return strings.TrimPrefix(decodeConsoleOutput(out), "\ufeff"), nil
+}
+
+// stderrLimit bounds the stderr text withStderr adds to an error.
+const stderrLimit = 800
+
+// withStderr adds a failed program's stderr, decoded and on one line, to its
+// error. exec's Output collects stderr into the *exec.ExitError.
+func withStderr(err error) error {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return err
+	}
+	msg := strings.Join(strings.Fields(strings.TrimPrefix(decodeConsoleOutput(exit.Stderr), "\ufeff")), " ")
+	if msg == "" {
+		return err
+	}
+	if len(msg) > stderrLimit {
+		cut := len(msg) - stderrLimit
+		for cut < len(msg) && !utf8.RuneStart(msg[cut]) {
+			cut++
+		}
+		msg = "…" + msg[cut:]
+	}
+	return fmt.Errorf("%w: %s", err, msg)
 }
 
 // truncateRunes caps output without splitting a character in half.

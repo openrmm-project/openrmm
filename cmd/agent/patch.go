@@ -360,27 +360,63 @@ func uniformResult(ids []string, ok bool, reboot bool, errMsg string) ([]protoco
 	return res, ok && reboot
 }
 
+// wuaInstallPS installs the requested updates through the Windows Update Agent
+// and prints one result per requested identifier as a JSON array. A failed
+// update says why, in a stable form the server can read:
+//
+//	wua install: Failed (result 4, hresult 0x80240022); download: Succeeded (result 2, hresult 0x00000000)
+//	wua search failed (hresult 0x8024402C): <the exception's message>
+//	not offered: Windows Update did not return this update (...)
+//
+// Result codes are the WUA OperationResultCode values (2 = succeeded). An
+// exception no longer fails the whole program with "exit status 1": it is
+// recorded, with its HResult and the stage it happened in, against every
+// update that has no result yet.
 const wuaInstallPS = `$ErrorActionPreference='Stop'
-$want = '__IDS__'.Split(',') | Where-Object { $_ }
-$s = New-Object -ComObject Microsoft.Update.Session
-$r = $s.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0")
-$coll = New-Object -ComObject Microsoft.Update.UpdateColl
-$map = @{}
-foreach ($u in $r.Updates) {
-  $id = if ($u.KBArticleIDs.Count) { "KB" + $u.KBArticleIDs.Item(0) } else { $u.Identity.UpdateID }
-  if ($want -contains $id) { [void]$coll.Add($u); $map[$u.Identity.UpdateID]=$id }
-}
-$results=@()
-if ($coll.Count -gt 0) {
-  $dl = $s.CreateUpdateDownloader(); $dl.Updates=$coll; [void]$dl.Download()
-  $inst = $s.CreateUpdateInstaller(); $inst.Updates=$coll; $ir=$inst.Install()
-  $reboot = $ir.RebootRequired
-  for ($i=0; $i -lt $coll.Count; $i++) {
-    $u=$coll.Item($i); $code=$ir.GetUpdateResult($i).ResultCode
-    $results += [pscustomobject]@{ identifier=$map[$u.Identity.UpdateID]; success=($code -eq 2); reboot=$reboot }
+$want = @('__IDS__'.Split(',') | Where-Object { $_ })
+$results = @()
+function Hx($h) { '0x{0:X8}' -f [int]$h }
+function Rc($c) { switch ([int]$c) { 0 {'NotStarted'} 1 {'InProgress'} 2 {'Succeeded'} 3 {'SucceededWithErrors'} 4 {'Failed'} 5 {'Aborted'} default {"code $c"} } }
+$stage = 'search'
+try {
+  $s = New-Object -ComObject Microsoft.Update.Session
+  $r = $s.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0")
+  $coll = New-Object -ComObject Microsoft.Update.UpdateColl
+  $map = @{}
+  foreach ($u in $r.Updates) {
+    $id = if ($u.KBArticleIDs.Count) { "KB" + $u.KBArticleIDs.Item(0) } else { $u.Identity.UpdateID }
+    if ($want -contains $id) { [void]$coll.Add($u); $map[$u.Identity.UpdateID]=$id }
+  }
+  foreach ($w in $want) {
+    if (-not ($map.Values -contains $w)) {
+      $results += [pscustomobject]@{ identifier=$w; success=$false; reboot=$false; error='not offered: Windows Update did not return this update (already installed, superseded or hidden)' }
+    }
+  }
+  if ($coll.Count -gt 0) {
+    $stage = 'download'
+    $dl = $s.CreateUpdateDownloader(); $dl.Updates=$coll; $dr = $dl.Download()
+    $stage = 'install'
+    $inst = $s.CreateUpdateInstaller(); $inst.Updates=$coll; $ir = $inst.Install()
+    $reboot = [bool]$ir.RebootRequired
+    for ($i=0; $i -lt $coll.Count; $i++) {
+      $u = $coll.Item($i); $x = $ir.GetUpdateResult($i); $d = $dr.GetUpdateResult($i)
+      $ok = ([int]$x.ResultCode -eq 2)
+      $e = ''
+      if (-not $ok) {
+        $e = "wua install: $(Rc $x.ResultCode) (result $([int]$x.ResultCode), hresult $(Hx $x.HResult)); download: $(Rc $d.ResultCode) (result $([int]$d.ResultCode), hresult $(Hx $d.HResult))"
+      }
+      $results += [pscustomobject]@{ identifier=$map[$u.Identity.UpdateID]; success=$ok; reboot=$reboot; error=$e }
+    }
+  }
+} catch {
+  $m = ($_.Exception.Message -replace '\s+', ' ').Trim()
+  $e = "wua $stage failed (hresult $(Hx $_.Exception.HResult)): $m"
+  $done = @($results | ForEach-Object { $_.identifier })
+  foreach ($w in $want) {
+    if (-not ($done -contains $w)) { $results += [pscustomobject]@{ identifier=$w; success=$false; reboot=$false; error=$e } }
   }
 }
-$results | ConvertTo-Json -Compress`
+ConvertTo-Json -InputObject @($results) -Compress`
 
 func installWindowsPatches(ctx context.Context, ids []string) ([]protocol.PatchResultItem, bool) {
 	ps := strings.Replace(wuaInstallPS, "__IDS__", strings.Join(ids, ","), 1)
@@ -388,10 +424,18 @@ func installWindowsPatches(ctx context.Context, ids []string) ([]protocol.PatchR
 	if err != nil {
 		return uniformResult(ids, false, false, "wua install failed: "+err.Error())
 	}
+	return parseWUAInstall(out, ids)
+}
+
+// wuaNoResult is the error of a requested update the install script printed no
+// result for.
+const wuaNoResult = "wua: no result for this update"
+
+// parseWUAInstall reads wuaInstallPS's output. Every requested identifier gets
+// a result: one the output leaves out is reported failed, so it never waits on
+// the server for a result that will not come.
+func parseWUAInstall(out string, ids []string) ([]protocol.PatchResultItem, bool) {
 	trimmed := strings.TrimSpace(out)
-	if trimmed == "" {
-		return nil, false
-	}
 	if strings.HasPrefix(trimmed, "{") {
 		trimmed = "[" + trimmed + "]"
 	}
@@ -399,21 +443,32 @@ func installWindowsPatches(ctx context.Context, ids []string) ([]protocol.PatchR
 		Identifier string
 		Success    bool
 		Reboot     bool
+		Error      string
 	}
-	if json.Unmarshal([]byte(trimmed), &arr) != nil {
+	if trimmed != "" && json.Unmarshal([]byte(trimmed), &arr) != nil {
 		return uniformResult(ids, false, false, "wua: bad result json")
 	}
 	var res []protocol.PatchResultItem
 	reboot := false
+	seen := map[string]bool{}
 	for _, r := range arr {
 		if r.Reboot {
 			reboot = true
 		}
 		item := protocol.PatchResultItem{Identifier: r.Identifier, Success: r.Success, RebootRequired: r.Reboot}
 		if !r.Success {
-			item.Error = "install failed"
+			item.Error = strings.TrimSpace(r.Error)
+			if item.Error == "" {
+				item.Error = "install failed"
+			}
 		}
+		seen[r.Identifier] = true
 		res = append(res, item)
+	}
+	for _, id := range ids {
+		if !seen[id] {
+			res = append(res, protocol.PatchResultItem{Identifier: id, Error: wuaNoResult})
+		}
 	}
 	return res, reboot
 }

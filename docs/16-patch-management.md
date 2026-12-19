@@ -22,6 +22,11 @@
    approved for that device, marks them installing, and sends an explicit
    `patch_install` list. An empty list never means "install everything".
 6. `patch_result` records each outcome and sets `reboot_pending` when needed.
+   Every requested identifier gets a result. On Windows a failure says why:
+   the install and download `ResultCode` and `HResult` of the update
+   (`wua install: Failed (result 4, hresult 0x80240022); download: ...`), the
+   stage and `HResult` of an exception (`wua search failed (hresult ...): ...`),
+   or `not offered: ...` when Windows Update no longer returns the update.
 7. A manual reboot is delayed 60 seconds. It refuses an active native/files/
    terminal session unless `force:true`; automatic policy reboot always waits
    until no such session is active.

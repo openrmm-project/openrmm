@@ -54,6 +54,20 @@ tag.
   ([#404](https://github.com/openrmm-project/openrmm/pull/404),
   [#405](https://github.com/openrmm-project/openrmm/pull/405)).
 
+### Fixed
+
+- **A failed Windows update says why.** The install script reported only
+  success or failure, so every failure arrived as `install failed`, and an
+  exception anywhere in the run failed the whole batch as `exit status 1`,
+  because the agent dropped PowerShell's stderr. Each update's error now
+  carries its install and download `ResultCode` and `HResult`; an exception is
+  recorded with its stage (search, download, install) and `HResult` against
+  every update without a result; an update Windows Update no longer offers is
+  reported as `not offered`, and one the script leaves out as failed, so no
+  requested update is left without a result. The agent's own PowerShell
+  programs now return their stderr with a failure. The detail travels in the
+  existing error text: no protocol change.
+
 ## [0.14.2] - 2026-12-16
 
 ### Changed

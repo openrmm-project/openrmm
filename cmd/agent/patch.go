@@ -368,7 +368,9 @@ func uniformResult(ids []string, ok bool, reboot bool, errMsg string) ([]protoco
 //	wua search failed (hresult 0x8024402C): <the exception's message>
 //	not offered: Windows Update did not return this update (...)
 //
-// Result codes are the WUA OperationResultCode values (2 = succeeded). An
+// Result codes are the WUA OperationResultCode values (2 = succeeded). The
+// licence terms of each requested update are accepted first: without that a
+// feature update is refused before it starts, with no HResult to report. An
 // exception no longer fails the whole program with "exit status 1": it is
 // recorded, with its HResult and the stage it happened in, against every
 // update that has no result yet.
@@ -385,7 +387,14 @@ try {
   $map = @{}
   foreach ($u in $r.Updates) {
     $id = if ($u.KBArticleIDs.Count) { "KB" + $u.KBArticleIDs.Item(0) } else { $u.Identity.UpdateID }
-    if ($want -contains $id) { [void]$coll.Add($u); $map[$u.Identity.UpdateID]=$id }
+    if ($want -contains $id) {
+      # Feature updates (e.g. a new Windows 11 version) carry licence terms. The
+      # installer refuses an update whose terms are not accepted, before it
+      # starts and without an HResult, so accept them for the updates a person
+      # or patch policy approved (this list), as WSUS does on approval.
+      if (-not $u.EulaAccepted) { $u.AcceptEula() }
+      [void]$coll.Add($u); $map[$u.Identity.UpdateID]=$id
+    }
   }
   foreach ($w in $want) {
     if (-not ($map.Values -contains $w)) {

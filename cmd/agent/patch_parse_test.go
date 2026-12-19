@@ -228,7 +228,7 @@ func TestParseWUAInstallShapes(t *testing.T) {
 
 func TestWUAInstallScriptReportsWhy(t *testing.T) {
 	for _, want := range []string{"GetUpdateResult($i)", "$dr.GetUpdateResult($i)", "hresult $(Hx $x.HResult)",
-		"not offered:", "} catch {", "wua $stage failed", "ConvertTo-Json -InputObject @($results)"} {
+		"not offered:", "} catch {", "if (-not $u.EulaAccepted) { $u.AcceptEula() }", "wua $stage failed", "ConvertTo-Json -InputObject @($results)"} {
 		if !strings.Contains(wuaInstallPS, want) {
 			t.Fatalf("install script is missing %q", want)
 		}

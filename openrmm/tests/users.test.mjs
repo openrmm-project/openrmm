@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import { transformSync } from 'esbuild';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -200,6 +202,20 @@ test('dropdown menus escape the overflow of the card they open from', async () =
   assert.match(dropdown, /addEventListener\('resize'/);
   // And a trigger near the bottom of the window has to open upward.
   assert.match(dropdown, /const up = /);
+  // Flip horizontally when opening toward the preferred side would clip.
+  assert.match(dropdown, /closest\?\.\('main'\)/);
+  assert.match(dropdown, /const alignRight = /);
+  assert.match(dropdown, /max-w-\[calc\(100vw-2rem\)\]/);
+});
+
+test('ColumnPicker flips to left-0 when near the left edge of main', async () => {
+  const reports = await readFile(path.join(root, 'src/screens-reports.jsx'), 'utf8');
+  const picker = reports.slice(reports.indexOf('function ColumnPicker('), reports.indexOf('function ReportsScreen('));
+  assert.match(picker, /closest\?\.\('main'\)/);
+  assert.match(picker, /leftSpace < 240 && rightSpace > leftSpace \? 'left' : 'right'/);
+  assert.match(picker, /menuAlign === 'left' \? 'left-0' : 'right-0'/);
+  assert.match(picker, /addEventListener\('resize', locate\)/);
+  assert.match(picker, /max-w-\[calc\(100vw-2rem\)\]/);
 });
 
 // The dialog and the state that drives it have to live in the same component;
@@ -215,4 +231,189 @@ test('the user disable confirmation lives in the panel that owns its state', asy
   const tokensPanel = source.slice(source.indexOf('function APITokensPanel('), source.indexOf('function SettingsScreen('));
   assert.doesNotMatch(tokensPanel, /confirmDisable/,
     'APITokensPanel must not reference the users panel state');
+});
+
+test('user creation validation helpers mirror backend password and email rules', async () => {
+  const source = await readFile(path.join(root, 'src/screens-rmm2.jsx'), 'utf8');
+  const start = source.indexOf('// Mirrors passwordProblem');
+  const end = source.indexOf('function UsersPanel(');
+  assert.ok(start > 0 && end > start, 'could not locate user validation helpers');
+  const sandbox = { t: (key) => key };
+  vm.createContext(sandbox);
+  vm.runInContext(source.slice(start, end), sandbox, { filename: 'user-validation.js' });
+  const { isCommonPassword, passwordChecks, passwordProblem, emailProblem } = sandbox;
+
+  assert.equal(passwordProblem(''), 'pw.enter');
+  assert.equal(passwordProblem('Ab!45678901'), 'pw.min');
+  assert.equal(passwordProblem('A!' + '😀'.repeat(9)), 'pw.min');
+  assert.equal(passwordProblem('A!' + '😀'.repeat(10)), '');
+  assert.equal(passwordProblem('alllowercase!1'), 'pw.upper');
+  assert.equal(passwordProblem('žlowercase123!'), 'pw.upper');
+  assert.equal(passwordProblem('Žlowercase123!'), '');
+  assert.equal(passwordProblem('Дlowercase123!'), '');
+  assert.equal(passwordProblem('NoSymbolHere12'), 'pw.symbol');
+  assert.equal(passwordProblem('Tech@Company1', 'tech@company1'), 'pw.notUsername');
+  assert.equal(passwordProblem('Tech@Company1', 'other@company1'), '');
+  assert.equal(passwordProblem('StrongPass!12'), '');
+
+  for (const common of ['passwordpassword', 'PasswordPassword', '123456789012', 'QWERTYUIOP12']) {
+    assert.equal(isCommonPassword(common), true, `expected common password: ${common}`);
+  }
+  assert.equal(isCommonPassword('StrongPass!12'), false);
+
+  assert.deepEqual(JSON.parse(JSON.stringify(passwordChecks('Short1'))), [
+    { key: 'min', label: 'pw.min', ok: false },
+    { key: 'upper', label: 'pw.reqUpper', ok: true },
+    { key: 'symbol', label: 'pw.reqSymbol', ok: false },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(passwordChecks('StrongPass!12').map((r) => r.ok))), [true, true, true]);
+
+  for (const ok of ['', '   ', 'ops@example.test', 'ops+alerts@example.test', '  ops@company.com.br  ']) {
+    assert.equal(emailProblem(ok), '', `expected valid/optional email: ${JSON.stringify(ok)}`);
+  }
+  for (const bad of [
+    'ops', 'ops@', '@example.com', 'ops@company', 'ops@a@example.test',
+    'Ops <ops@example.test>', 'ops@example.test\r\nBcc: attacker@evil.test',
+    'ops @example.test', '.ops@example.com', 'ops.@example.com', 'ops..a@example.com',
+    'ops@.example.com', 'ops@example.com.', 'ops@example..com',
+    'a'.repeat(65) + '@example.com', 'a@' + 'b'.repeat(250) + '.com',
+  ]) {
+    assert.equal(emailProblem(bad), 'users.invalidEmail', `expected invalid email: ${JSON.stringify(bad)}`);
+  }
+});
+
+test('create user modal shows readable inline feedback, checklist and server errors', async () => {
+  const source = await readFile(path.join(root, 'src/screens-rmm2.jsx'), 'utf8');
+  const usersPanel = source.slice(source.indexOf('function UsersPanel('), source.indexOf('function RolesPanel('));
+  const modal = usersPanel.slice(usersPanel.indexOf('<Modal open={creating}'), usersPanel.indexOf('</Modal>') + 8);
+
+  assert.doesNotMatch(modal, /\btext-faint\b/, 'create user modal feedback must not use low-contrast text-faint');
+  assert.match(modal, /role="alert"[^>]*border-bad\/30 bg-badsoft[^>]*text-bad/);
+  assert.match(modal, /aria-invalid=\{showUsernameErr\}/);
+  assert.match(modal, /aria-invalid=\{showPasswordErr\}/);
+  assert.match(modal, /aria-invalid=\{showEmailErr\}/);
+  assert.match(modal, /create-user-password-hint/);
+  assert.match(modal, /<PasswordRules id="create-user-password-hint" password=\{password\} username=\{trimmedUsername\} active=\{pwActive\} \/>/);
+  const scopePicker = source.slice(source.indexOf('function ScopePicker('));
+  assert.doesNotMatch(modal, /users\.selectScope/, 'ScopePicker already renders scope.mustSelect in text-bad');
+  assert.match(scopePicker, /text-bad[^"]*flex[^>]*><Icon name="alert" size=\{14\} className="mt-0\.5 shrink-0" \/>.*scope\.mustSelect/);
+  assert.match(scopePicker, /text-\[11\.5px\] text-muted">\{t\('scope\.union'\)\}/);
+  assert.match(modal, /if \(e\.key === 'Enter'\) create\(\);/);
+  assert.match(modal, /loading=\{createBusy\}/);
+  assert.match(modal, /disabled=\{[^}]*createBusy[^}]*usernameErr[^}]*pwErr[^}]*emailErr[^}]*scopeIncomplete\(scopeMode, scopes\)/);
+  assert.match(usersPanel, /username: trimmedUsername/);
+  assert.match(usersPanel, /setCreateError\(e\.message[\s\S]*?usersQ\.refetch\(\)/);
+});
+
+// The password rules component, run outside the browser: React.createElement
+// builds a plain tree that the assertions walk.
+async function passwordRules() {
+  const source = await readFile(path.join(root, 'src/screens-rmm2.jsx'), 'utf8');
+  const helpers = source.slice(source.indexOf('// Mirrors passwordProblem'), source.indexOf('function UsersPanel('));
+  const ui = source.slice(source.indexOf('// PasswordFieldLabel is'), source.indexOf('// ChangePasswordCard lets'));
+  assert.ok(helpers.length > 0 && ui.length > 0, 'could not locate the password helpers and components');
+  const { code } = transformSync(helpers + ui, { loader: 'jsx' });
+  const sandbox = {
+    React: { createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }) },
+    Icon: 'Icon',
+    t: (key) => key,
+    cx: (...parts) => parts.filter(Boolean).join(' '),
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(code, sandbox, { filename: 'password-rules.js' });
+  return sandbox;
+}
+const textOf = (node) => (node == null || node === false ? '' : typeof node !== 'object' ? String(node) : node.children.map(textOf).join(''));
+const items = (tree) => tree.children.filter((c) => c && c.type === 'li');
+
+test('the password rules stay grey until used, then tick or cross each rule', async () => {
+  const { PasswordRules, PasswordFieldLabel } = await passwordRules();
+
+  const idle = PasswordRules({ id: 'rules', password: '', active: false });
+  assert.equal(idle.props.id, 'rules');
+  assert.equal(idle.props['aria-live'], 'polite');
+  assert.deepEqual(items(idle).map((li) => li.props.className.includes('text-muted')), [true, true, true]);
+  assert.deepEqual(items(idle).map(textOf), ['pw.min', 'pw.reqUpper', 'pw.reqSymbol']);
+
+  const short = items(PasswordRules({ password: 'Short1', active: true }));
+  assert.deepEqual(short.map((li) => li.props.className.match(/text-(ok|bad)/)[1]), ['bad', 'ok', 'bad']);
+  assert.equal(textOf(short[0]), 'pw.min(6/12)');
+
+  const strong = items(PasswordRules({ password: 'StrongPass!12', active: true }));
+  assert.deepEqual(strong.map((li) => li.props.className.includes('text-ok')), [true, true, true]);
+  assert.equal(strong.length, 3, 'a password that breaks no rule shows no extra line');
+
+  const asUser = items(PasswordRules({ password: 'Tech@Company1', username: 'tech@company1', active: true }));
+  assert.equal(textOf(asUser[3]), 'pw.notUsername');
+  assert.equal(items(PasswordRules({ password: 'Tech@Company1', active: true })).length, 3,
+    'without a username (Change password, the reset screen) that rule cannot apply');
+  assert.equal(textOf(items(PasswordRules({ password: 'PasswordPassword', active: true }))[3]), 'pw.common');
+
+  assert.match(textOf(PasswordFieldLabel({ children: 'label', met: true })), /pw\.ok/);
+  assert.doesNotMatch(textOf(PasswordFieldLabel({ children: 'label', met: false })), /pw\.ok/);
+});
+
+// Change password and the signed-out reset screen are held to the same rules
+// as a new account. Checking only the length let a password the server
+// refuses through, and the error came back in English after the click.
+test('changing or resetting a password lists the rules and marks the fields invalid', async () => {
+  const rmm2 = await readFile(path.join(root, 'src/screens-rmm2.jsx'), 'utf8');
+  const app = await readFile(path.join(root, 'src/app.jsx'), 'utf8');
+  const change = rmm2.slice(rmm2.indexOf('function ChangePasswordCard('), rmm2.indexOf('function TwoFactorCard('));
+  const reset = app.slice(app.indexOf('function ResetPasswordScreen('), app.indexOf('function VerifyEmailScreen('));
+  assert.ok(change.length > 0 && reset.length > 0, 'could not locate the password forms');
+
+  assert.match(change, /const nextErr = passwordProblem\(next\);/);
+  assert.match(change, /const canSubmit = cur && !nextErr && next === confirm && !busy;/);
+  assert.match(change, /<PasswordRules id="change-password-rules" password=\{next\} active=\{nextActive\} \/>/);
+  assert.match(change, /aria-invalid=\{!!nextErr && nextActive\} aria-describedby="change-password-rules"/);
+  assert.match(change, /aria-invalid=\{mismatch\}/);
+  assert.match(change, /id="change-password-mismatch"[^>]*text-bad/);
+
+  assert.match(reset, /const \{ passwordProblem, PasswordFieldLabel, PasswordRules \} = window;/);
+  assert.match(reset, /const canSubmit = !problem && password === confirm && !busy;/);
+  assert.match(reset, /<PasswordRules id="reset-password-rules" password=\{password\} active=\{active\} \/>/);
+  assert.match(reset, /aria-invalid=\{!!problem && active\} aria-describedby="reset-password-rules"/);
+  assert.match(reset, /aria-invalid=\{mismatch\}/);
+  assert.match(reset, /id="reset-password-mismatch"[^>]*text-bad/);
+  for (const exported of ['passwordProblem', 'PasswordFieldLabel', 'PasswordRules']) {
+    assert.match(rmm2, new RegExp(`^window\\.${exported} = ${exported};$`, 'm'), `${exported} must reach app.jsx`);
+  }
+
+  // An empty field is not an error, even after leaving it: red needs something typed.
+  assert.match(change, /const nextActive = next\.length > 0;/);
+  assert.match(reset, /const active = password\.length > 0;/);
+  const usersPanel = rmm2.slice(rmm2.indexOf('function UsersPanel('), rmm2.indexOf('function RolesPanel('));
+  assert.doesNotMatch(usersPanel, /touchCreate\('password'\)/, 'leaving an empty password field must not turn it red');
+  assert.match(usersPanel, /const pwActive = password\.length > 0 \|\| createTouched\.password;/);
+  for (const [name, form] of [['Change password', change], ['reset screen', reset]]) {
+    assert.doesNotMatch(form, /[Tt]ouched/, `${name} must not turn an empty field red on blur`);
+    assert.doesNotMatch(form, /length >= 12/, `${name} must check every rule, not only the length`);
+    // Input ignores a border-bad class (Tailwind emits border-line2 after it);
+    // aria-invalid is what turns the border red.
+    assert.doesNotMatch(form, /'border-bad'/, `${name} must mark errors with aria-invalid`);
+    assert.doesNotMatch(form, /\bhint=/, `${name} must not show its errors as a faint Field hint`);
+  }
+});
+
+test('editing a user email checks the address before saving', async () => {
+  const source = await readFile(path.join(root, 'src/screens-rmm2.jsx'), 'utf8');
+  const usersPanel = source.slice(source.indexOf('function UsersPanel('), source.indexOf('function RolesPanel('));
+  const start = usersPanel.indexOf('<Modal open={!!editEmail}');
+  const modal = usersPanel.slice(start, usersPanel.indexOf('</Modal>', start) + 8);
+  assert.ok(start > 0, 'could not locate the edit email modal');
+
+  // Same rules as the create form; the user's own address is not "taken".
+  assert.match(usersPanel, /const editEmailErr = editEmailChanged \? \(emailProblem\(editEmailValue\) \|\| \(editEmailTaken \? t\('users\.emailTaken'\) : ''\)\) : '';/);
+  // An address the user already has is never flagged, even one the console's
+  // stricter check would refuse: saving it unchanged must not be blocked.
+  assert.match(usersPanel, /const editEmailChanged = !!editEmail && editEmailValue\.toLowerCase\(\) !== \(editEmail\.user\?\.email \|\| ''\)\.toLowerCase\(\);/);
+  assert.match(usersPanel, /users\.some\(\(u\) => u\.id !== editEmail\.user\.id && \(u\.email \|\| ''\)\.toLowerCase\(\) === editEmailValue\.toLowerCase\(\)\)/);
+  assert.match(usersPanel, /const saveEmail = async \(\) => \{\s*if \(!editEmail \|\| emailBusy\) return;\s*if \(editEmailErr\) \{ setEditEmail\(\(s\) => \(\{ \.\.\.s, touched: true \}\)\); return; \}/);
+
+  assert.match(modal, /aria-invalid=\{showEditEmailErr\} aria-describedby="edit-user-email-hint"/);
+  assert.match(modal, /id="edit-user-email-hint"[^>]*showEditEmailErr \? 'flex items-center gap-1\.5 text-bad' : 'text-muted'/);
+  assert.match(modal, /showEditEmailErr \? editEmailErr : t\('users\.emailResetHint'\)/);
+  assert.match(modal, /disabled=\{emailBusy \|\| showEditEmailErr\}/);
+  assert.doesNotMatch(modal, /\btext-faint\b/);
 });

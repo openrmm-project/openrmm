@@ -15,7 +15,7 @@ import (
 // PowerShell run that did not ask for ConstrainedLanguage is in it anyway when
 // the agent runs as SYSTEM, though not for an administrator. This reports what
 // PowerShell sees, in a sandboxed run and in an elevated one, and never fails.
-func TestDiagnosticLanguageModeAsSystem(t *testing.T) {
+func TestDiagnosticSandboxLanguageModeAsSystem(t *testing.T) {
 	if !runningAsLocalSystem() {
 		t.Skip("diagnostic for the agent running as SYSTEM")
 	}

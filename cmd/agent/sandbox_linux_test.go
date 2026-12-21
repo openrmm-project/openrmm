@@ -154,10 +154,12 @@ func TestSandboxedLinuxNetworkNoneFailClosedAndRootIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	secretFile := filepath.Join(stateDir, "state.json")
-	if err := os.WriteFile(secretFile, []byte(`{"token":"secret-agent-token"}`), 0o644); err != nil {
+	// As the agent writes it (writeDurableFile), and hardened as it hardens it:
+	// by the path of the state file.
+	if err := os.WriteFile(secretFile, []byte(`{"token":"secret-agent-token"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	hardenStateDir(stateDir)
+	hardenStateDir(secretFile)
 
 	script := `set -u
 echo "UID=$(id -u)"
@@ -166,7 +168,10 @@ if cat "` + secretFile + `" >/dev/null 2>&1; then
 else
   echo "STATEDIR=DENIED"
 fi
-ifaces=$(ls /sys/class/net 2>/dev/null | tr '\n' ',' || true)
+# /proc/net/dev follows the network namespace of the reader. /sys/class/net does
+# not: it lists the namespace sysfs was mounted in, so it names the host's
+# interfaces from inside a fresh namespace.
+ifaces=$(sed -n '3,$p' /proc/net/dev 2>/dev/null | cut -d: -f1 | tr -d ' ' | tr '\n' ',' || true)
 echo "IFACES=$ifaces"
 `
 	code, stdout, stderr := runScriptSpec(ctx, scriptSpec{

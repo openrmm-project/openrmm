@@ -33,10 +33,14 @@ func TestSandboxAsRootCannotReadStateWriteSystemPathsEscalateOrLeaveOrphans(t *t
 		t.Fatal(err)
 	}
 	stateFile := filepath.Join(stateDir, "state.json")
-	if err := os.WriteFile(stateFile, []byte(`{"token":"secret-agent-token"}`), 0o644); err != nil {
+	// As the agent writes it (writeDurableFile: 0600), and hardened as it hardens
+	// it: by the path of the state file. The directory is 0700 on Linux and 0711
+	// on macOS, where the console user's sidecar has to traverse it, so on macOS
+	// it is the file's own mode that keeps a sandboxed run out.
+	if err := os.WriteFile(stateFile, []byte(`{"token":"secret-agent-token"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	hardenStateDir(stateDir)
+	hardenStateDir(stateFile)
 
 	// A directory only root may write to, standing for the system's own.
 	rootOnly := filepath.Join(t.TempDir(), "system")

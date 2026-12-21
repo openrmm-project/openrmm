@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -372,5 +375,63 @@ func TestDecodeCustomLogoBounds(t *testing.T) {
 		if (img != nil) != tc.ok {
 			t.Errorf("%dx%d: want accepted=%v", tc.w, tc.h, tc.ok)
 		}
+	}
+}
+
+// Only a session that went through the approval gets the button. Pressing it
+// stops the viewer's input at once, and pressing it again changes nothing.
+func TestEndSessionFunc(t *testing.T) {
+	errc := make(chan error, 1)
+	if endSessionFunc(newFakeWSConn(), errc) != nil {
+		t.Fatal("a session without approval got an End session button")
+	}
+	fake := newFakeWSConn()
+	gated := newGatedWSConn(fake)
+	defer gated.Close()
+	gated.enableForwarding()
+	end := endSessionFunc(gated, errc)
+	if end == nil {
+		t.Fatal("an approved session has no End session button")
+	}
+	end()
+	end()
+	if err := <-errc; !errors.Is(err, errEndedByUser) {
+		t.Fatalf("session result = %v, want errEndedByUser", err)
+	}
+	fake.in <- wsFrame{mt: websocket.TextMessage, b: []byte(`{"t":"m","x":0.5,"y":0.5}`)}
+	select {
+	case f := <-gated.frames:
+		t.Fatalf("input got through after the user ended the session: %s", f.b)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestCloseEndedByUserSendsTheReason(t *testing.T) {
+	got := make(chan error, 1)
+	up := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _, err = c.ReadMessage()
+		got <- err
+	}))
+	defer srv.Close()
+	raw, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	gated := newGatedWSConn(raw)
+	defer gated.Close()
+	start := time.Now()
+	closeEndedByUser(raw, gated)
+	if err := <-got; !websocket.IsCloseError(err, models.RemoteCloseEndedByUser) {
+		t.Fatalf("the server got %v, want close code %d", err, models.RemoteCloseEndedByUser)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("waited %s after the server hung up", took)
 	}
 }

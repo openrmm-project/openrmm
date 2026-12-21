@@ -2372,6 +2372,7 @@
   'audit.action.remote.approval.proposal.approve': '원격 접속 승인 제안 승인됨',
   'audit.action.remote.approval.proposal.reject': '원격 접속 승인 제안 거부됨',
   'audit.action.remote.consent': '원격 접속 승인 응답',
+  'audit.action.remote.ended_by_user': '사용자가 원격 세션 종료',
   'audit.action.config.remote_logo.update': '원격 세션 채팅 로고 업데이트됨',
   'audit.action.config.remote_logo.delete': '원격 세션 채팅 로고 초기화됨',
   'cfg.showTechnicianName': '원격 세션 채팅에 기술자 이름 표시',
@@ -2434,5 +2435,7 @@
   'viewer.approvalNoUserBody': '원격 접속을 승인할 로그인된 사용자가 없습니다.',
   'viewer.approvalUnsupportedTitle': '원격 승인을 위해 업데이트 필요',
   'viewer.approvalAgentUpdate': '승인이 필요한 원격 세션을 시작하기 전에 이 장치의 에이전트와 원격 모듈을 업데이트하세요.',
+  'viewer.approvalEndedTitle': '사용자가 세션을 종료했습니다',
+  'viewer.approvalEndedBody': '{host}의 사용자가 이 원격 세션을 종료했습니다.',
   'viewer.approvalRetry': '다시 요청',
 };

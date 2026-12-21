@@ -2427,6 +2427,7 @@
   'audit.action.remote.approval.proposal.approve': 'リモートアクセス承認ポリシーの提案を承認',
   'audit.action.remote.approval.proposal.reject': 'リモートアクセス承認ポリシーの提案を却下',
   'audit.action.remote.consent': 'リモートアクセス承認の応答',
+  'audit.action.remote.ended_by_user': 'ユーザーによるリモートセッションの終了',
   'audit.action.config.remote_logo.update': 'リモートチャットロゴを更新',
   'audit.action.config.remote_logo.delete': 'リモートチャットロゴをリセット',
   'cfg.showTechnicianName': 'リモートセッションチャットで担当者名を表示する',
@@ -2489,5 +2490,7 @@
   'viewer.approvalNoUserBody': 'リモートアクセスを承認できるサインイン済みユーザーがいません。',
   'viewer.approvalUnsupportedTitle': 'リモート承認には更新が必要です',
   'viewer.approvalAgentUpdate': '承認必須セッションを開始する前に、このデバイスのエージェントとリモートモジュールを更新してください。',
+  'viewer.approvalEndedTitle': 'ユーザーがセッションを終了しました',
+  'viewer.approvalEndedBody': '{host} のユーザーがこのリモートセッションを終了しました。',
   'viewer.approvalRetry': '再リクエスト',
 };

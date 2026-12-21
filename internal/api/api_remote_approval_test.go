@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
 
 	"github.com/p1ngu/rmm/internal/ai"
 	"github.com/p1ngu/rmm/internal/auth"
@@ -24,6 +25,7 @@ import (
 	"github.com/p1ngu/rmm/internal/hub"
 	"github.com/p1ngu/rmm/internal/jobs"
 	"github.com/p1ngu/rmm/internal/models"
+	"github.com/p1ngu/rmm/internal/protocol"
 	"github.com/p1ngu/rmm/internal/remote"
 	"github.com/p1ngu/rmm/internal/store"
 )
@@ -861,6 +863,62 @@ func TestRemoteApprovalAndBrandingE2EPostgres(t *testing.T) {
 	router.ServeHTTP(delRec, delReq)
 	if delRec.Code != http.StatusOK {
 		t.Fatalf("DELETE remote-logo = %d: %s", delRec.Code, delRec.Body.String())
+	}
+
+	// The person at the device ends an approved session: the technician's
+	// viewer learns why, and the audit records it once.
+	if rr := doJSON(http.MethodPut, "/api/devices/"+ag.ID+"/remote-approval", adminTok, map[string]any{"required": true}); rr.Code != http.StatusOK {
+		t.Fatalf("require approval = %d: %s", rr.Code, rr.Body.String())
+	}
+	_, tech2Tok := mkUser(models.RoleTech)
+	rr = doJSON(http.MethodPost, "/api/devices/"+ag.ID+"/remote", tech2Tok, map[string]any{"provider": "native", "viewer_key": viewPub})
+	var ended models.RemoteSession
+	if err := json.Unmarshal(rr.Body.Bytes(), &ended); rr.Code != http.StatusCreated || err != nil || !ended.RequireApproval {
+		t.Fatalf("remote start = %d: %s", rr.Code, rr.Body.String())
+	}
+	agentTicket := ""
+	for agentTicket == "" {
+		select {
+		case raw := <-ch:
+			var env protocol.Envelope
+			var msg protocol.RemoteStartMsg
+			if json.Unmarshal(raw, &env) == nil && env.Type == protocol.MsgRemoteStart && json.Unmarshal(env.Data, &msg) == nil && msg.SessionID == ended.ID {
+				agentTicket = msg.AgentTicket
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the agent never got the remote start")
+		}
+	}
+	ts := httptest.NewServer(router)
+	defer ts.Close()
+	relayURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/remote?session=" + ended.ID + "&role="
+	viewerDialer := websocket.Dialer{Subprotocols: []string{relaySubprotocol, "rmm-ticket." + ended.ViewerTicket, "rmm-auth." + tech2Tok}}
+	viewerWS, _, err := viewerDialer.Dial(relayURL+"viewer", http.Header{"Origin": []string{ts.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer viewerWS.Close()
+	agentWS, _, err := websocket.DefaultDialer.Dial(relayURL+"agent", http.Header{"Authorization": []string{"Remote-Agent " + agentTicket}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agentWS.Close()
+	if err := agentWS.WriteControl(websocket.CloseMessage,
+		websocket.FormatCloseMessage(models.RemoteCloseEndedByUser, "ended_by_user"), time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	_ = viewerWS.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, _, err := viewerWS.ReadMessage(); !websocket.IsCloseError(err, models.RemoteCloseEndedByUser) {
+		t.Fatalf("the viewer got %v, want close code %d", err, models.RemoteCloseEndedByUser)
+	}
+	entries = nil
+	for deadline := time.Now().Add(5 * time.Second); len(entries) == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if entries, _, err = st.ListAudit(ctx, store.AuditFilter{Action: "remote.ended_by_user", Target: ag.ID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(entries) != 1 || !strings.Contains(string(entries[0].Detail), ended.ID) {
+		t.Fatalf("audit entries for the ended session = %+v, want one naming it", entries)
 	}
 }
 

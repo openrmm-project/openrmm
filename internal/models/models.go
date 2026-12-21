@@ -80,6 +80,12 @@ const (
 	RemoteConsentUnsupported = "unsupported"
 )
 
+// RemoteCloseEndedByUser is the WebSocket code an endpoint closes the relay
+// with when the person at the device ends an approval-gated session. It travels
+// outside the end-to-end encryption, so the server can audit it and tell the
+// viewer.
+const RemoteCloseEndedByUser = 4414
+
 // ValidRemoteConsentDecision reports whether decision is a known consent outcome.
 func ValidRemoteConsentDecision(decision string) bool {
 	switch decision {

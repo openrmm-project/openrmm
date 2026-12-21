@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"image"
 	"log"
 	"os"
@@ -75,6 +76,46 @@ func (g *gatedWSConn) signalCancel() {
 
 func (g *gatedWSConn) enableForwarding() {
 	g.forwarding.Store(true)
+}
+
+// errEndedByUser is the session's result when the person at the device presses
+// "End session".
+var errEndedByUser = errors.New("the user ended the session")
+
+// errInputLockRefused: in a session the user approved, the technician may not
+// lock their keyboard and mouse, or they could not press "End session".
+var errInputLockRefused = errors.New("the input lock is not available in sessions the user approved")
+
+// endSessionFunc is what the pill's "End session" button runs. It is nil, and
+// the pill has no button, unless the session went through the user's approval.
+func endSessionFunc(conn e2e.WSConn, errc chan<- error) func() {
+	g, ok := conn.(*gatedWSConn)
+	if !ok {
+		return nil
+	}
+	return func() {
+		g.forwarding.Store(false) // nothing more from the viewer gets through
+		select {
+		case errc <- errEndedByUser:
+		default: // already ending
+		}
+	}
+}
+
+// closeEndedByUser tells the server why the session is over, then waits for it
+// to hang up: closing first could discard the reason along with unread input.
+func closeEndedByUser(raw *websocket.Conn, conn e2e.WSConn) {
+	g, ok := conn.(*gatedWSConn)
+	if !ok {
+		return
+	}
+	log.Printf("rmm-remote: the user ended the session")
+	_ = raw.WriteControl(websocket.CloseMessage,
+		websocket.FormatCloseMessage(models.RemoteCloseEndedByUser, "ended_by_user"), time.Now().Add(2*time.Second))
+	select {
+	case <-g.cancel: // the read loop saw the connection close
+	case <-time.After(2 * time.Second):
+	}
 }
 
 func (g *gatedWSConn) readLoop() {

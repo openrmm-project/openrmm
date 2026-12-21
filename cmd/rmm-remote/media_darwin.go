@@ -457,7 +457,7 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 		}
 	}
 	if opts.banner {
-		openMacBanner(sessionBannerText)
+		openMacBanner(sessionBannerText, endSessionFunc(conn, errc))
 		defer closeMacBanner()
 	}
 	if opts.chat {

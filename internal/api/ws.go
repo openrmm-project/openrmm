@@ -626,10 +626,25 @@ func (s *Server) handleRelayWS(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if err := s.relay.Join(sess.ID, sess.AgentID, role, conn); err != nil {
+	err = s.relay.Join(sess.ID, sess.AgentID, role, conn)
+	if err != nil {
 		log.Printf("remote relay session=%s role=%s rejected: %v", sess.ID, role, err)
 	}
 	_ = s.store.SetRemoteSessionStatus(context.Background(), sess.ID, "ended")
+	if sess.RequireApproval && websocket.IsCloseError(err, remote.CloseEndedByUser) {
+		s.auditEndedByUser(context.Background(), sess)
+	}
+}
+
+// auditEndedByUser records that the person at the device ended a session they
+// had approved.
+func (s *Server) auditEndedByUser(ctx context.Context, sess *models.RemoteSession) {
+	host := ""
+	if ag, err := s.store.GetAgent(ctx, sess.AgentID); err == nil && ag != nil {
+		host = ag.Hostname
+	}
+	detail, _ := json.Marshal(map[string]any{"session": sess.ID, "host": host, "requester": sess.CreatedBy})
+	_ = s.store.AddAudit(ctx, sess.CreatedBy, "remote.ended_by_user", sess.AgentID, detail)
 }
 
 func relayTicket(r *http.Request, role string) string {

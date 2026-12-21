@@ -136,6 +136,13 @@ test('RemoteViewer wires consent_pending, consent_result, consent_cancel, and ag
   assert.match(devicesSrc, /remote_approval_agent_update_required/);
   assert.match(devicesSrc, /approvalTerminalRef\.current/);
   assert.match(devicesSrc, /if \(approvalPendingRef\.current\)/);
+  // A session the user ended is terminal: the reconnect below it must not run.
+  const ended = devicesSrc.indexOf('ev.code === 4414');
+  assert.ok(ended > 0 && devicesSrc.indexOf('retries++ < 40', ended) > ended);
+  assert.match(devicesSrc.slice(ended, devicesSrc.indexOf('\n', ended)), /approvalTerminalRef\.current = true;.*state: 'ended'.*return;/);
+  // The user must stay able to press "End session", so no input lock here.
+  assert.match(devicesSrc, /setApprovalGated\(awaiting\);/);
+  assert.match(devicesSrc, /\{canLock && !approvalGated && <Button[^\n]*lockinput/);
   assert.match(devicesSrc, /if \(approvalBlockedRef\.current \|\| typing\(\)\) return;/);
   assert.match(devicesSrc, /clearReconnect\(\)/);
 });

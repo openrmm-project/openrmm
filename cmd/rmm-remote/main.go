@@ -27,6 +27,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"image"
@@ -160,7 +161,11 @@ func main() {
 			}
 			sessionConn = nextConn
 		}
-		return run(sessionConn, opts)
+		err := run(sessionConn, opts)
+		if errors.Is(err, errEndedByUser) {
+			closeEndedByUser(rawConn, sessionConn)
+		}
+		return err
 	}); err != nil {
 		log.Printf("rmm-remote: session ended: %v", err)
 	}

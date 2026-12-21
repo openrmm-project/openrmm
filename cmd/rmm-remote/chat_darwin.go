@@ -10,7 +10,7 @@ void rmmUIStop(void);
 void rmmChatOpen(const char *selfName, const char *techName, const char *title, const char *company, const void *logoData, int logoLen);
 void rmmChatAppend(const char *text, int role);
 void rmmChatClose(void);
-void rmmBannerOpen(const char *text);
+void rmmBannerOpen(const char *text, const char *endText);
 void rmmBannerClose(void);
 void rmmApprovalPrompt(const char *title, const char *message, const char *company, const void *logoData, int logoLen, int timeoutSec);
 void rmmApprovalCancel(void);
@@ -68,10 +68,34 @@ func openMacChat(send func(string), account, techName, title, company string, lo
 	C.rmmChatOpen(cSelf, cTech, cTitle, cCompany, logoPtr, C.int(len(logoPNG)))
 }
 
-func openMacBanner(text string) {
+var macBanner struct {
+	sync.Mutex
+	end func()
+}
+
+// openMacBanner shows the pill. With end set it has an "End session" button.
+func openMacBanner(text string, end func()) {
+	macBanner.Lock()
+	macBanner.end = end
+	macBanner.Unlock()
 	c := C.CString(text)
 	defer C.free(unsafe.Pointer(c))
-	C.rmmBannerOpen(c)
+	var cEnd *C.char
+	if end != nil {
+		cEnd = C.CString(sessionEndText)
+		defer C.free(unsafe.Pointer(cEnd))
+	}
+	C.rmmBannerOpen(c, cEnd)
+}
+
+//export rmmBannerEnd
+func rmmBannerEnd() {
+	macBanner.Lock()
+	end := macBanner.end
+	macBanner.Unlock()
+	if end != nil {
+		end()
+	}
 }
 
 func closeMacBanner() {

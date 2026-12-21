@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -95,6 +96,29 @@ func TestInputLockDuringApproval(t *testing.T) {
 		t.Fatal("the input lock was taken while an approval prompt was open")
 	case <-time.After(200 * time.Millisecond):
 	}
+}
+
+// In a session the user approved, the lock is refused and the viewer is told;
+// releasing still works.
+func TestInputLockRefusedAfterApproval(t *testing.T) {
+	s := &session{out: make(chan wsMsg, 4), done: make(chan struct{}), inputCh: make(chan []byte),
+		approvalGuard: newApprovalLockGuard(t.TempDir()), requireApproval: true}
+	defer close(s.done)
+	s.onMessage(websocket.TextMessage, []byte(`{"t":"lockinput","enable":true}`))
+	var ack struct {
+		T       string `json:"t"`
+		Enabled bool   `json:"enabled"`
+		Err     string `json:"err"`
+	}
+	if err := json.Unmarshal((<-s.out).data, &ack); err != nil || ack.T != "inputlocked" || ack.Enabled || ack.Err == "" {
+		t.Fatalf("answer to the lock = %+v err=%v, want a refusal", ack, err)
+	}
+	if s.lockWanted.Load() {
+		t.Fatal("the technician locked the input of a user who approved the session")
+	}
+	s.lockWanted.Store(true)
+	s.onMessage(websocket.TextMessage, []byte(`{"t":"lockinput","enable":false}`))
+	waitChat(t, "released input lock", func() bool { return !s.lockWanted.Load() })
 }
 
 func stopTestChat(t *testing.T, cw *chatWindow) {

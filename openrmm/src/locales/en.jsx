@@ -2440,6 +2440,7 @@
   'audit.action.remote.approval.proposal.approve': 'Remote access approval proposal approved',
   'audit.action.remote.approval.proposal.reject': 'Remote access approval proposal rejected',
   'audit.action.remote.consent': 'Remote access approval response',
+  'audit.action.remote.ended_by_user': 'Remote session ended by the user',
   'audit.action.config.remote_logo.update': 'Remote session chat logo updated',
   'audit.action.config.remote_logo.delete': 'Remote session chat logo reset',
   'cfg.showTechnicianName': 'Require technician name in remote session chat',
@@ -2502,5 +2503,7 @@
   'viewer.approvalNoUserBody': 'No user is signed in to approve remote access.',
   'viewer.approvalUnsupportedTitle': 'Update required for remote approval',
   'viewer.approvalAgentUpdate': 'Update the agent and remote module on this device before starting an approval-gated remote session.',
+  'viewer.approvalEndedTitle': 'Session ended by the user',
+  'viewer.approvalEndedBody': 'The user on {host} ended this remote session.',
   'viewer.approvalRetry': 'Request again',
 };

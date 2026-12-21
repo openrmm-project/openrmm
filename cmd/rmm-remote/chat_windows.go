@@ -149,6 +149,7 @@ const (
 	wmKeyDown     = 0x0100
 	wmChar        = 0x0102
 	wmLButtonDown = 0x0201
+	wmLButtonUp   = 0x0202
 	wmApp         = 0x8000
 
 	enSetFocus  = 0x0100

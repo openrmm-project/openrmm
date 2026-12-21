@@ -2372,6 +2372,7 @@
   'audit.action.remote.approval.proposal.approve': 'Cadangan kelulusan akses jauh diluluskan',
   'audit.action.remote.approval.proposal.reject': 'Cadangan kelulusan akses jauh ditolak',
   'audit.action.remote.consent': 'Respons kelulusan akses jauh',
+  'audit.action.remote.ended_by_user': 'Sesi jauh ditamatkan oleh pengguna',
   'audit.action.config.remote_logo.update': 'Logo sembang sesi jauh dikemas kini',
   'audit.action.config.remote_logo.delete': 'Logo sembang sesi jauh ditetapkan semula',
   'cfg.showTechnicianName': 'Wajibkan nama juruteknik dalam sembang sesi jauh',
@@ -2434,5 +2435,7 @@
   'viewer.approvalNoUserBody': 'Tiada pengguna log masuk untuk meluluskan akses jauh.',
   'viewer.approvalUnsupportedTitle': 'Kemas kini diperlukan untuk kelulusan jauh',
   'viewer.approvalAgentUpdate': 'Kemas kini ejen dan modul jauh pada peranti ini sebelum memulakan sesi jauh yang memerlukan kelulusan.',
+  'viewer.approvalEndedTitle': 'Sesi ditamatkan oleh pengguna',
+  'viewer.approvalEndedBody': 'Pengguna pada {host} menamatkan sesi jauh ini.',
   'viewer.approvalRetry': 'Minta semula',
 };

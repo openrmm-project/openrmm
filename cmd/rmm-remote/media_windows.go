@@ -450,6 +450,9 @@ type session struct {
 	approvalGuard *approvalLockGuard // suppresses input while any approval prompt is open
 	allowFiles    bool
 	clipboard     bool
+	// requireApproval: the user approved this session, so the technician may
+	// not lock their input.
+	requireApproval bool
 }
 
 func (s *session) send(mt int, data []byte) {
@@ -503,7 +506,7 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 	s := &session{conn: conn, out: make(chan wsMsg, 32), done: make(chan struct{}),
 		inputCh: make(chan []byte, 256), uploads: map[uint8]*os.File{}, allowFiles: allowFiles,
 		clipboard: opts.clipboard, clipMirror: &clipboardMirror{},
-		approvalGuard: newApprovalLockGuard(opts.approvalLockDir)}
+		approvalGuard: newApprovalLockGuard(opts.approvalLockDir), requireApproval: opts.requireApproval}
 	defer close(s.done)
 	// Mirror the endpoint's clipboard for as long as the session lasts, so a
 	// copy on the remote screen can be pasted on the technician's machine.
@@ -512,9 +515,10 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 			s.sendJSON(map[string]any{"t": "clip", "text": text})
 		}, s.done)
 	}
+	errc := make(chan error, 3)
 	var banner *sessionBanner
 	if opts.banner {
-		banner = openSessionBanner()
+		banner = openSessionBanner(endSessionFunc(conn, errc))
 	}
 	s.openChat(opts)
 	defer func() {
@@ -529,7 +533,6 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 		}
 	}()
 
-	errc := make(chan error, 3)
 	// single writer
 	go s.writeMessages(errc)
 	// Announce optional capabilities as well as the version. Ctrl+Alt+Delete is
@@ -728,6 +731,11 @@ func (s *session) onMessage(mt int, data []byte) {
 	case "lockinput":
 		// Releasing always works: the person needs their input to answer.
 		if e.Enable && s.approvalGuard.pending() {
+			return
+		}
+		if e.Enable && s.requireApproval {
+			log.Printf("inputlock: %v", errInputLockRefused)
+			s.sendJSON(map[string]any{"t": "inputlocked", "enabled": false, "err": errInputLockRefused.Error()})
 			return
 		}
 		go s.setInputLock(e.Enable)

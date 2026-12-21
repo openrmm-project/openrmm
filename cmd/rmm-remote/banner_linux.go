@@ -13,15 +13,25 @@ const (
 	linuxBannerW      = 176
 	linuxBannerH      = 24
 	linuxBannerMargin = 6
+	// With the "End session" button.
+	linuxBannerEndW = 262
+	linuxBannerEndH = 30
 
 	opPolyRectangle     = 67
 	opPolyFillRectangle = 70
 )
 
+var linuxBannerEndBtn = rectBox{x: 172, y: 5, w: 84, h: 20}
+
 // bannerLinux shows the subtle top-center dark pill "Remote session active" on
 // the active X11 display using core X11 + XShape input passthrough (CGO-free).
 // It remains visible to both the local user and screen capture.
+//
+// In a session the user approved, end is set: the pill then has an "End
+// session" button and takes clicks.
 type bannerLinux struct {
+	end      func()
+	w, h     int
 	conn     net.Conn
 	r        *bufio.Reader
 	root     uint32
@@ -35,13 +45,16 @@ type bannerLinux struct {
 	closed   bool
 }
 
-func newBannerLinux(display, authPath string) *bannerLinux {
+func newBannerLinux(display, authPath string, end func()) *bannerLinux {
 	conn, dnum, err := dialDisplayVerified(display, allowedXServerUIDs()...)
 	if err != nil {
 		return nil
 	}
 	name, data := authFromFile(authPath, dnum)
-	b := &bannerLinux{conn: conn}
+	b := &bannerLinux{conn: conn, end: end, w: linuxBannerW, h: linuxBannerH}
+	if end != nil {
+		b.w, b.h = linuxBannerEndW, linuxBannerEndH
+	}
 	if !b.handshake(name, data) {
 		conn.Close()
 		return nil
@@ -69,7 +82,7 @@ func newBannerLinux(display, authPath string) *bannerLinux {
 	if wmState != 0 && above != 0 {
 		b.changeProp32(wmState, xaAtom, above)
 	}
-	if shapeOp != 0 {
+	if shapeOp != 0 && end == nil {
 		// Empty ShapeInput region makes the pill 100% click-through.
 		req := make([]byte, 16)
 		req[0] = shapeOp
@@ -181,7 +194,7 @@ func (b *bannerLinux) queryExtension(name string) byte {
 }
 
 func (b *bannerLinux) createWindow() {
-	x := (b.rootW - linuxBannerW) / 2
+	x := (b.rootW - b.w) / 2
 	if x < 0 {
 		x = 0
 	}
@@ -193,8 +206,8 @@ func (b *bannerLinux) createWindow() {
 	le.PutUint32(req[8:], b.root)
 	le.PutUint16(req[12:], uint16(int16(x)))
 	le.PutUint16(req[14:], uint16(int16(linuxBannerMargin)))
-	le.PutUint16(req[16:], linuxBannerW)
-	le.PutUint16(req[18:], linuxBannerH)
+	le.PutUint16(req[16:], uint16(b.w))
+	le.PutUint16(req[18:], uint16(b.h))
 	le.PutUint16(req[20:], 1) // 1px subtle border
 	le.PutUint16(req[22:], 1) // InputOutput
 	le.PutUint32(req[24:], 0)
@@ -203,7 +216,11 @@ func (b *bannerLinux) createWindow() {
 	le.PutUint32(req[32:], 0x18181A) // BackPixel
 	le.PutUint32(req[36:], 0x3A3A3F) // BorderPixel
 	le.PutUint32(req[40:], 1)        // OverrideRedirect = true
-	le.PutUint32(req[44:], 0x8000)   // Exposure
+	events := uint32(0x8000)         // Exposure
+	if b.end != nil {
+		events |= 0x0004 // ButtonPress
+	}
+	le.PutUint32(req[44:], events)
 	b.write(req)
 }
 
@@ -266,12 +283,30 @@ func (b *bannerLinux) redraw() {
 	le.PutUint32(clr[4:], b.win)
 	b.write(clr)
 
-	// "fixed" font is ~6px per character: center "Remote session active" (21 chars = 126px).
-	bs := latin1(sessionBannerText)
-	tx := (linuxBannerW - len(bs)*6) / 2
-	if tx < 6 {
-		tx = 6
+	if b.end == nil {
+		b.text(sessionBannerText, rectBox{w: b.w, h: b.h})
+		return
 	}
+	btn := linuxBannerEndBtn
+	b.text(sessionBannerText, rectBox{w: btn.x, h: b.h})
+	box := make([]byte, 20)
+	box[0] = opPolyRectangle
+	le.PutUint16(box[2:], 5)
+	le.PutUint32(box[4:], b.win)
+	le.PutUint32(box[8:], b.gc)
+	le.PutUint16(box[12:], uint16(btn.x))
+	le.PutUint16(box[14:], uint16(btn.y))
+	le.PutUint16(box[16:], uint16(btn.w-1))
+	le.PutUint16(box[18:], uint16(btn.h-1))
+	b.write(box)
+	b.text(sessionEndText, btn)
+}
+
+// text centers one line in r; the "fixed" font is ~6px per character. b.mu is
+// held.
+func (b *bannerLinux) text(s string, r rectBox) {
+	bs := latin1(s)
+	tx := r.x + max(6, (r.w-len(bs)*6)/2)
 	body := 16 + len(bs) + pad4(len(bs))
 	req := make([]byte, body)
 	req[0] = opImageText8
@@ -280,7 +315,7 @@ func (b *bannerLinux) redraw() {
 	le.PutUint32(req[4:], b.win)
 	le.PutUint32(req[8:], b.gc)
 	le.PutUint16(req[12:], uint16(int16(tx)))
-	le.PutUint16(req[14:], uint16(int16(16)))
+	le.PutUint16(req[14:], uint16(int16(r.y+r.h/2+4)))
 	copy(req[16:], bs)
 	b.write(req)
 }
@@ -300,8 +335,17 @@ func (b *bannerLinux) eventLoop() {
 			b.mu.Unlock()
 			return
 		}
-		if (ev[0]&0x7f) == evtExpose && le.Uint16(ev[16:]) == 0 {
-			b.redraw()
+		switch ev[0] & 0x7f {
+		case evtExpose:
+			if le.Uint16(ev[16:]) == 0 {
+				b.redraw()
+			}
+		case evtButtonPress:
+			// Left button only, and nothing another program made up (XSendEvent).
+			x, y := int(int16(le.Uint16(ev[24:]))), int(int16(le.Uint16(ev[26:])))
+			if b.end != nil && ev[0]&0x80 == 0 && ev[1] == 1 && linuxBannerEndBtn.contains(x, y) {
+				b.end()
+			}
 		}
 	}
 }

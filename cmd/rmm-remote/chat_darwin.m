@@ -5,6 +5,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 extern void rmmChatSend(char *text);
 extern void rmmApprovalDecided(int decision);
+extern void rmmBannerEnd(void);
 // How the window names the person here and the technician.
 static NSString *selfLabel;
 static NSString *techLabel;
@@ -597,7 +598,17 @@ void rmmChatOpen(const char *selfName, const char *techName, const char *title, 
     [wCompany release];
     [pngCopy release];
 }
-void rmmBannerOpen(const char *text) {
+// The pill's button. It works on the first click, whatever app is in front.
+@interface RMMEndButton : NSButton
+@end
+@implementation RMMEndButton
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (void)endSession:(id)sender { rmmBannerEnd(); }
+@end
+
+// endText is NULL for a pill without a button, which lets every click through.
+void rmmBannerOpen(const char *text, const char *endText) {
+    NSString *end = endText ? [[NSString alloc] initWithUTF8String:endText] : nil;
     NSString *msg = [[NSString alloc] initWithUTF8String:text ? text : "Remote session active"];
     if (!msg || !msg.length) {
         [msg release];
@@ -611,15 +622,25 @@ void rmmBannerOpen(const char *text) {
         }
         NSScreen *screen = [NSScreen mainScreen];
         NSRect vf = screen ? screen.visibleFrame : NSMakeRect(0, 0, 1280, 720);
-        CGFloat w = 176.0, h = 24.0;
+        CGFloat w = end ? 274.0 : 176.0, h = end ? 30.0 : 24.0;
+        CGFloat textW = end ? 178.0 : w;
         CGFloat x = vf.origin.x + (vf.size.width - w) / 2.0;
         CGFloat y = NSMaxY(vf) - h - 6.0;
-        NSWindow *win = [[NSWindow alloc] initWithContentRect:NSMakeRect(x, y, w, h)
-            styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+        // With a button, a panel that takes clicks without activating the app.
+        NSWindow *win;
+        if (end) {
+            NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(x, y, w, h)
+                styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
+            panel.hidesOnDeactivate = NO;
+            win = panel;
+        } else {
+            win = [[NSWindow alloc] initWithContentRect:NSMakeRect(x, y, w, h)
+                styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
+        }
         win.opaque = NO;
         win.backgroundColor = [NSColor clearColor];
         win.hasShadow = YES;
-        win.ignoresMouseEvents = YES;
+        win.ignoresMouseEvents = end == nil;
         win.level = NSStatusWindowLevel;
         win.releasedWhenClosed = NO;
         win.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorFullScreenAuxiliary;
@@ -631,7 +652,7 @@ void rmmBannerOpen(const char *text) {
         pill.layer.borderWidth = 1.0;
         pill.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:0.14].CGColor;
 
-        NSTextField *lbl = [[[NSTextField alloc] initWithFrame:NSMakeRect(0, 4, w, 16)] autorelease];
+        NSTextField *lbl = [[[NSTextField alloc] initWithFrame:NSMakeRect(0, (h - 16) / 2, textW, 16)] autorelease];
         lbl.stringValue = msg;
         lbl.alignment = NSTextAlignmentCenter;
         lbl.editable = NO;
@@ -642,10 +663,27 @@ void rmmBannerOpen(const char *text) {
         lbl.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
         [pill addSubview:lbl];
 
+        if (end) {
+            RMMEndButton *btn = [[[RMMEndButton alloc] initWithFrame:NSMakeRect(textW, 5, 90, 20)] autorelease];
+            btn.bordered = NO;
+            btn.wantsLayer = YES;
+            btn.layer.cornerRadius = 8.0;
+            btn.layer.borderWidth = 1.0;
+            btn.layer.borderColor = [NSColor colorWithSRGBRed:0.92 green:0.92 blue:0.94 alpha:1].CGColor;
+            btn.attributedTitle = [[[NSAttributedString alloc] initWithString:end attributes:@{
+                NSForegroundColorAttributeName: [NSColor colorWithSRGBRed:0.92 green:0.92 blue:0.94 alpha:1],
+                NSFontAttributeName: [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium],
+            }] autorelease];
+            btn.target = btn;
+            btn.action = @selector(endSession:);
+            [pill addSubview:btn];
+        }
+
         win.contentView = pill;
         [win orderFront:nil];
         sessionBannerWindow = win;
     });
+    [end release];
     [msg release];
 }
 void rmmBannerClose(void) {

@@ -1445,8 +1445,10 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
   const takeOverRef = useRef(() => {});
   const retryConnectRef = useRef(() => {});
   // End-user remote access approval state:
-  // null | { state: 'pending'|'denied'|'timeout'|'no_user'|'unsupported', remainingSec?, message? }
+  // null | { state: 'pending'|'denied'|'timeout'|'no_user'|'unsupported'|'ended', remainingSec?, message? }
   const [approval, setApproval] = useState(null);
+  // The user approved this session: they can end it, so their input stays free.
+  const [approvalGated, setApprovalGated] = useState(false);
   const approvalTerminalRef = useRef(false);
   const approvalPendingRef = useRef(false);
   const approvalBlockedRef = useRef(false);
@@ -1780,6 +1782,7 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
         }
         retries = 0;
         const awaiting = !!session.require_approval && !filesOnly && !g;
+        setApprovalGated(awaiting);
         if (awaiting) {
           approvalPendingRef.current = true;
           approvalBlockedRef.current = true;
@@ -1886,6 +1889,8 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
         if (gc && GUEST_CLOSE_REASONS[ev.code]) { setStatus('closed'); gc.onEnd(GUEST_CLOSE_REASONS[ev.code]); return; }
         // Codes from the relay (internal/remote/relay.go): the session is in
         // another tab. Reconnecting here would take it back from there.
+        // The user pressed "End session": reconnecting would only ask them again.
+        if (ev.code === 4414) { approvalTerminalRef.current = true; approvalBlockedRef.current = true; setApproval({ state: 'ended', message: '' }); setStatus('closed'); return; }
         if (ev.code === 4409 || ev.code === 4410) { setConflict(ev.code === 4410 ? 'replaced' : 'active'); setStatus('closed'); return; }
         if (retries++ < 40) { setStatus('reconnecting'); reconnectTimer = setTimeout(() => { reconnectTimer = null; connect(); }, 2000); }
         else setStatus('closed');
@@ -2116,7 +2121,7 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
             {!isGuest && <>
             <Button variant="ghost" size="sm" icon="key" onClick={sendCtrlAltDelete} disabled={status !== 'streaming' || !shortcutAvailable} title={isMac ? (cad.available ? t('viewer.forceQuit') : t('viewer.retryAfterGrant', { reason: cad.reason })) : !cad.available ? cad.reason : isWin ? t('viewer.winSecurity') : t('viewer.linuxCad')}>{shortcutLabel}</Button>
             {isWin && <Button variant={uac ? 'primary' : 'ghost'} size="sm" icon="shield" disabled={status !== 'streaming' || !!approval} onClick={() => sendJSON({ t: 'uac', enable: !uac })} title={t('viewer.uacHint')}>UAC</Button>}
-            {canLock && <Button variant={locked ? 'primary' : 'ghost'} size="sm" icon="lock" disabled={status !== 'streaming' || !!approval} onClick={() => sendJSON({ t: 'lockinput', enable: !locked })} title={t('viewer.lockHint')}>{locked ? t('viewer.locked') : t('viewer.lockInput')}</Button>}
+            {canLock && !approvalGated && <Button variant={locked ? 'primary' : 'ghost'} size="sm" icon="lock" disabled={status !== 'streaming' || !!approval} onClick={() => sendJSON({ t: 'lockinput', enable: !locked })} title={t('viewer.lockHint')}>{locked ? t('viewer.locked') : t('viewer.lockInput')}</Button>}
             {allowFiles && <Button variant="ghost" size="sm" icon="link" disabled={status !== 'streaming' || !!approval} onClick={() => browse(rootPath)}>{t('viewer.files')}</Button>}
             </>}
             <Button variant={chatOpen ? 'primary' : 'ghost'} size="sm" icon="chat" onClick={() => setChatOpen((o) => !o)} title={t('viewer.chatToggle')}>{t('viewer.chat')}{unread ? ` (${unread})` : ''}</Button>
@@ -2214,13 +2219,15 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
                   <>
                     <Icon name="shield" size={22} className="mx-auto text-warn" />
                     <div className="mt-2 text-[14px] font-semibold text-ink">
-                      {t(approval.state === 'timeout' ? 'viewer.approvalTimeoutTitle'
+                      {t(approval.state === 'ended' ? 'viewer.approvalEndedTitle'
+                        : approval.state === 'timeout' ? 'viewer.approvalTimeoutTitle'
                         : approval.state === 'no_user' ? 'viewer.approvalNoUserTitle'
                         : approval.state === 'unsupported' ? 'viewer.approvalUnsupportedTitle'
                         : 'viewer.approvalDeniedTitle')}
                     </div>
                     <p className="mt-1.5 text-[12.5px] text-muted">
-                      {approval.message || t(approval.state === 'timeout' ? 'viewer.approvalTimeoutBody'
+                      {approval.message || t(approval.state === 'ended' ? 'viewer.approvalEndedBody'
+                        : approval.state === 'timeout' ? 'viewer.approvalTimeoutBody'
                         : approval.state === 'no_user' ? 'viewer.approvalNoUserBody'
                         : approval.state === 'unsupported' ? 'viewer.approvalAgentUpdate'
                         : 'viewer.approvalDeniedBody', { host: hostname })}

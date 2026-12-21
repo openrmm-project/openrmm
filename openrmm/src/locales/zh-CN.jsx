@@ -2427,6 +2427,7 @@
   'audit.action.remote.approval.proposal.approve': '已批准远程访问审批提议',
   'audit.action.remote.approval.proposal.reject': '已拒绝远程访问审批提议',
   'audit.action.remote.consent': '远程访问审批结果',
+  'audit.action.remote.ended_by_user': '用户结束了远程会话',
   'audit.action.config.remote_logo.update': '远程会话聊天徽标已更新',
   'audit.action.config.remote_logo.delete': '远程会话聊天徽标已重置',
   'cfg.showTechnicianName': '在远程会话聊天中要求显示技术员名称',
@@ -2489,5 +2490,7 @@
   'viewer.approvalNoUserBody': '当前没有已登录的用户可以批准远程访问。',
   'viewer.approvalUnsupportedTitle': '需要更新以支持远程审批',
   'viewer.approvalAgentUpdate': '请先更新此设备上的代理和远程模块，再启动需要审批的远程会话。',
+  'viewer.approvalEndedTitle': '用户已结束会话',
+  'viewer.approvalEndedBody': '{host} 上的用户结束了此远程会话。',
   'viewer.approvalRetry': '重新请求',
 };

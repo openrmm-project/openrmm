@@ -2427,6 +2427,7 @@
   'audit.action.remote.approval.proposal.approve': 'Propuesta de aprobación de acceso remoto aprobada',
   'audit.action.remote.approval.proposal.reject': 'Propuesta de aprobación de acceso remoto rechazada',
   'audit.action.remote.consent': 'Respuesta de aprobación de acceso remoto',
+  'audit.action.remote.ended_by_user': 'Sesión remota finalizada por el usuario',
   'audit.action.config.remote_logo.update': 'Logo del chat de sesión remota actualizado',
   'audit.action.config.remote_logo.delete': 'Logo del chat de sesión remota restablecido',
   'cfg.showTechnicianName': 'Exigir nombre del técnico en el chat de la sesión remota',
@@ -2489,5 +2490,7 @@
   'viewer.approvalNoUserBody': 'No hay ningún usuario conectado para aprobar el acceso remoto.',
   'viewer.approvalUnsupportedTitle': 'Actualización requerida para aprobación remota',
   'viewer.approvalAgentUpdate': 'Actualiza el agente y el módulo remoto en este dispositivo antes de iniciar una sesión con aprobación.',
+  'viewer.approvalEndedTitle': 'Sesión finalizada por el usuario',
+  'viewer.approvalEndedBody': 'El usuario en {host} finalizó esta sesión remota.',
   'viewer.approvalRetry': 'Solicitar de nuevo',
 };

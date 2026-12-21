@@ -327,6 +327,8 @@ endpoint ↔ your **hbbs/hbbr** (self-hosted or a plan) ↔ the technician's vie
   uses Unicode RichEdit history and a UI-thread message queue; reply text has
   heap-owned storage across Win32 callbacks. Linux/macOS refresh the sidecar
   before launch, just like Windows, so the first new session uses the update.
+- **Input lock:** not available in sessions that required the user's approval
+  (see "Active session indicator").
 - **Input lock (Windows):** the **Lock input** button in the viewer blocks the
   host's **physical** keyboard and mouse for the duration of the session, so the
   person at the machine can't fight the technician. It uses system-wide
@@ -1150,6 +1152,20 @@ required), `rmm-remote` displays a subtle dark rounded top-center pill reading
 `Remote session active` on Windows, macOS, and Linux. The pill is
 click-through, does not steal focus, and remains visible both on the local
 display and in the technician's stream.
+
+When the session required the user's approval, the pill also has an
+**End session** button, and takes clicks instead of letting them through:
+
+- Pressing it ends that technician's session at once, along with the sessions
+  of the guests they let in. Other technicians' sessions continue; each has a
+  pill of its own.
+- The technician sees `Session ended by the user`. The console does not
+  reconnect by itself. **Request again** opens a new approval request.
+- The audit log records `remote.ended_by_user`. The button also responds to
+  clicks the technician sends through the session, so the entry says that the
+  button was used on the device, not who used it.
+- **Lock input** is not available in these sessions, so the person can always
+  press the button. The console hides it, and the device refuses the command.
 
 ### Technician name and company logo in remote session chat
 

@@ -261,7 +261,10 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 					continue
 				}
 				go func(on bool) {
-					err := lock.set(on)
+					err := errInputLockRefused
+					if !on || !opts.requireApproval {
+						err = lock.set(on)
+					}
 					ack := map[string]any{"t": "inputlocked", "enabled": on && err == nil}
 					if err != nil {
 						ack["err"] = err.Error()
@@ -429,7 +432,7 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 				banner = nil
 			}
 			if opts.banner {
-				banner = newBannerLinux(disp, auth)
+				banner = newBannerLinux(disp, auth, endSessionFunc(conn, errc))
 			}
 			if chat != nil {
 				chat.close()

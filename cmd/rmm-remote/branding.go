@@ -18,6 +18,8 @@ const (
 	// sessionBannerText is shown in the subtle top-center dark pill on the
 	// endpoint screen while a desktop session is active.
 	sessionBannerText = "Remote session active"
+	// sessionEndText is the pill's button in a session the user approved.
+	sessionEndText = "End session"
 
 	maxCustomLogoBytes = 32 << 10
 	chatLogoMaxW       = models.RemoteLogoHeaderWidth

@@ -2398,6 +2398,7 @@
   'audit.action.remote.approval.proposal.approve': 'Предложение по подтверждению удалённого доступа одобрено',
   'audit.action.remote.approval.proposal.reject': 'Предложение по подтверждению удалённого доступа отклонено',
   'audit.action.remote.consent': 'Ответ на запрос удалённого доступа',
+  'audit.action.remote.ended_by_user': 'Удалённый сеанс завершён пользователем',
   'audit.action.config.remote_logo.update': 'Логотип чата удалённого сеанса обновлён',
   'audit.action.config.remote_logo.delete': 'Логотип чата удалённого сеанса сброшен',
   'cfg.showTechnicianName': 'Показывать имя техника в чате удалённого сеанса',
@@ -2460,5 +2461,7 @@
   'viewer.approvalNoUserBody': 'Нет активного пользователя для подтверждения удалённого доступа.',
   'viewer.approvalUnsupportedTitle': 'Требуется обновление для подтверждения доступа',
   'viewer.approvalAgentUpdate': 'Обновите агент и удалённый модуль на этом устройстве перед запуском сеанса с подтверждением.',
+  'viewer.approvalEndedTitle': 'Сеанс завершён пользователем',
+  'viewer.approvalEndedBody': 'Пользователь на {host} завершил этот удалённый сеанс.',
   'viewer.approvalRetry': 'Запросить снова',
 };

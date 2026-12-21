@@ -26,6 +26,12 @@ const (
 	bannerW      = 176
 	bannerH      = 24
 	bannerMargin = 6
+	// With the "End session" button, in 96-DPI units.
+	bannerEndW    = 274
+	bannerEndH    = 30
+	bannerButtonW = 90
+	bannerButtonH = 20
+	idcArrow      = 32512
 
 	// Subtle dark pill background (#18181A), border (#3A3A3F), text (#E6E6EA).
 	clrBannerBg     = 0x001A1818
@@ -36,20 +42,43 @@ const (
 // sessionBanner displays the subtle top-center rounded dark pill
 // "Remote session active" without stealing focus or intercepting clicks.
 // It intentionally remains visible to both the local user and screen capture.
+//
+// In a session the user approved, end is set: the pill then has an "End
+// session" button, takes clicks, and follows display scaling.
 type sessionBanner struct {
 	hwnd  uintptr
 	font  uintptr
 	brush uintptr
 	pen   uintptr
+
+	end     func()
+	dpi     int
+	w, h    int
+	button  winRect
+	pressed bool
+}
+
+func (b *sessionBanner) px(v int) int { return v * b.dpi / 96 }
+
+func (b *sessionBanner) onButton(lparam uintptr) bool {
+	x, y := int32(int16(lparam)), int32(int16(lparam>>16))
+	return b.end != nil && x >= b.button.Left && x < b.button.Right && y >= b.button.Top && y < b.button.Bottom
 }
 
 var (
 	activeBanner   *sessionBanner
 	bannerWndProcP = syscall.NewCallback(bannerWndProc)
+	procLoadCursor = user32.NewProc("LoadCursorW")
 )
 
-func openSessionBanner() *sessionBanner {
-	b := &sessionBanner{}
+func openSessionBanner(end func()) *sessionBanner {
+	b := &sessionBanner{end: end, dpi: 96, w: bannerW, h: bannerH}
+	if end != nil {
+		b.dpi = systemDPI() // the approval prompt made the process DPI aware
+		b.w, b.h = b.px(bannerEndW), b.px(bannerEndH)
+		inset := (b.h - b.px(bannerButtonH)) / 2
+		b.button = winRect{int32(b.w - inset - b.px(bannerButtonW)), int32(inset), int32(b.w - inset), int32(b.h - inset)}
+	}
 	activeBanner = b
 	ready := make(chan struct{})
 	go func() {
@@ -91,7 +120,7 @@ func (b *sessionBanner) create() {
 	b.brush, _, _ = procCreateSolidBrush.Call(clrBannerBg)
 	b.pen, _, _ = procCreatePen.Call(psSolid, 1, clrBannerBorder)
 	b.font, _, _ = procCreateFont.Call(
-		^uintptr(0)-11, 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, 5, 0, // ~12px medium ClearType
+		uintptr(-b.px(12)), 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, 5, 0, // ~12px medium ClearType
 		uintptr(unsafe.Pointer(u16("Segoe UI"))))
 
 	className := u16("RMMSessionBanner")
@@ -101,6 +130,7 @@ func (b *sessionBanner) create() {
 		hbrBackground: b.brush,
 		lpszClassName: className,
 	}
+	wc.hCursor, _, _ = procLoadCursor.Call(0, idcArrow)
 	wc.cbSize = uint32(unsafe.Sizeof(wc))
 	if atom, _, err := procRegisterClass.Call(uintptr(unsafe.Pointer(&wc))); atom == 0 && err != syscall.Errno(1410) {
 		log.Printf("banner: RegisterClassEx failed: %v", err)
@@ -109,13 +139,16 @@ func (b *sessionBanner) create() {
 	}
 
 	mx, my, mw := primaryMonitorOrigin()
-	x := int(mx) + (int(mw)-bannerW)/2
-	y := int(my) + bannerMargin
+	x := int(mx) + (int(mw)-b.w)/2
+	y := int(my) + b.px(bannerMargin)
 
-	exStyle := uintptr(wsExTopmost | wsExToolwindow | wsExNoActivate | wsExTransparent | wsExLayered)
+	exStyle := uintptr(wsExTopmost | wsExToolwindow | wsExNoActivate | wsExLayered)
+	if b.end == nil {
+		exStyle |= wsExTransparent // clicks go to whatever is below
+	}
 	hwnd, _, _ := procCreateWindow.Call(
 		exStyle, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(u16(sessionBannerText))),
-		wsPopup, uintptr(x), uintptr(y), bannerW, bannerH, 0, 0, hInst, 0)
+		wsPopup, uintptr(x), uintptr(y), uintptr(b.w), uintptr(b.h), 0, 0, hInst, 0)
 	if hwnd == 0 {
 		log.Printf("banner: CreateWindowEx failed")
 		b.cleanupGDI()
@@ -124,7 +157,7 @@ func (b *sessionBanner) create() {
 	b.hwnd = hwnd
 	// Subtle ~82% translucency; stays visible in both local display and capture.
 	procSetLayeredWindowAttrs.Call(hwnd, 0, 210, lwaAlpha)
-	if rgn, _, _ := procCreateRoundRectRgn.Call(0, 0, bannerW+1, bannerH+1, 12, 12); rgn != 0 {
+	if rgn, _, _ := procCreateRoundRectRgn.Call(0, 0, uintptr(b.w+1), uintptr(b.h+1), uintptr(b.px(12)), uintptr(b.px(12))); rgn != 0 {
 		if ok, _, _ := procSetWindowRgn.Call(hwnd, rgn, 1); ok == 0 {
 			procDeleteObject.Call(rgn)
 		}
@@ -178,19 +211,40 @@ func bannerWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		if hdc != 0 && b != nil {
 			oldPen, _, _ := procSelectObject.Call(hdc, b.pen)
 			oldBrush, _, _ := procSelectObject.Call(hdc, b.brush)
-			procRoundRect.Call(hdc, 0, 0, bannerW, bannerH, 12, 12)
+			procRoundRect.Call(hdc, 0, 0, uintptr(b.w), uintptr(b.h), uintptr(b.px(12)), uintptr(b.px(12)))
 			procSelectObject.Call(hdc, oldBrush)
 			procSelectObject.Call(hdc, oldPen)
 
 			oldFont, _, _ := procSelectObject.Call(hdc, b.font)
 			procSetBkMode.Call(hdc, bkTransparent)
 			procSetTextColor.Call(hdc, clrBannerText)
-			rc := winRect{Left: 0, Top: 0, Right: bannerW, Bottom: bannerH}
+			rc := winRect{Left: 0, Top: 0, Right: int32(b.w), Bottom: int32(b.h)}
+			if b.end != nil {
+				rc.Right = b.button.Left
+				fill := uint32(clrBannerBg)
+				if b.pressed {
+					fill = clrBannerBorder
+				}
+				roundChatRect(hdc, b.button, b.px(8), max(1, b.px(1)), clrBannerText, fill)
+				drawChatText(hdc, b.font, clrBannerText, sessionEndText, b.button, dtCenter|dtVCenter|dtSingleLine|dtNoPrefix)
+				procSelectObject.Call(hdc, b.font)
+			}
 			txt := u16(sessionBannerText)
 			procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(txt)), ^uintptr(0), uintptr(unsafe.Pointer(&rc)), dtCenter|dtVCenter|dtSingleLine)
 			procSelectObject.Call(hdc, oldFont)
 		}
 		procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+		return 0
+	case wmLButtonDown, wmLButtonUp:
+		if b != nil {
+			over := b.onButton(lparam)
+			ended := msg == wmLButtonUp && b.pressed && over
+			b.pressed = msg == wmLButtonDown && over
+			procInvalidateRect.Call(hwnd, 0, 1)
+			if ended {
+				b.end()
+			}
+		}
 		return 0
 	case wmApp + 1:
 		procDestroyWindow.Call(hwnd)

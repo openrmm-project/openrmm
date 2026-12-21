@@ -2427,6 +2427,7 @@
   'audit.action.remote.approval.proposal.approve': 'Vorschlag zur Fernzugriffs-Genehmigung genehmigt',
   'audit.action.remote.approval.proposal.reject': 'Vorschlag zur Fernzugriffs-Genehmigung abgelehnt',
   'audit.action.remote.consent': 'Antwort auf Fernzugriffs-Genehmigung',
+  'audit.action.remote.ended_by_user': 'Fernsitzung vom Benutzer beendet',
   'audit.action.config.remote_logo.update': 'Logo für Fernzugriffs-Chat aktualisiert',
   'audit.action.config.remote_logo.delete': 'Logo für Fernzugriffs-Chat zurückgesetzt',
   'cfg.showTechnicianName': 'Technikernamen im Chat der Remotesitzung anzeigen',
@@ -2489,5 +2490,7 @@
   'viewer.approvalNoUserBody': 'Es ist kein Benutzer angemeldet, um den Fernzugriff zu genehmigen.',
   'viewer.approvalUnsupportedTitle': 'Aktualisierung für Fernzugriffs-Genehmigung erforderlich',
   'viewer.approvalAgentUpdate': 'Aktualisiere Agent und Remotemodul auf diesem Gerät, bevor du eine genehmigungspflichtige Sitzung startest.',
+  'viewer.approvalEndedTitle': 'Sitzung vom Benutzer beendet',
+  'viewer.approvalEndedBody': 'Der Benutzer auf {host} hat diese Fernsitzung beendet.',
   'viewer.approvalRetry': 'Erneut anfragen',
 };

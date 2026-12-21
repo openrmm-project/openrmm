@@ -26,11 +26,15 @@ const diagProbe = `$ErrorActionPreference = 'Continue'
 foreach ($k in 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Safer\CodeIdentifiers','HKLM:\SOFTWARE\Policies\Microsoft\Windows\SrpV2','HKLM:\SYSTEM\CurrentControlSet\Control\Srp\GP','HKLM:\SOFTWARE\Microsoft\PowerShell\1\ShellIds\Microsoft.PowerShell','HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment') {
   try { $null = Get-Item -LiteralPath $k -ErrorAction Stop; "REG ok   " + $k } catch { "REG fail " + $k + " : " + $_.CategoryInfo.Reason }
 }
+foreach ($k in 'Registry::HKEY_CURRENT_USER','Registry::HKEY_CURRENT_USER\Software','Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\Safer\CodeIdentifiers','Registry::HKEY_USERS\.DEFAULT') {
+  try { $null = Get-Item -LiteralPath $k -ErrorAction Stop; "HKCU ok   " + $k } catch { "HKCU fail " + $k + " : " + $_.CategoryInfo.Reason }
+}
 try { Set-Content -LiteralPath ($env:TEMP + '\probe.ps1') -Value 'x' -ErrorAction Stop; "WRITE ok" } catch { "WRITE fail : " + $_.CategoryInfo.Reason }
 try { $null = Get-Content -LiteralPath 'C:\Windows\System32\drivers\etc\hosts' -ErrorAction Stop; "READ hosts ok" } catch { "READ hosts fail : " + $_.CategoryInfo.Reason }`
 
 type diagKnobs struct {
-	maxPriv, disableGroups, restrict, lowIL bool
+	maxPriv, disableGroups, restrict, lowIL, defaultDACL bool
+	extra                                                []string // extra restricting SIDs
 }
 
 func diagToken(k diagKnobs, jobSID *windows.SID) (windows.Token, error) {
@@ -67,6 +71,13 @@ func diagToken(k diagKnobs, jobSID *windows.SID) (windows.Token, error) {
 			}
 		}
 		restrict = append(restrict, windows.SIDAndAttributes{Sid: jobSID})
+		for _, text := range k.extra {
+			sid, err := windows.StringToSid(text)
+			if err != nil {
+				return 0, err
+			}
+			restrict = append(restrict, windows.SIDAndAttributes{Sid: sid})
+		}
 	}
 	var flags uintptr
 	if k.maxPriv {
@@ -84,6 +95,23 @@ func diagToken(k diagKnobs, jobSID *windows.SID) (windows.Token, error) {
 		uintptr(len(restrict)), restrictPtr, uintptr(unsafe.Pointer(&out)))
 	if r == 0 {
 		return 0, e
+	}
+	if k.defaultDACL {
+		sd, err := windows.SecurityDescriptorFromString("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;RC)(A;;GA;;;" + jobSID.String() + ")")
+		if err != nil {
+			out.Close()
+			return 0, err
+		}
+		dacl, _, err := sd.DACL()
+		if err != nil {
+			out.Close()
+			return 0, err
+		}
+		tdd := struct{ DefaultDacl *windows.ACL }{DefaultDacl: dacl}
+		if err := windows.SetTokenInformation(out, windows.TokenDefaultDacl, (*byte)(unsafe.Pointer(&tdd)), uint32(unsafe.Sizeof(tdd))); err != nil {
+			out.Close()
+			return 0, err
+		}
 	}
 	if k.lowIL {
 		low, err := windows.StringToSid(lowIntegritySIDText)
@@ -149,16 +177,29 @@ func TestDiagnosticSandboxLanguageModeAsSystem(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	for _, key := range []string{`USERS\.DEFAULT`, `CURRENT_USER`} {
+		sd, err := windows.GetNamedSecurityInfo(key, windows.SE_REGISTRY_KEY, windows.DACL_SECURITY_INFORMATION)
+		if err != nil {
+			t.Logf("DACL of %s: %v", key, err)
+			continue
+		}
+		t.Logf("DACL of %s: %s", key, sd.String())
+	}
+
+	full := diagKnobs{maxPriv: true, disableGroups: true, restrict: true, lowIL: true, defaultDACL: true}
+	withExtra := func(sids ...string) diagKnobs { k := full; k.extra = sids; return k }
 	variants := []struct {
 		label string
 		knobs diagKnobs
 	}{
-		{"A plain duplicate-like (no restriction at all)", diagKnobs{}},
-		{"B max privilege stripped", diagKnobs{maxPriv: true}},
-		{"C B + admin groups disabled", diagKnobs{maxPriv: true, disableGroups: true}},
-		{"D B + restricting SIDs", diagKnobs{maxPriv: true, restrict: true}},
-		{"E B + Low integrity", diagKnobs{maxPriv: true, lowIL: true}},
-		{"F everything (production minus default DACL)", diagKnobs{maxPriv: true, disableGroups: true, restrict: true, lowIL: true}},
+		{"A no restriction at all", diagKnobs{}},
+		{"H1 max privilege stripped + default DACL", diagKnobs{maxPriv: true, defaultDACL: true}},
+		{"H2 default DACL + Low integrity", diagKnobs{maxPriv: true, defaultDACL: true, lowIL: true}},
+		{"H3 default DACL + restricting SIDs (no Low IL)", diagKnobs{maxPriv: true, defaultDACL: true, restrict: true}},
+		{"H4 production-like (default DACL, restricting, Low IL)", full},
+		{"X1 production-like + restricting SYSTEM (S-1-5-18)", withExtra("S-1-5-18")},
+		{"X2 production-like + restricting SERVICE (S-1-5-6)", withExtra("S-1-5-6")},
+		{"X3 production-like + restricting Console Logon (S-1-2-1)", withExtra("S-1-2-1")},
 	}
 	for _, v := range variants {
 		token, err := diagToken(v.knobs, jobSID)

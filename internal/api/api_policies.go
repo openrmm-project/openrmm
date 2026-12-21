@@ -224,6 +224,9 @@ func (s *Server) reviewPolicy(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		review.Exclusions = visible
+		// The library is global, but a script hidden from users restricted to a
+		// scope stays out of what they are shown, as it does everywhere else.
+		review.Scripts = models.VisibleScripts(review.Scripts, true)
 		// A check or task the policy shares names the other policies and
 		// devices it is attached to: only those this principal may see.
 		for i := range review.Tasks {

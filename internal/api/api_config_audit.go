@@ -137,7 +137,7 @@ func taskAuditFields(before, after *models.Task) []auditField {
 
 func taskAuditDetail(t *models.Task) map[string]any {
 	detail := map[string]any{
-		"name": t.Name, "shell": t.Shell, "schedule_kind": t.ScheduleKind,
+		"name": t.Name, "schedule_kind": t.ScheduleKind,
 		"timeout_sec": t.TimeoutSec, "execution_mode": t.ExecutionMode, "enabled": t.Enabled,
 	}
 	if t.ScriptID != nil {

@@ -116,6 +116,99 @@ func decodeTaskPayload(body []byte, fallbackTimeout int) (models.Task, error) {
 	return t, nil
 }
 
+// requireTaskScript refuses a task whose library script does not exist, and one
+// that would be switched on while its script waits for review.
+//
+// current is the script the task already runs (empty for a new one): a user
+// restricted to a scope may keep a script hidden from them on a task that
+// already runs it, but not hand it to another.
+func (s *Server) requireTaskScript(w http.ResponseWriter, r *http.Request, t *models.Task, current string) bool {
+	sc, err := s.store.LibraryScriptFor(r.Context(), *t.ScriptID, t.Enabled)
+	if err == nil && !models.ScriptMayBeNamed(sc, s.scopeUserID(r) != "", current) {
+		err = store.ErrNoSuchScript
+	}
+	if err != nil {
+		writeScriptRefusal(w, err)
+		return false
+	}
+	return true
+}
+
+// requireCheckScript is requireTaskScript for a script check; other check types
+// run no library script.
+func (s *Server) requireCheckScript(w http.ResponseWriter, r *http.Request, c *models.Check, current string) bool {
+	if c.Type != models.CheckScript {
+		return true
+	}
+	cfg, err := models.ParseScriptCheckConfig(c.Config)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return false
+	}
+	sc, err := s.store.LibraryScriptForCheck(r.Context(), cfg.ScriptID, c.Enabled)
+	if err == nil && !models.ScriptMayBeNamed(sc, s.scopeUserID(r) != "", current) {
+		err = store.ErrNoSuchScript
+	}
+	if err != nil {
+		writeScriptRefusal(w, err)
+		return false
+	}
+	return true
+}
+
+// scriptIDOf is the id behind an optional script id.
+func scriptIDOf(id *string) string {
+	if id == nil {
+		return ""
+	}
+	return *id
+}
+
+// checkScriptID is the library script a script check runs; empty for any other
+// check, or one whose config does not parse.
+func checkScriptID(c *models.Check) string {
+	if c == nil || c.Type != models.CheckScript {
+		return ""
+	}
+	cfg, err := models.ParseScriptCheckConfig(c.Config)
+	if err != nil {
+		return ""
+	}
+	return cfg.ScriptID
+}
+
+// keepCheckScript lets an edit that names no script keep the one the check
+// runs, as an edit of a task does; script text of its own is still refused by
+// the validation that follows.
+func keepCheckScript(body []byte, c *models.Check, existing *models.Check) {
+	if c.Type != models.CheckScript || existing.Type != models.CheckScript {
+		return
+	}
+	var sent struct {
+		Config json.RawMessage `json:"config"`
+	}
+	if json.Unmarshal(body, &sent) != nil || len(sent.Config) > 0 {
+		return
+	}
+	c.Config = existing.Config
+}
+
+// writeScriptRefusal reports why a library script cannot be used: it does not
+// exist (the request is wrong), or it awaits review (the request conflicts with
+// the script's state).
+func writeScriptRefusal(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, store.ErrNoSuchScript):
+		writeErr(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, store.ErrScriptPending):
+		writeErr(w, http.StatusConflict, models.ErrScriptAwaitingReview.Error())
+	case errors.Is(err, models.ErrCheckScriptVariables):
+		writeErr(w, http.StatusBadRequest, err.Error())
+	default:
+		writeErr(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
 // ---------- checks ----------
 
 // requireCheck loads a check the caller may see (manage false) or change
@@ -264,6 +357,9 @@ func (s *Server) createCheck(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if !s.requireCheckScript(w, r, &c, "") {
+		return
+	}
 	if c.OverridesParent() && !s.requireUnrestricted(w, r, "parent rule replacements") {
 		return
 	}
@@ -300,8 +396,12 @@ func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
 	c.ID = id
 	c.Attachments = existing.Attachments
 	applyCheckDefaults(body, &c, existing)
+	keepCheckScript(body, &c, existing)
 	if err := models.ValidateCheck(&c); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !s.requireCheckScript(w, r, &c, checkScriptID(existing)) {
 		return
 	}
 	if c.OverridesParent() && !s.requireUnrestricted(w, r, "parent rule replacements") {
@@ -468,10 +568,23 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		tasks = f
 	}
 	if p.Q != "" {
+		var scripts map[string][]string
+		if hasPermission(r, models.PermScriptsView) {
+			scripts, err = s.store.TaskScriptSearchFields(r.Context(), tasks, s.scopeUserID(r) != "")
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		}
 		matched := tasks[:0]
 		for _, t := range tasks {
-			fields := make([]string, 0, 5+len(t.Attachments))
-			fields = append(fields, t.Name, t.ScheduleKind, t.Shell, t.Timezone, t.ProposedBy)
+			fields := make([]string, 0, 7+len(t.Attachments))
+			fields = append(fields, t.Name, t.ScheduleKind, t.Timezone, t.ProposedBy)
+			if t.ScriptID != nil {
+				fields = append(fields, scripts[*t.ScriptID]...)
+			} else {
+				fields = append(fields, t.Shell)
+			}
 			for _, att := range t.Attachments {
 				fields = append(fields, att.Name)
 			}
@@ -501,6 +614,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := models.ValidateTaskScript(&t); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if t.ScheduleKind == models.ScheduleCheckFailure {
 		// It runs where its checks fail, so it takes no targets, and the
 		// checks are what the caller must be allowed to change.
@@ -518,21 +635,21 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	if t.ScheduleKind == "" {
 		t.ScheduleKind = models.ScheduleInterval
 	}
-	if t.Shell == "" {
-		t.Shell = models.ShellBash
-	}
 	if err := models.ValidateSchedule(&t); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	t.Enabled = enabledDefaultTrue(body)
+	if t.ScheduleKind == models.ScheduleCheckFailure && !hasPermission(r, models.PermChecksView) {
+		writeErr(w, http.StatusForbidden, "missing permission: "+models.PermChecksView)
+		return
+	}
+	if !s.requireTaskScript(w, r, &t, "") {
+		return
+	}
 	// Provenance is the server's to record: a person's task has none.
 	t.ProposedBy, t.ApprovedBy = "", ""
 	if t.ScheduleKind == models.ScheduleCheckFailure {
-		if !hasPermission(r, models.PermChecksView) {
-			writeErr(w, http.StatusForbidden, "missing permission: "+models.PermChecksView)
-			return
-		}
 		s.configWrite(w, r, func(tx *Server, rec *stepRecorder, r *http.Request) error {
 			if err := tx.store.LockTriggerChecks(r.Context(), t.TriggerCheckIDs, tx.scopeUserID(r) != ""); err != nil {
 				return err
@@ -625,8 +742,20 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 	if t.ScheduleKind == models.ScheduleCheckFailure {
 		t.Attachments = nil
 	}
+	// An edit that names no script keeps the one the task has; one that brings
+	// script text of its own is refused, as it is on create.
+	if t.ScriptID == nil && strings.TrimSpace(t.Script) == "" {
+		t.ScriptID = existing.ScriptID
+	}
+	if err := models.ValidateTaskScript(&t); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err := models.ValidateSchedule(&t); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !s.requireTaskScript(w, r, &t, scriptIDOf(existing.ScriptID)) {
 		return
 	}
 	if t.ScheduleKind == models.ScheduleCheckFailure {
@@ -659,7 +788,19 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	approved := existing.ProposedBy != "" && existing.ApprovedBy == "" && t.ApprovedBy != ""
 	if approved {
-		_ = s.store.AddAudit(r.Context(), actorOf(r), "task.approve", id, alertAuditDetail(map[string]any{"name": t.Name, "timeout_sec": t.TimeoutSec}))
+		// What the approver agreed to, on the record, as job.approve does: the mode
+		// the task's runs will have, which is the lower of its own and its script's.
+		var library *models.Script
+		if t.ScriptID != nil {
+			if sc, err := s.store.GetScript(r.Context(), *t.ScriptID); err == nil {
+				library = sc
+			}
+		}
+		detail := map[string]any{"name": t.Name, "timeout_sec": t.TimeoutSec, "execution_mode": effectiveTaskMode(&t, library)}
+		if t.ScriptID != nil {
+			detail["script_id"] = *t.ScriptID
+		}
+		_ = s.store.AddAudit(r.Context(), actorOf(r), "task.approve", id, alertAuditDetail(detail))
 	}
 	var changed []string
 	if after, err := s.store.GetTask(r.Context(), id); err == nil {
@@ -754,14 +895,17 @@ func (s *Server) runTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	var library *models.Script
-	shell, script := t.Shell, t.Script
-	if t.ScriptID != nil {
-		if sc, err := s.store.GetScript(r.Context(), *t.ScriptID); err == nil {
-			library = sc
-			shell, script = sc.Shell, sc.Body
-		}
+	// A task runs a library script and nothing else.
+	if t.ScriptID == nil {
+		writeErr(w, http.StatusConflict, models.ErrScriptRequired.Error())
+		return
 	}
+	library, err := s.store.GetScript(r.Context(), *t.ScriptID)
+	if err != nil {
+		writeErr(w, httpStatusFor(err), "this task's library script cannot be loaded: "+err.Error())
+		return
+	}
+	shell, script := library.Shell, library.Body
 	tid := t.ID
 	queued := 0
 	for _, id := range ids {

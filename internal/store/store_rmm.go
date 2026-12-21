@@ -798,14 +798,14 @@ func (s *Store) AgentScope(ctx context.Context, agentID string) (siteID, clientI
 
 const scriptCols = `id, name, description, category, shell, body, default_args, created_at, updated_at,
 	params, ai_released_by, ai_released_at, ai_released_hash, variables, proposed_by, approved_by, execution_mode,
-	signature, signed_hash, signed_by, signed_at`
+	signature, signed_hash, signed_by, signed_at, hidden_from_scoped`
 
 func scanScript(row pgx.Row) (*models.Script, error) {
 	var sc models.Script
 	var params, variables []byte
 	err := row.Scan(&sc.ID, &sc.Name, &sc.Description, &sc.Category, &sc.Shell, &sc.Body, &sc.DefaultArgs, &sc.CreatedAt, &sc.UpdatedAt,
 		&params, &sc.AIReleasedBy, &sc.AIReleasedAt, &sc.AIReleasedHash, &variables, &sc.ProposedBy, &sc.ApprovedBy, &sc.ExecutionMode,
-		&sc.Signature, &sc.SignedHash, &sc.SignedBy, &sc.SignedAt)
+		&sc.Signature, &sc.SignedHash, &sc.SignedBy, &sc.SignedAt, &sc.HiddenFromScoped)
 	sc.Pending = sc.ProposedBy != "" && sc.ApprovedBy == ""
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -900,7 +900,7 @@ func (s *Store) GetScript(ctx context.Context, id string) (*models.Script, error
 // names it. That is why there is nothing to "create": a category comes into
 // being when a script is saved under it, and renaming is an update across the
 // scripts that share the name.
-func (s *Store) ListScriptCategories(ctx context.Context) ([]models.ScriptCategory, error) {
+func (s *Store) ListScriptCategories(ctx context.Context, scoped bool) ([]models.ScriptCategory, error) {
 	// The union matters: the registry holds categories nobody has filed a script
 	// under yet, and a script written straight through the API can carry a name
 	// nobody registered. Listing only one side would hide one of them.
@@ -908,10 +908,10 @@ func (s *Store) ListScriptCategories(ctx context.Context) ([]models.ScriptCatego
 		WITH names AS (
 			SELECT name FROM script_categories
 			UNION
-			SELECT DISTINCT category FROM scripts WHERE category <> ''
+			SELECT DISTINCT category FROM scripts WHERE category <> '' AND (NOT $1 OR NOT hidden_from_scoped)
 		)
-		SELECT n.name, (SELECT count(*) FROM scripts s WHERE s.category = n.name)
-		  FROM names n ORDER BY n.name`)
+		SELECT n.name, (SELECT count(*) FROM scripts s WHERE s.category = n.name AND (NOT $1 OR NOT s.hidden_from_scoped))
+		  FROM names n ORDER BY n.name`, scoped)
 	if err != nil {
 		return nil, err
 	}

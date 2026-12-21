@@ -37,6 +37,7 @@ func (s *Server) listScripts(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	scripts = models.VisibleScripts(scripts, s.scopeUserID(r) != "")
 	if category != "" || p.Q != "" {
 		matched := scripts[:0]
 		for _, sc := range scripts {
@@ -66,7 +67,7 @@ func (s *Server) listScripts(w http.ResponseWriter, r *http.Request) {
 // for renaming. Free text with no such list is how one category becomes two that
 // differ by a keystroke.
 func (s *Server) listScriptCategories(w http.ResponseWriter, r *http.Request) {
-	categories, err := s.store.ListScriptCategories(r.Context())
+	categories, err := s.store.ListScriptCategories(r.Context(), s.scopeUserID(r) != "")
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -183,12 +184,63 @@ func (s *Server) deleteScriptCategory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getScript(w http.ResponseWriter, r *http.Request) {
-	sc, err := s.store.GetScript(r.Context(), chi.URLParam(r, "id"))
+	sc, ok := s.visibleScript(w, r, chi.URLParam(r, "id"))
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, sc)
+}
+
+// visibleScript loads a library script for a caller who is not the one editing
+// it. A script hidden from users restricted to a scope is, for them, a script
+// that does not exist: the same 404 as a wrong id, so nothing says it is there.
+func (s *Server) visibleScript(w http.ResponseWriter, r *http.Request, id string) (*models.Script, bool) {
+	sc, err := s.store.GetScript(r.Context(), id)
+	if err != nil {
+		writeErr(w, httpStatusFor(err), err.Error())
+		return nil, false
+	}
+	if !models.ScriptVisibleTo(sc, s.scopeUserID(r) != "") {
+		writeErr(w, http.StatusNotFound, store.ErrNotFound.Error())
+		return nil, false
+	}
+	return sc, true
+}
+
+// setScriptVisibility hides a script from users restricted to a scope, or shows
+// it to them again. Like the rest of the library's administration it takes an
+// unrestricted principal.
+func (s *Server) setScriptVisibility(w http.ResponseWriter, r *http.Request) {
+	if !s.requireUnrestricted(w, r, "the global script library") {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	var in struct {
+		HiddenFromScoped *bool `json:"hidden_from_scoped"`
+	}
+	if err := decode(r, &in); err != nil || in.HiddenFromScoped == nil {
+		writeErr(w, http.StatusBadRequest, "hidden_from_scoped (true or false) required")
+		return
+	}
+	before, err := s.store.GetScript(r.Context(), id)
 	if err != nil {
 		writeErr(w, httpStatusFor(err), err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, sc)
+	if err := s.store.SetScriptVisibility(r.Context(), id, *in.HiddenFromScoped); err != nil {
+		writeErr(w, httpStatusFor(err), err.Error())
+		return
+	}
+	if before.HiddenFromScoped != *in.HiddenFromScoped {
+		detail, _ := json.Marshal(map[string]any{"name": before.Name, "hidden_from_scoped": *in.HiddenFromScoped})
+		_ = s.store.AddAudit(r.Context(), actorOf(r), "script.visibility", id, detail)
+	}
+	out, err := s.store.GetScript(r.Context(), id)
+	if err != nil {
+		writeErr(w, httpStatusFor(err), err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // approveScript accepts a library script AI Chat or MCP proposed. The library
@@ -361,7 +413,14 @@ func (s *Server) deleteScript(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, httpStatusFor(err), err.Error())
 		return
 	}
-	if err := s.store.DeleteScript(r.Context(), id); err != nil {
+	// Tasks and script checks run library scripts and nothing else, so a script
+	// they still run cannot be taken away from under them.
+	if err := s.store.DeleteScriptIfUnused(r.Context(), id); err != nil {
+		var inUse *store.ErrScriptInUse
+		if errors.As(err, &inUse) {
+			writeErr(w, http.StatusConflict, inUse.Error())
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -443,9 +502,8 @@ func (s *Server) setScriptAIRelease(w http.ResponseWriter, r *http.Request) {
 // separated SHA-256 digest an operator signs offline with `rmm-sign
 // -sign-script` (RFC #349 Phase 3).
 func (s *Server) getScriptSigningPayload(w http.ResponseWriter, r *http.Request) {
-	sc, err := s.store.GetScript(r.Context(), chi.URLParam(r, "id"))
-	if err != nil {
-		writeErr(w, httpStatusFor(err), err.Error())
+	sc, ok := s.visibleScript(w, r, chi.URLParam(r, "id"))
+	if !ok {
 		return
 	}
 	payload, err := sc.SigningPayload()
@@ -579,9 +637,8 @@ func (s *Server) runLibraryScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	timeoutSec := in.TimeoutSec.Resolve(models.DefaultJobTimeoutSec)
-	sc, err := s.store.GetScript(r.Context(), in.ScriptID)
-	if err != nil {
-		writeErr(w, httpStatusFor(err), err.Error())
+	sc, ok := s.visibleScript(w, r, in.ScriptID)
+	if !ok {
 		return
 	}
 	if sc.Pending {

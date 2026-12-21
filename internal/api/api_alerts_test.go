@@ -48,12 +48,15 @@ func TestValidateCheckRejectsDefinitionsThatCannotBeEvaluatedSafely(t *testing.T
 		{"service without name", func(c *models.Check) {
 			c.Type, c.Config = models.CheckWinService, json.RawMessage(`{}`)
 		}, "config.service"},
-		{"script unsupported shell", func(c *models.Check) {
-			c.Type, c.Config = models.CheckScript, json.RawMessage(`{"shell":"cmd.exe","script":"exit 0"}`)
-		}, "shell"},
-		{"script missing body", func(c *models.Check) {
-			c.Type, c.Config = models.CheckScript, json.RawMessage(`{"shell":"bash","script":" "}`)
-		}, "script"},
+		{"script of its own", func(c *models.Check) {
+			c.Type, c.Config = models.CheckScript, json.RawMessage(`{"shell":"bash","script":"exit 0"}`)
+		}, "library"},
+		{"script without a library script", func(c *models.Check) {
+			c.Type, c.Config = models.CheckScript, json.RawMessage(`{"network":"none"}`)
+		}, "script_id"},
+		{"script id that is not an id", func(c *models.Check) {
+			c.Type, c.Config = models.CheckScript, json.RawMessage(`{"script_id":"restart-cups"}`)
+		}, "script_id"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -97,7 +100,7 @@ func TestValidateCheckAcceptsSupportedDefinitions(t *testing.T) {
 		}(),
 		func() models.Check {
 			c := validCheckForTest(models.CheckScript)
-			c.Config = json.RawMessage(`{"shell":"bash","script":"exit 0"}`)
+			c.Config = json.RawMessage(`{"script_id":"00000000-0000-4000-8000-0000000000aa"}`)
 			return c
 		}(),
 	}

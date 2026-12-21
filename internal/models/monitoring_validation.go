@@ -149,17 +149,9 @@ func ValidateCheck(c *Check) error {
 		c.Config, _ = json.Marshal(cfg)
 		c.WarnThreshold, c.ErrThreshold = nil, nil
 	case CheckScript:
-		var cfg struct {
-			Shell               string `json:"shell"`
-			Script              string `json:"script"`
-			Network             string `json:"network,omitempty"`
-			ConstrainedLanguage bool   `json:"constrained_language,omitempty"`
-		}
-		if err := json.Unmarshal(c.Config, &cfg); err != nil || !SupportedShell(cfg.Shell) {
-			return fmt.Errorf("script config.shell is required and must be supported")
-		}
-		if strings.TrimSpace(cfg.Script) == "" {
-			return fmt.Errorf("script config.script is required")
+		cfg, err := ParseScriptCheckConfig(c.Config)
+		if err != nil {
+			return err
 		}
 		if cfg.Network != "" && cfg.Network != protocol.SandboxNetworkNone {
 			return fmt.Errorf("script config.network must be empty or %q", protocol.SandboxNetworkNone)
@@ -167,6 +159,7 @@ func ValidateCheck(c *Check) error {
 		if c.ExecutionMode == ExecElevated && (cfg.Network != "" || cfg.ConstrainedLanguage) {
 			return fmt.Errorf("sandbox isolation options (network, constrained_language) require execution_mode %q", ExecSandboxed)
 		}
+		c.Config = cfg.Raw()
 		c.WarnThreshold, c.ErrThreshold = nil, nil
 	}
 	return nil

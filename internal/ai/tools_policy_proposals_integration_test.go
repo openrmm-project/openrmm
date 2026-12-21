@@ -33,11 +33,12 @@ func TestProposePolicyInOnePieceIsSwitchedOffIntegration(t *testing.T) {
 		models.PermPoliciesManage: true, models.PermPoliciesView: true, models.PermTasksManage: true, models.PermChecksManage: true,
 	}}
 	name := "AI baseline " + uuid.NewString()[:8]
+	script := approvedLibraryScript(t, f.ctx, f.st)
 	args, _ := json.Marshal(map[string]any{
 		"name": name, "description": "Workstations of one client",
 		"assignments": []map[string]string{{"scope_type": "client", "scope_id": f.theirClient}, {"scope_type": "client", "scope_id": f.theirClient}},
 		// A model that asks for its task switched on gets it switched off.
-		"tasks": []map[string]any{{"name": "Clean temp", "shell": "bash", "script": "find /tmp -mtime +7 -delete",
+		"tasks": []map[string]any{{"name": "Clean temp", "script_id": script,
 			"schedule_kind": "daily", "run_at_minute": 180, "timezone": "America/Sao_Paulo", "enabled": true}},
 		"checks": []map[string]any{{"type": "diskspace", "name": "Disk", "warn_threshold": 20, "err_threshold": 10, "config": map[string]string{"path": "/"}}},
 	})
@@ -83,8 +84,8 @@ func TestProposePolicyInOnePieceIsSwitchedOffIntegration(t *testing.T) {
 	for i, bad := range []map[string]any{
 		{"name": name + " scope", "assignments": []map[string]string{{"scope_type": "client", "scope_id": uuid.NewString()}}},
 		{"name": name + " tasks", "tasks": []map[string]any{
-			{"name": "ok", "shell": "sh", "script": "true", "schedule_kind": "interval", "interval_sec": 600},
-			{"name": "bad", "shell": "sh", "script": "true", "schedule_kind": "weekly"},
+			{"name": "ok", "script_id": script, "schedule_kind": "interval", "interval_sec": 600},
+			{"name": "bad", "script_id": script, "schedule_kind": "weekly"},
 		}},
 	} {
 		raw, _ := json.Marshal(bad)

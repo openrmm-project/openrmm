@@ -1708,3 +1708,7 @@ ALTER TABLE jobs
     ADD COLUMN IF NOT EXISTS script_signature  TEXT  NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS script_param_defs JSONB NOT NULL DEFAULT '[]',
     ADD COLUMN IF NOT EXISTS script_var_names  JSONB NOT NULL DEFAULT '[]';
+
+-- Migration 054 adds script visibility for users restricted to a client scope.
+ALTER TABLE scripts
+    ADD COLUMN IF NOT EXISTS hidden_from_scoped BOOLEAN NOT NULL DEFAULT FALSE;

@@ -205,6 +205,12 @@ func policyReview(ctx context.Context, q dbQuerier, id string, lock bool) (*mode
 			return nil, err
 		}
 	}
+	// The library scripts they run, whole. A script is not locked with the rest:
+	// editing one changes its content hash, which is in the fingerprint, so an
+	// edit after the review is read is refused as stale like any other change.
+	if review.Scripts, err = scriptsByID(ctx, q, referencedScriptIDs(review.Tasks, review.CheckFailureTasks, review.Checks)); err != nil {
+		return nil, err
+	}
 	if review.Exclusions, err = listExclusions(ctx, q, false, id); err != nil {
 		return nil, err
 	}
@@ -254,6 +260,11 @@ func (s *Store) ActivatePolicy(ctx context.Context, id, actor, fingerprint strin
 	}
 	if (review.PendingTasks > 0 && !rights.ApproveTasks) || (review.PendingChecks > 0 && !rights.ApproveChecks) {
 		return nil, ErrApprovalNotPermitted
+	}
+	// A task or check that runs a script nobody has reviewed cannot be put on a
+	// schedule: approve the script first, then activate.
+	if review.PendingScripts > 0 {
+		return nil, ErrScriptPending
 	}
 	out := &PolicyActivation{ApprovedPolicy: review.Policy.Pending}
 	// Only the proposals attached here and nowhere else: a proposal takes one

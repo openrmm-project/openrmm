@@ -176,14 +176,15 @@ test('CheckEditor exposes sandbox isolation options only for sandboxed script ch
   const editorSrc = rmm.slice(rmm.indexOf('function CheckEditor('), rmm.indexOf('// ---- where a check or task applies'));
   const states = [];
   const calls = [];
+  const errors = [];
   let cursor = 0;
   const sandbox = {
     React: { createElement: (type, props, ...children) => ({ type, props: props || {}, children }) },
     useState(initial) { const i = cursor++; if (!(i in states)) states[i] = typeof initial === 'function' ? initial() : initial; return [states[i], (v) => { states[i] = typeof v === 'function' ? v(states[i]) : v; }]; },
     useAuth: () => ({ can: () => true }),
-    useToast: () => ({ success() {}, info() {}, error() {} }),
-    useQuery: () => ({ data: { can_manage: false, assignments: [] } }),
-    checkType: (type) => ({ script: { label: 'Script', cfg: 'script', dir: 'script' }, diskspace: { label: 'Disk', cfg: 'path', dir: 'low', unit: '%' } }[type] || { label: type }),
+    useToast: () => ({ success() {}, info() {}, error(m) { errors.push(m); } }),
+    useQuery: () => ({ data: { can_manage: false, assignments: [], scripts: [{ id: 'lib-1', name: 'Disk report', shell: 'bash', execution_mode: 'sandboxed' }] } }),
+    checkType: (type) => ({ script: { label: 'Script', cfg: null, dir: 'script' }, diskspace: { label: 'Disk', cfg: 'path', dir: 'low', unit: '%' } }[type] || { label: type }),
     CHECK_TYPES: { diskspace: {}, script: {} },
     serverRuleConfig: () => ({}),
     attachmentTargets: () => [],
@@ -191,7 +192,7 @@ test('CheckEditor exposes sandbox isolation options only for sandboxed script ch
     syncAttachments: async () => {},
     t: (k) => k,
     api: { async createCheck(body) { calls.push(body); } },
-    ...Object.fromEntries(['Modal', 'Field', 'Select', 'Input', 'Button', 'Icon', 'Toggle', 'CodeEditor', 'ConfirmDialog', 'ExecutionModeField', 'AttachmentsField', 'PolicyAttachmentActions', 'ServerRuleFields'].map((n) => [n, n])),
+    ...Object.fromEntries(['Modal', 'Field', 'Select', 'Input', 'Button', 'Icon', 'Toggle', 'Combobox', 'ConfirmDialog', 'ExecutionModeField', 'AttachmentsField', 'PolicyAttachmentActions', 'ServerRuleFields'].map((n) => [n, n])),
   };
   vm.createContext(sandbox);
   vm.runInContext(transformSync(editorSrc, { loader: 'jsx' }).code, sandbox);
@@ -209,7 +210,18 @@ test('CheckEditor exposes sandbox isolation options only for sandboxed script ch
   toggles[0].props.onChange(true); // network = none
   toggles[1].props.onChange(true); // constrained_language = true
   tree = renderNew();
+  // A script check runs a library script: without one, nothing is sent.
   await walk((n) => n.type === 'Button' && n.props.variant === 'primary', tree)[0].props.onClick();
+  assert.equal(calls.length, 0);
+  assert.deepEqual(errors, ['checks.pickScript']);
+  const picker = walk((n) => n.type === 'Combobox', tree)[0];
+  assert.deepEqual(JSON.parse(JSON.stringify(picker.props.options)), [{ value: 'lib-1', label: 'Disk report' }]);
+  picker.props.onChange('lib-1');
+  tree = renderNew();
+  await walk((n) => n.type === 'Button' && n.props.variant === 'primary', tree)[0].props.onClick();
+  assert.equal(calls[0].config.script_id, 'lib-1');
+  assert.equal(calls[0].config.shell, undefined, 'the library script carries the shell');
+  assert.equal(calls[0].config.script, undefined, 'a script check carries no script text of its own');
   assert.equal(calls[0].execution_mode, 'sandboxed');
   assert.equal(calls[0].config.network, 'none');
   assert.equal(calls[0].config.constrained_language, true);
@@ -220,6 +232,7 @@ test('CheckEditor exposes sandbox isolation options only for sandboxed script ch
   assert.equal(walk((n) => n.props?.['data-testid'] === 'check-sandbox-options', tree).length, 0);
   await walk((n) => n.type === 'Button' && n.props.variant === 'primary', tree)[0].props.onClick();
   assert.equal(calls[1].execution_mode, 'elevated');
+  assert.equal(calls[1].config.script_id, 'lib-1');
   assert.equal(calls[1].config.network, undefined);
   assert.equal(calls[1].config.constrained_language, undefined);
   void render;

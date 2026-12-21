@@ -189,6 +189,9 @@ var migrationV52SQL string
 //go:embed migrations/053_script_signatures.sql
 var migrationV53SQL string
 
+//go:embed migrations/054_library_only_scripts.sql
+var migrationV54SQL string
+
 var migrations = []migration{
 	{version: 1, name: "baseline", sql: migrationV1SQL},
 	{version: 2, name: "pending_totp_secret", sql: migrationV2SQL},
@@ -243,6 +246,7 @@ var migrations = []migration{
 	{version: 51, name: "check_failure_tasks", sql: migrationV51SQL},
 	{version: 52, name: "execution_mode", sql: migrationV52SQL},
 	{version: 53, name: "script_signatures", sql: migrationV53SQL},
+	{version: 54, name: "library_only_scripts", sql: migrationV54SQL},
 }
 
 // Migrate applies pending migrations atomically. The transaction-scoped lock

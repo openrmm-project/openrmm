@@ -593,6 +593,7 @@ func listPreapprovedActions(ctx context.Context, tc ToolContext) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	scripts = models.VisibleScripts(scripts, tc.ScopeUserID != "")
 	allowed, why := tc.autonomyDecision(ctx, ClassPreapproved)
 	type action struct {
 		ID          string               `json:"id"`
@@ -628,7 +629,7 @@ func runPreapprovedAction(ctx context.Context, tc ToolContext, args json.RawMess
 	}
 	timeoutSec := in.TimeoutSec.Resolve(models.DefaultJobTimeoutSec)
 	sc, err := tc.Store.GetScript(ctx, in.ScriptID)
-	if err != nil {
+	if err != nil || !models.ScriptVisibleTo(sc, tc.ScopeUserID != "") {
 		return errResult("script not found")
 	}
 	if sc.Pending {

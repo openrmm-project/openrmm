@@ -47,12 +47,21 @@ func newCheckTaskFixture(t *testing.T, onWarning bool) *checkTaskFixture {
 		t.Fatal(err)
 	}
 	f.frames = live.Add(f.agent.ID, func() {})
+	// The check and the task each run a library script.
+	probe, err := st.CreateScript(ctx, &models.Script{Name: "Spooler probe", Shell: models.ShellBash, Body: "exit 2", Category: "Tests"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fix, err := st.CreateScript(ctx, &models.Script{Name: "Spooler fix", Shell: models.ShellBash, Body: "echo fix", Category: "Tests"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if f.check, err = st.CreateCheck(ctx, &models.Check{Attachments: models.OnAgent(&f.agent.ID), Type: models.CheckScript,
-		Name: "Spooler running", Config: json.RawMessage(`{"shell":"bash","script":"exit 2"}`), Enabled: true,
+		Name: "Spooler running", Config: json.RawMessage(`{"script_id":"` + probe.ID + `"}`), Enabled: true,
 		IntervalSec: 60, TimeoutSec: 30, FailureCount: 2, RecoveryCount: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if f.task, err = st.CreateTask(ctx, &models.Task{Name: "Restart Spooler", Shell: models.ShellBash, Script: "echo fix",
+	if f.task, err = st.CreateTask(ctx, &models.Task{Name: "Restart Spooler", ScriptID: &fix.ID,
 		ScheduleKind: models.ScheduleCheckFailure, TriggerCheckIDs: []string{f.check.ID}, TriggerOnWarning: onWarning,
 		Enabled: true, TimeoutSec: 60}); err != nil {
 		t.Fatal(err)

@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -137,8 +138,11 @@ func proposalResult(kind, id, name string, target string) (any, error) {
 // proposedTaskArgs is one task as AI Chat and MCP describe it, alone
 // (propose_task) or inside a policy proposal (propose_policy).
 type proposedTaskArgs struct {
-	Name         string                    `json:"name"`
-	Shell        string                    `json:"shell"`
+	Name string `json:"name"`
+	// ScriptID is the library script the task runs. A task carries no script of
+	// its own: Script is read only to refuse it with a message that says what to
+	// do instead.
+	ScriptID     string                    `json:"script_id"`
 	Script       string                    `json:"script"`
 	ScheduleKind string                    `json:"schedule_kind"`
 	IntervalSec  int                       `json:"interval_sec"`
@@ -163,18 +167,13 @@ func (in proposedTaskArgs) task(tc ToolContext) (*models.Task, error) {
 	if strings.TrimSpace(in.Name) == "" {
 		return nil, fmt.Errorf("name is required")
 	}
-	if strings.TrimSpace(in.Script) == "" {
-		return nil, fmt.Errorf("script is required")
-	}
-	if !models.SupportedShell(in.Shell) {
-		return nil, fmt.Errorf("unsupported shell %q", in.Shell)
-	}
+	scriptID := strings.TrimSpace(in.ScriptID)
 	timeoutSec := in.TimeoutSec.Resolve(models.DefaultJobTimeoutSec)
 	if err := models.ValidateJobTimeout(timeoutSec); err != nil {
 		return nil, err
 	}
 	t := &models.Task{
-		Name: strings.TrimSpace(in.Name), Shell: in.Shell, Script: in.Script,
+		Name: strings.TrimSpace(in.Name), ScriptID: &scriptID, Script: in.Script,
 		ScheduleKind: in.ScheduleKind, IntervalSec: in.IntervalSec,
 		RunAtMinute: in.RunAtMinute, DaysOfWeek: in.DaysOfWeek, RunAtMinutes: in.RunAtMinutes,
 		Timezone: in.Timezone, TimeoutSec: timeoutSec,
@@ -189,10 +188,65 @@ func (in proposedTaskArgs) task(tc ToolContext) (*models.Task, error) {
 	if t.ScheduleKind == "" {
 		t.ScheduleKind = models.ScheduleInterval
 	}
+	if err := models.ValidateTaskScript(t); err != nil {
+		return nil, withLibraryFlow(err)
+	}
 	if err := models.ValidateSchedule(t); err != nil {
 		return nil, err
 	}
 	return t, nil
+}
+
+// withLibraryFlow tells the assistant how to get what it wanted when it handed
+// a task or check a script of its own, or none: the script goes in the library
+// first, and the task or check points at it.
+func withLibraryFlow(err error) error {
+	if errors.Is(err, models.ErrInlineScript) || errors.Is(err, models.ErrScriptRequired) {
+		return fmt.Errorf("%w. To run new code: call propose_library_script with it, then pass the script_id it returns here; to run a script that already exists, find its id with list_scripts", err)
+	}
+	return err
+}
+
+// requireLibraryScripts refuses a proposal that names a library script that
+// does not exist. A script that is itself still a proposal is allowed: the
+// task or check is created switched off, and a person approves the script
+// before switching it on.
+func (tc ToolContext) requireLibraryScripts(ctx context.Context, ids ...string) error {
+	for _, id := range ids {
+		sc, err := tc.Store.LibraryScriptFor(ctx, id, false)
+		if err != nil {
+			return err
+		}
+		if !models.ScriptMayBeNamed(sc, tc.ScopeUserID != "", "") {
+			return store.ErrNoSuchScript
+		}
+	}
+	return nil
+}
+
+// requireCheckLibraryScript is requireLibraryScripts for a script check, which
+// cannot bind script variables.
+func (tc ToolContext) requireCheckLibraryScript(ctx context.Context, id string) error {
+	sc, err := tc.Store.LibraryScriptForCheck(ctx, id, false)
+	if err != nil {
+		return err
+	}
+	if !models.ScriptMayBeNamed(sc, tc.ScopeUserID != "", "") {
+		return store.ErrNoSuchScript
+	}
+	return nil
+}
+
+// checkScriptID is the library script a proposed script check runs, or "".
+func checkScriptID(c *models.Check) string {
+	if c.Type != models.CheckScript {
+		return ""
+	}
+	cfg, err := models.ParseScriptCheckConfig(c.Config)
+	if err != nil {
+		return ""
+	}
+	return cfg.ScriptID
 }
 
 func proposeTask(ctx context.Context, tc ToolContext, args json.RawMessage) (any, error) {
@@ -215,6 +269,9 @@ func proposeTask(ctx context.Context, tc ToolContext, args json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
+	if err := tc.requireLibraryScripts(ctx, *t.ScriptID); err != nil {
+		return nil, err
+	}
 	// A proposal applies to the one device or policy it names; it can be
 	// attached elsewhere only once a person has approved it.
 	t.Attachments = []models.Attachment{{AgentID: agentID, PolicyID: policyID, AddedBy: t.ProposedBy}}
@@ -226,7 +283,7 @@ func proposeTask(ctx context.Context, tc ToolContext, args json.RawMessage) (any
 		}
 		out = saved
 		tc.auditProposal(ctx, st, "task.propose", saved.ID, proposalTargetAudit(map[string]any{
-			"name": saved.Name, "shell": saved.Shell, "schedule_kind": saved.ScheduleKind, "timeout_sec": saved.TimeoutSec,
+			"name": saved.Name, "script_id": *saved.ScriptID, "schedule_kind": saved.ScheduleKind, "timeout_sec": saved.TimeoutSec,
 			"execution_mode": saved.ExecutionMode,
 		}, agentID, policyID))
 		return nil
@@ -313,6 +370,11 @@ func proposeCheck(ctx context.Context, tc ToolContext, args json.RawMessage) (an
 	c, err := in.proposedCheckArgs.check(tc, agentID, policyID)
 	if err != nil {
 		return nil, err
+	}
+	if id := checkScriptID(c); id != "" {
+		if err := tc.requireCheckLibraryScript(ctx, id); err != nil {
+			return nil, err
+		}
 	}
 	var out *models.Check
 	err = tc.writeTargetProposal(ctx, policyID, func(st *store.Store) error {
@@ -503,6 +565,19 @@ func proposePolicy(ctx context.Context, tc ToolContext, args json.RawMessage) (a
 			return nil, fmt.Errorf("check %d: %w", i+1, err)
 		}
 		p.Checks = append(p.Checks, *c)
+	}
+	// The shape of everything is settled; now the scripts they name must exist.
+	for i, t := range p.Tasks {
+		if err := tc.requireLibraryScripts(ctx, *t.ScriptID); err != nil {
+			return nil, fmt.Errorf("task %d: %w", i+1, err)
+		}
+	}
+	for i := range p.Checks {
+		if id := checkScriptID(&p.Checks[i]); id != "" {
+			if err := tc.requireCheckLibraryScript(ctx, id); err != nil {
+				return nil, fmt.Errorf("check %d: %w", i+1, err)
+			}
+		}
 	}
 	review, err := tc.Store.CreatePolicyProposal(ctx, p)
 	if err != nil {

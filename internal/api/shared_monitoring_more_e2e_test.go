@@ -91,7 +91,8 @@ func attachmentKeys(t *testing.T, body string) string {
 // company A, what they see of a shared task and what they may change.
 func TestSharedTaskAttachmentEndpointsE2EIntegration(t *testing.T) {
 	f := newSharedFixture(t)
-	task := `"name":"cleanup","shell":"bash","script":"true","schedule_kind":"interval","interval_sec":3600`
+	lib := f.libraryScript()
+	task := `"name":"cleanup","script_id":"` + lib + `","schedule_kind":"interval","interval_sec":3600`
 	var created struct {
 		ID string `json:"id"`
 	}
@@ -161,6 +162,7 @@ func TestSharedTaskAttachmentEndpointsE2EIntegration(t *testing.T) {
 // changes), and reading proposals by a malformed or unknown id.
 func TestEditProposalStepsE2EIntegration(t *testing.T) {
 	f := newSharedFixture(t)
+	lib := f.libraryScript()
 	tc := ai.ToolContext{Store: f.store, Actor: "e2e-admin"}
 	propose := func(tool string, args map[string]any) string {
 		t.Helper()
@@ -176,7 +178,7 @@ func TestEditProposalStepsE2EIntegration(t *testing.T) {
 		return out.ID
 	}
 	check, err := f.store.CreateCheck(f.ctx, &models.Check{Attachments: []models.Attachment{{AgentID: &f.a1}, {PolicyID: &f.policy}},
-		Type: models.CheckScript, Name: "probe", Config: json.RawMessage(`{"shell":"bash","script":"true"}`), IntervalSec: 300, TimeoutSec: 30, Enabled: true})
+		Type: models.CheckScript, Name: "probe", Config: json.RawMessage(`{"script_id":"` + lib + `"}`), IntervalSec: 300, TimeoutSec: 30, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,6 +248,7 @@ func TestEditProposalStepsE2EIntegration(t *testing.T) {
 // policy without policies.manage are all refused, and nothing is proposed.
 func TestAIToolsKeepTheUsersScopeOnSharedItemsE2EIntegration(t *testing.T) {
 	f := newSharedFixture(t)
+	lib := f.libraryScript()
 	user, err := f.store.CreateUserWithScopes(f.ctx, "tech-"+uuid.NewString()[:8], "hash", models.RoleTech,
 		[]models.UserScope{{ScopeType: models.ScopeClient, ScopeID: f.clientA}})
 	if err != nil {
@@ -254,17 +257,17 @@ func TestAIToolsKeepTheUsersScopeOnSharedItemsE2EIntegration(t *testing.T) {
 	perms := map[string]bool{models.PermChecksView: true, models.PermChecksManage: true, models.PermTasksView: true,
 		models.PermTasksManage: true, models.PermDevicesView: true, models.PermPoliciesView: true}
 	shared, err := f.store.CreateCheck(f.ctx, &models.Check{Attachments: []models.Attachment{{AgentID: &f.a1}, {AgentID: &f.b1}},
-		Type: models.CheckScript, Name: "shared-probe", Config: json.RawMessage(`{"shell":"bash","script":"true"}`), IntervalSec: 300, TimeoutSec: 30, Enabled: true})
+		Type: models.CheckScript, Name: "shared-probe", Config: json.RawMessage(`{"script_id":"` + lib + `"}`), IntervalSec: 300, TimeoutSec: 30, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	own, err := f.store.CreateCheck(f.ctx, &models.Check{Attachments: models.OnAgent(&f.a1),
-		Type: models.CheckScript, Name: "own-probe", Config: json.RawMessage(`{"shell":"bash","script":"true"}`), IntervalSec: 300, TimeoutSec: 30, Enabled: true})
+		Type: models.CheckScript, Name: "own-probe", Config: json.RawMessage(`{"script_id":"` + lib + `"}`), IntervalSec: 300, TimeoutSec: 30, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	sharedTask, err := f.store.CreateTask(f.ctx, &models.Task{Attachments: []models.Attachment{{AgentID: &f.a1}, {AgentID: &f.b1}},
-		Name: "shared-task", Shell: "bash", Script: "true", ScheduleKind: models.ScheduleInterval, IntervalSec: 3600})
+		Name: "shared-task", ScriptID: &lib, ScheduleKind: models.ScheduleInterval, IntervalSec: 3600})
 	if err != nil {
 		t.Fatal(err)
 	}

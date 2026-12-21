@@ -35,6 +35,16 @@ three layers (RFC #349):
   library script, it runs with `LeastPrivileged(task.execution_mode,
   script.execution_mode)` — `elevated` only when both the task and the script
   are `elevated`.
+- **Tasks and script checks run library scripts only:** a task names its
+  script with `script_id` and a script check with `config.script_id`; neither
+  carries shell or script text of its own, and the API, chat and MCP refuse
+  one that does. The script's own review, signature, execution mode and AI
+  release therefore apply to everything that runs on a schedule. A script check's
+  effective mode is `LeastPrivileged(check.execution_mode, script.execution_mode)`,
+  resolved when the check is dispatched. Upgrading converts the code tasks and
+  checks already carried into library scripts that start hidden from users
+  restricted to a scope of clients. See
+  [10-monitoring-policies](10-monitoring-policies.md#scheduled-tasks).
 - **AI edit proposals are lower-only:** `propose_script_edit`,
   `propose_task_edit`, and `propose_check_edit` may lower `execution_mode` from
   `elevated` to `sandboxed`, never raise `sandboxed` to `elevated`.
@@ -70,7 +80,17 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
   termination, plus `setrlimit` (`RLIMIT_AS` / `RLIMIT_NPROC`) for `sandboxed`
   runs. If cgroup v2 is present and creating a job cgroup fails, `sandboxed`
   fails closed while `elevated` logs a single warning and continues with
-  process-group cancellation.
+  process-group cancellation. The agent manages these cgroups itself, in the
+  same hierarchy a transient systemd scope would use, so it works the same with
+  or without systemd and inside containers that mount cgroup v2.
+- **Optional CPU cap (Linux and Windows):** `RMM_SCRIPT_MAX_CPU_PERCENT` caps the
+  processor time a run and everything it starts may use together, as a
+  percentage of one processor (`50` is half a processor, `200` is two). It is
+  off by default, because a cap nobody asked for only slows installers down. On
+  Linux it is `cpu.max` of the job cgroup, and needs the `cpu` controller to be
+  offered to the agent's cgroups (the agent says so in its log, once, if it is
+  not); on Windows it is a hard CPU rate cap on the Job Object, scaled to the
+  number of processors. macOS and BSD have no per-tree CPU limit to offer.
 - **Windows:** per-job Windows Job Object with `ActiveProcessLimit` (default
   `1024`), `JobMemoryLimit` (same default and overrides as Linux),
   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and, for `sandboxed` runs,
@@ -89,7 +109,9 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
 
 - Launches via an internal self-exec helper (`rmm-agent -sandbox-exec`) with
   configuration passed over an inherited pipe (never on the command line or
-  environment).
+  environment). The helper starts as root inside the run's cgroup, does the
+  setup that needs root, then gives up every privilege itself before it
+  executes the script, and checks that it did.
 - Drops root privileges to an identity of its own for each run: a UID/GID drawn
   at random from `0x70000000`-`0x7FFEFFFF`, a range no account uses, and
   checked against the local user and group databases. No account has to exist.
@@ -101,6 +123,13 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
   the device. That is a deliberate choice and gives up the isolation between
   concurrent runs. An account that resolves to UID or GID `0`, or to an id above
   `2147483647` (macOS `nobody` is recorded as `-2`), is refused.
+- Drops every capability, explicitly: the bounding set (`PR_CAPBSET_DROP`, as far
+  as the container lets root edit it), the ambient set, keep-capabilities, the
+  supplementary groups, and the effective, permitted and inheritable sets
+  (`capset`). Before it executes the script the helper verifies that its user and
+  group ids are the account's, that it has no supplementary group, that it
+  cannot become root again, and that no capability set holds anything; any
+  failure stops the run.
 - Sets `PR_SET_NO_NEW_PRIVS` so setuid/setgid binaries and file capabilities
   cannot elevate the worker.
 - Stages the script and sets `HOME` and `TMPDIR` inside an isolated `0700`
@@ -114,6 +143,15 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
 - **Opt-in network isolation (`network: "none"`):** creates an empty network
   namespace (`CLONE_NEWNET`, loopback only) when requested by a script check or
   local policy. Fails closed when the agent cannot unshare network namespaces.
+- **Opt-in read-only root (`sandbox_readonly_root`, local policy only):** the run
+  gets a mount namespace of its own in which every filesystem is read-only
+  except the run's own temporary directory (`/tmp/openrmm-sandbox-*`, which is
+  also its `HOME` and `TMPDIR`). The namespace is private, so nothing the helper
+  mounts reaches the agent or the host. A script that writes to `/tmp`,
+  `/var/tmp` or `/dev/shm` outside its own directory gets "read-only file
+  system"; one that writes where `TMPDIR` points is unaffected. It needs the
+  agent to run as root and to be allowed to create mount namespaces; where it
+  cannot be had the run does not start, and the job's output says why.
 
 ### macOS and BSD
 
@@ -123,7 +161,8 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
 - Hardens `/etc/rmm-agent` to `0711` on macOS (traverse-only for non-root,
   preserving the per-user remote-desktop session handoff in `remote-sessions/`)
   while keeping `state.json` and outbox files `0600` root-owned.
-- Fails closed if `network: "none"` is requested (no Linux network namespaces).
+- Fails closed if `network: "none"` or `sandbox_readonly_root` is requested (no
+  Linux namespaces).
 
 ### Windows
 
@@ -182,18 +221,33 @@ signing public keys can also be passed via `-script-signing-public-key` /
     "<base64-or-hex-32-byte-ed25519-public-key>"
   ],
   "sandbox_network": "none",
-  "sandbox_constrained_language": true
+  "sandbox_constrained_language": true,
+  "sandbox_readonly_root": true
 }
 ```
 
 ### Policy modes
 
-| `execution_policy` | Built-in queries & checks | `sandboxed` scripts | `elevated` scripts | Interactive terminal |
-|--------------------|---------------------------|---------------------|--------------------|----------------------|
-| `full` *(default)* | Allowed | Allowed | Allowed | Allowed |
-| `sandbox_only` | Allowed | Allowed | **Refused** | **Refused** |
-| `signed_elevated_only` | Allowed | Allowed | **Valid Ed25519 signature required** | **Refused** |
-| `read_only` | Allowed | **Refused** | **Refused** | **Refused** |
+| `execution_policy` | Built-in queries & checks | `sandboxed` scripts | `elevated` scripts | Interactive terminal | File transfer | Patch install & reboot |
+|--------------------|---------------------------|---------------------|--------------------|----------------------|---------------|------------------------|
+| `full` *(default)* | Allowed | Allowed | Allowed | Allowed | Allowed | Allowed |
+| `sandbox_only` | Allowed | Allowed | **Refused** | **Refused** | **Refused** | Allowed |
+| `signed_elevated_only` | Allowed | Allowed | **Valid Ed25519 signature required** | **Refused** | **Refused** | Allowed |
+| `read_only` | Allowed | **Refused** | **Refused** | **Refused** | **Refused** | **Refused** |
+
+*File transfer* is the file session and the file transfer inside a desktop
+session: the remote module reads and writes as `SYSTEM` or root, so putting a
+file in a system folder is running elevated code by another name. Outside
+`full`, a file session is refused with the reason (the technician sees it, as
+for a failed remote module) and a desktop session opens without its file
+transfer. Watching and controlling the desktop stay outside the policy.
+
+*Patch install & reboot*: `read_only` allows only inventory, heartbeat and
+`device_query`, so the device answers a patch install request with a failure for
+every identifier, naming the policy, and does not reboot. A patch **scan** is
+inventory and keeps working, and so does the signed self-update, so security
+fixes still reach the device. `sandbox_only` and `signed_elevated_only`
+restrict scripts and leave patching alone.
 
 Additional fields:
 
@@ -205,17 +259,76 @@ Additional fields:
   sandboxed run on Linux even if the server did not request it.
 - `sandbox_constrained_language`: set to `true` to force PowerShell
   `ConstrainedLanguageMode` on every sandboxed PowerShell run on Windows.
+- `sandbox_readonly_root`: set to `true` to give every sandboxed run on Linux a
+  read-only filesystem except its own directory. Refused on Windows and macOS,
+  as `network: "none"` is.
+
+### Putting the file in place
+
+The agent trusts the file only if an ordinary user could not have written it,
+and it does not ignore one it distrusts: it falls back to `read_only` (see
+below). So how the file gets there matters as much as what it says.
+
+**Windows.** The file's **owner must be SYSTEM, Administrators or
+TrustedInstaller**, and no other principal may hold a write right on it (write
+data, append, extended attributes, attributes, delete, change permissions or take
+ownership). Having no write entry for ordinary users is not enough on its own. The
+check runs in the service, which runs as SYSTEM.
+
+- [`scripts/set-local-policy.ps1`](../scripts/set-local-policy.ps1) writes the file
+  with all of that right: a temporary file in the same directory, UTF-8 without a
+  byte order mark, SYSTEM and Administrators only, owner Administrators, then one
+  replace so the agent never reads half a file or finds none. It refuses an
+  unknown mode, a malformed key, or an existing directory that ordinary users can
+  write to (they could swap the file while it is written), before writing
+  anything, and checks the result.
+  Run it elevated, by hand or from an Intune or Group Policy startup script; it
+  works on a machine that has the agent and on one that does not yet:
+
+  ```powershell
+  .\set-local-policy.ps1 -Mode signed_elevated_only -ScriptSigningPublicKey '<key>'
+  .\set-local-policy.ps1 -Mode sandbox_only -DisallowAdhocScripts -ConstrainedLanguage
+  .\set-local-policy.ps1 -Remove     # back to the default policy (full)
+  ```
+
+- Writing the file some other way, **copy it, do not move it**. `Move-Item` from a
+  user's folder keeps that user as the owner and the folder's permissions, so the
+  agent refuses the file and the endpoint stays in `read_only` until someone
+  recreates it. Set the owner and permissions as above, or copy from a location
+  only administrators can write.
+- With Group Policy Preferences (Files), choose the action **Update**, not
+  **Replace**. Replace deletes and recreates the file, and while it is missing at
+  the default path the agent runs with the default policy (`full`), the least
+  restrictive one, for as long as the gap lasts. *Update* rewrites it in place.
+- The installer warns when it finds an existing `policy.json` that the agent
+  would refuse (an owner that is not SYSTEM or Administrators, or a write entry
+  for anyone else), because an ordinary user can create the agent directory and a
+  file in it before the first install. The warning does not stop the install.
+
+**Linux and macOS.** The file and its directory must be owned by root and not
+writable by group or others. Create it with:
+
+```bash
+sudo install -o root -m 0644 policy.json /etc/rmm-agent/policy.json
+```
+
+**Checking the effect.** The agent reads the file on every job, so there is
+nothing to restart. What it applies is in the device's inventory
+(`GET /api/devices/{id}/inventory`) under `local_policy`: `execution_policy`,
+`allow_adhoc_scripts`, the fingerprints of the trusted signing keys and, when the
+file was refused, `fail_closed: true`. The console does not show this field yet.
 
 ### Fail-closed integrity checks
 
 The policy file is re-read on every evaluation so GPO/MDM updates apply without
 restarting the agent. If an explicit `-policy-file` is missing, if the file is a
 symlink/reparse point, if permissions/ownership allow modification by
-non-privileged users (non-root on Unix; non-`SYSTEM`/non-`Administrators` write
-ACE on Windows), if the JSON is malformed or contains unknown fields, or if any
+non-privileged users (non-root on Unix; on Windows an owner that is not
+SYSTEM, Administrators or TrustedInstaller, or a write entry for any other
+principal), if the JSON is malformed or contains unknown fields, or if any
 public key is invalid, the agent fails closed to `read_only` with
-`allow_adhoc_scripts: false` and refuses script execution and interactive
-terminal sessions.
+`allow_adhoc_scripts: false` and refuses script execution, interactive
+terminal sessions, file transfer, patch installation and reboots.
 
 Active policy metadata (mode, `allow_adhoc_scripts`, public-key fingerprints,
 and any fail-closed flag — never private keys) is reported in agent inventory
@@ -301,19 +414,27 @@ script signature** panel (or call `PUT /api/scripts/{id}/signature` with
   and gives it back when it ends, so nothing is shared with other services or
   with a concurrent run. Files a script leaves outside its own directory (for
   example in `/var/tmp`) stay owned by a UID nothing else uses.
-- **Network isolation is Linux-only and opt-in.** `network: "none"` (from a
-  script check or `policy.json`) gives the run an empty network namespace. On
-  Windows and macOS the request is refused rather than ignored.
+- **Network isolation and the read-only root are Linux-only and opt-in.**
+  `network: "none"` (from a script check or `policy.json`) gives the run an
+  empty network namespace, and `sandbox_readonly_root` (`policy.json` only)
+  gives it a read-only filesystem. On Windows and macOS the request is refused
+  rather than ignored.
 - **A signature authenticates content, not the decision to run it.** A
   signature proves the key holder approved that exact script, mode, parameters
   and variable names. It does not stop whoever controls the server from asking a
   device that pins the key to run that signed script again, or with a different
   allowed parameter value. Use `sandbox_only` where the device should never run
   an elevated script at all.
-- **The policy covers script jobs, script checks and the interactive terminal.**
-  Patch installation, built-in checks, device queries and remote desktop are
-  separate agent features and are not governed by `policy.json`.
-- **The Windows worker is verified in CI only.** The restricted token, Low
-  Integrity level and Job Object cannot be exercised on a Linux build machine;
-  check a sandboxed run on a Windows lab device (as `SYSTEM`) before relying on
-  it in production.
+- **The policy covers script jobs, script checks, the interactive terminal, file
+  transfer, and (in `read_only`) patch installation and reboot.** Built-in
+  checks, device queries, patch scans and watching or controlling the remote
+  desktop are separate agent features and are not governed by `policy.json`. A
+  reboot has no reply on the wire, so a refused one is logged on the device
+  rather than reported to the server.
+- **How the sandbox is tested.** CI runs the sandbox tests as an ordinary user
+  and again as root on the Linux and macOS runners, and on Windows both as an
+  administrator and as `SYSTEM` (through a scheduled task), so the identity
+  change, the state directory denial, the capability sets, the read-only root,
+  the cgroup limits and the orphan cleanup are exercised the way the installed
+  agent runs. A hosted runner is still not a fleet: check a sandboxed run on a
+  lab device of each system before relying on it in production.

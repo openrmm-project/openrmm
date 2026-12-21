@@ -473,7 +473,26 @@ func (s *Scheduler) dispatchChecks(ctx context.Context, agentID string, siteID, 
 				continue
 			}
 		}
-		if c.Type == models.CheckScript && c.ExecutionMode == models.ExecSandboxed {
+		// A script check runs a library script: resolved here, at the moment the
+		// check is sent, into what the agent runs. The mode is the lower of the
+		// check's own and its script's, as for a task.
+		mode, scriptConfig := c.ExecutionMode, c.Config
+		if c.Type == models.CheckScript {
+			cfg, err := models.ParseScriptCheckConfig(c.Config)
+			var sc *models.Script
+			if err == nil {
+				sc, err = s.store.LibraryScriptForCheck(ctx, cfg.ScriptID, true)
+			}
+			if err != nil {
+				if _, markErr := s.store.MarkCheckUnknown(ctx, c.ID, agentID, "Its library script cannot be run: "+err.Error(), now); markErr != nil {
+					s.recordError("mark script check without a runnable script "+c.ID, markErr)
+				}
+				continue
+			}
+			mode = models.LeastPrivileged(c.ExecutionMode, sc.ExecutionMode)
+			scriptConfig = models.AgentScriptCheckConfig(sc, cfg)
+		}
+		if c.Type == models.CheckScript && mode == models.ExecSandboxed {
 			if endpoint == nil {
 				endpoint, err = s.store.GetAgent(ctx, agentID)
 				if err != nil {
@@ -508,12 +527,12 @@ func (s *Scheduler) dispatchChecks(ctx context.Context, agentID string, siteID, 
 		}
 		msg := protocol.RunCheckMsg{
 			CheckID: c.ID, ExecutionID: execution.ID, Type: c.Type,
-			Config: c.Config, TimeoutSec: c.TimeoutSec,
+			Config: scriptConfig, TimeoutSec: c.TimeoutSec,
 		}
 		if c.Type == models.CheckScript {
 			// Only a script check runs code the mode applies to; the other
 			// types are built into the agent.
-			msg.ExecutionMode = c.ExecutionMode
+			msg.ExecutionMode = mode
 		}
 		if frame, err := encode(protocol.MsgRunCheck, msg); err == nil {
 			if !s.hub.Send(agentID, frame) {
@@ -551,14 +570,18 @@ func (s *Scheduler) dispatchTasks(ctx context.Context, agentID string, siteID, c
 		if !s.taskDue(t, last, now) {
 			continue
 		}
-		var library *models.Script
-		shell, script := t.Shell, t.Script
-		if t.ScriptID != nil {
-			if sc, err := s.store.GetScript(ctx, *t.ScriptID); err == nil {
-				library = sc
-				shell, script = sc.Shell, sc.Body
-			}
+		// A task runs a library script and nothing else: one that has none, or
+		// whose script cannot be loaded, does not run.
+		if t.ScriptID == nil {
+			log.Printf("scheduler: task %s has no library script and does not run", t.ID)
+			continue
 		}
+		library, err := s.store.GetScript(ctx, *t.ScriptID)
+		if err != nil {
+			log.Printf("scheduler: task %s: its library script could not be loaded: %v", t.ID, err)
+			continue
+		}
+		shell, script := library.Shell, library.Body
 		tid := t.ID
 		if _, err := s.jobs.RunAutomatedWithTimeout(ctx, agentID, shell, script, "task: "+t.Name, &tid, t.TimeoutSec, t.ExecutionMode, library); err != nil {
 			log.Printf("scheduler: run task %s: %v", t.ID, err)

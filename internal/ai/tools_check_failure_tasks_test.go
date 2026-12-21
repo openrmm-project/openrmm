@@ -11,6 +11,10 @@ import (
 
 const triggerCheckID = "11111111-1111-4111-8111-111111111111"
 
+// libraryScriptID names a library script in the tests that stop short of the
+// store: a task refers to its script by id and carries none of its own.
+const libraryScriptID = "00000000-0000-4000-8000-0000000000aa"
+
 func toolSchema(t *testing.T, name string) map[string]any {
 	t.Helper()
 	for _, tool := range Tools() {
@@ -75,7 +79,7 @@ func TestProposeCheckFailureTaskRefusesBeforeWriting(t *testing.T) {
 	ctx := context.Background()
 	perms := map[string]bool{models.PermTasksManage: true, models.PermChecksView: true}
 	args := func(extra string) json.RawMessage {
-		return json.RawMessage(`{"name":"Restart Spooler","shell":"bash","script":"systemctl restart cups","schedule_kind":"on_check_failure"` + extra + `}`)
+		return json.RawMessage(`{"name":"Restart Spooler","script_id":"` + libraryScriptID + `","schedule_kind":"on_check_failure"` + extra + `}`)
 	}
 	checks := `,"trigger_check_ids":["` + triggerCheckID + `"]`
 	for _, c := range []struct {
@@ -90,8 +94,9 @@ func TestProposeCheckFailureTaskRefusesBeforeWriting(t *testing.T) {
 		{"an id that is not one", args(`,"trigger_check_ids":["Spooler running"]`), perms, "not a valid id"},
 		{"a cooldown under a minute", args(checks + `,"trigger_cooldown_sec":59`), perms, "cooldown"},
 		{"too many runs", args(checks + `,"trigger_max_runs":101`), perms, "runs"},
-		{"no script", json.RawMessage(`{"name":"x","shell":"bash","script":" ","schedule_kind":"on_check_failure"` + checks + `}`), perms, "script is required"},
-		{"an unknown shell", json.RawMessage(`{"name":"x","shell":"zsh","script":"x","schedule_kind":"on_check_failure"` + checks + `}`), perms, "unsupported shell"},
+		{"no script", json.RawMessage(`{"name":"x","schedule_kind":"on_check_failure"` + checks + `}`), perms, "script_id is required"},
+		{"a script of its own", json.RawMessage(`{"name":"x","script":"systemctl restart cups","schedule_kind":"on_check_failure"` + checks + `}`), perms, "propose_library_script"},
+		{"an id that is not one for the script", json.RawMessage(`{"name":"x","script_id":"restart-cups","schedule_kind":"on_check_failure"` + checks + `}`), perms, "script_id"},
 		{"no checks.view", args(checks), map[string]bool{models.PermTasksManage: true}, "checks.view"},
 	} {
 		func() {
@@ -112,7 +117,7 @@ func TestProposeCheckFailureTaskRefusesBeforeWriting(t *testing.T) {
 // proposal is refused there too, and nothing is written.
 func TestExecuteProposeCheckFailureTaskNeedsChecksView(t *testing.T) {
 	res := Execute(context.Background(), ToolContext{Actor: "mcp:client", Channel: ChannelMCP, Permissions: map[string]bool{models.PermTasksManage: true}},
-		"propose_task", json.RawMessage(`{"name":"Restart Spooler","shell":"bash","script":"systemctl restart cups","schedule_kind":"on_check_failure","trigger_check_ids":["`+triggerCheckID+`"]}`))
+		"propose_task", json.RawMessage(`{"name":"Restart Spooler","script_id":"`+libraryScriptID+`","schedule_kind":"on_check_failure","trigger_check_ids":["`+triggerCheckID+`"]}`))
 	if !strings.Contains(res.Output, "checks.view") {
 		t.Fatalf("output = %s", res.Output)
 	}
@@ -123,8 +128,8 @@ func TestExecuteProposeCheckFailureTaskNeedsChecksView(t *testing.T) {
 func TestProposePolicyRefusesACheckFailureTask(t *testing.T) {
 	tc := ToolContext{Actor: "mcp:client", Permissions: map[string]bool{models.PermTasksManage: true, models.PermChecksView: true, models.PermPoliciesManage: true}}
 	_, err := proposePolicy(context.Background(), tc, json.RawMessage(`{"name":"Printers","tasks":[
-		{"name":"Inventory","shell":"bash","script":"true","schedule_kind":"interval","interval_sec":3600},
-		{"name":"Restart Spooler","shell":"bash","script":"systemctl restart cups","schedule_kind":"on_check_failure","trigger_check_ids":["`+triggerCheckID+`"]}]}`))
+		{"name":"Inventory","script_id":"`+libraryScriptID+`","schedule_kind":"interval","interval_sec":3600},
+		{"name":"Restart Spooler","script_id":"`+libraryScriptID+`","schedule_kind":"on_check_failure","trigger_check_ids":["`+triggerCheckID+`"]}]}`))
 	if err == nil || !strings.Contains(err.Error(), "task 2") || !strings.Contains(err.Error(), "check failure") {
 		t.Fatalf("propose_policy: %v", err)
 	}

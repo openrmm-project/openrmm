@@ -155,17 +155,20 @@ func TestConfigurationChangesAreAuditedIntegration(t *testing.T) {
 		t.Errorf("check.delete detail = %v", d)
 	}
 
-	taskBody := func(script string) string {
-		return `{"name":"Cleanup ` + suffix + `","shell":"bash","script":"echo ` + script + `","schedule_kind":"interval","interval_sec":3600,"enabled":true,"policy_id":"` + policyID + `"}`
+	// A task runs a library script, so the scripts come first.
+	first := call(http.MethodPost, "/api/scripts", `{"name":"Cleanup one `+suffix+`","shell":"bash","body":"echo one"}`, http.StatusCreated)["id"].(string)
+	second := call(http.MethodPost, "/api/scripts", `{"name":"Cleanup two `+suffix+`","shell":"bash","body":"`+secret+`"}`, http.StatusCreated)["id"].(string)
+	taskBody := func(scriptID string) string {
+		return `{"name":"Cleanup ` + suffix + `","script_id":"` + scriptID + `","schedule_kind":"interval","interval_sec":3600,"enabled":true,"policy_id":"` + policyID + `"}`
 	}
-	task := call(http.MethodPost, "/api/tasks", taskBody("one"), http.StatusCreated)
+	task := call(http.MethodPost, "/api/tasks", taskBody(first), http.StatusCreated)
 	taskID := task["id"].(string)
 	if d := entry("task.create", taskID); d["name"] != "Cleanup "+suffix || d["schedule_kind"] != "interval" || d["policy_id"] != policyID {
 		t.Errorf("task.create detail = %v", d)
 	}
-	call(http.MethodPut, "/api/tasks/"+taskID, taskBody(secret), http.StatusOK)
-	if d := entry("task.update", taskID); !reflect.DeepEqual(changed(d), []string{"script"}) {
-		t.Errorf("task.update changed = %v, want [script]", changed(d))
+	call(http.MethodPut, "/api/tasks/"+taskID, taskBody(second), http.StatusOK)
+	if d := entry("task.update", taskID); !reflect.DeepEqual(changed(d), []string{"script_id"}) {
+		t.Errorf("task.update changed = %v, want [script_id]", changed(d))
 	}
 	call(http.MethodDelete, "/api/tasks/"+taskID, "", http.StatusOK)
 	if d := entry("task.delete", taskID); d["name"] != "Cleanup "+suffix {
@@ -247,6 +250,9 @@ func TestConfigAuditFieldsCoverEveryEditableField(t *testing.T) {
 		"ai_released_by": true, "ai_released_at": true, "ai_released_hash": true, "ai_released": true,
 		// A library script's offline Ed25519 signature has its own audited actions.
 		"signature": true, "signed_hash": true, "signed_by": true, "signed_at": true, "signed": true,
+		// Who sees a library script changes through its own endpoint, audited as
+		// script.visibility, and never by an edit of the script.
+		"hidden_from_scoped": true,
 	}
 	for _, tc := range []struct {
 		name   string

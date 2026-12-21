@@ -25,6 +25,9 @@ func proposeCheckFailureTask(ctx context.Context, tc ToolContext, agentID, polic
 	if !tc.hasPermission(models.PermChecksView) {
 		return nil, fmt.Errorf("missing permission: %s", models.PermChecksView)
 	}
+	if err := tc.requireLibraryScripts(ctx, *t.ScriptID); err != nil {
+		return nil, err
+	}
 	var out *models.Task
 	err = tc.Store.InConfigTransaction(ctx, func(tx *store.Store) error {
 		txTC := tc
@@ -41,7 +44,7 @@ func proposeCheckFailureTask(ctx context.Context, tc ToolContext, agentID, polic
 		}
 		out = saved
 		tc.auditProposal(ctx, tx, "task.propose", saved.ID, map[string]any{
-			"name": saved.Name, "shell": saved.Shell, "schedule_kind": saved.ScheduleKind,
+			"name": saved.Name, "script_id": *saved.ScriptID, "schedule_kind": saved.ScheduleKind,
 			"timeout_sec": saved.TimeoutSec, "execution_mode": saved.ExecutionMode, "trigger_checks": len(saved.TriggerCheckIDs),
 		})
 		return nil

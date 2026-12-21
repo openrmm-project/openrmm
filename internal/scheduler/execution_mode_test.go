@@ -38,12 +38,22 @@ func TestSandboxedScriptCheckVersionGateIntegration(t *testing.T) {
 	oldCh := live.Add(oldAgent.ID, func() {})
 	newCh := live.Add(newAgent.ID, func() {})
 
+	// A script check runs a library script: one sandboxed, one elevated.
+	lowScript, err := st.CreateScript(ctx, &models.Script{Name: "echo ok", Shell: models.ShellBash, Body: "echo ok", Category: "Tests", ExecutionMode: models.ExecSandboxed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootScript, err := st.CreateScript(ctx, &models.Script{Name: "echo root", Shell: models.ShellBash, Body: "echo root", Category: "Tests", ExecutionMode: models.ExecElevated})
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	sbOld, err := st.CreateCheck(ctx, &models.Check{
 		Attachments:   models.OnAgent(&oldAgent.ID),
 		Type:          models.CheckScript,
 		Name:          "Sandboxed on 0.14.2",
 		ExecutionMode: models.ExecSandboxed,
-		Config:        json.RawMessage(`{"shell":"bash","script":"echo ok"}`),
+		Config:        json.RawMessage(`{"script_id":"` + lowScript.ID + `"}`),
 		Enabled:       true, IntervalSec: 60, TimeoutSec: 15, FailureCount: 2, RecoveryCount: 2,
 	})
 	if err != nil {
@@ -54,7 +64,7 @@ func TestSandboxedScriptCheckVersionGateIntegration(t *testing.T) {
 		Type:          models.CheckScript,
 		Name:          "Elevated on 0.14.2",
 		ExecutionMode: models.ExecElevated,
-		Config:        json.RawMessage(`{"shell":"bash","script":"echo root"}`),
+		Config:        json.RawMessage(`{"script_id":"` + rootScript.ID + `"}`),
 		Enabled:       true, IntervalSec: 60, TimeoutSec: 15, FailureCount: 2, RecoveryCount: 2,
 	})
 	if err != nil {
@@ -65,7 +75,7 @@ func TestSandboxedScriptCheckVersionGateIntegration(t *testing.T) {
 		Type:          models.CheckScript,
 		Name:          "Sandboxed on 0.15.0",
 		ExecutionMode: models.ExecSandboxed,
-		Config:        json.RawMessage(`{"shell":"bash","script":"echo ok","network":"none"}`),
+		Config:        json.RawMessage(`{"script_id":"` + lowScript.ID + `","network":"none"}`),
 		Enabled:       true, IntervalSec: 60, TimeoutSec: 15, FailureCount: 2, RecoveryCount: 2,
 	})
 	if err != nil {

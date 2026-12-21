@@ -35,6 +35,7 @@ type proposalFixture struct {
 	mineClient  string
 	theirClient string
 	scopedUser  string
+	script      string // an approved library script a proposed task can run
 }
 
 func newProposalFixture(t *testing.T) proposalFixture {
@@ -88,6 +89,7 @@ func newProposalFixture(t *testing.T) proposalFixture {
 		mineAgent: mineAgent.ID, theirAgent: theirAgent.ID,
 		mineClient: mine.ID, theirClient: theirs.ID,
 		scopedUser: scoped.ID,
+		script:     approvedLibraryScript(t, ctx, st),
 	}
 }
 
@@ -108,10 +110,10 @@ func (f proposalFixture) tc() ToolContext {
 	}
 }
 
-func taskArgs(agentID string, extra map[string]any) json.RawMessage {
+func (f proposalFixture) taskArgs(agentID string, extra map[string]any) json.RawMessage {
 	in := map[string]any{
-		"agent_id": agentID, "name": "nightly", "shell": "bash",
-		"script": "echo hi", "schedule_kind": "interval", "interval_sec": 3600,
+		"agent_id": agentID, "name": "nightly", "script_id": f.script,
+		"schedule_kind": "interval", "interval_sec": 3600,
 	}
 	for k, v := range extra {
 		in[k] = v
@@ -125,7 +127,7 @@ func taskArgs(agentID string, extra map[string]any) json.RawMessage {
 func TestProposedTaskIsInertUntilReviewedIntegration(t *testing.T) {
 	f := newProposalFixture(t)
 
-	res := Execute(f.ctx, f.tc(), "propose_task", taskArgs(f.mineAgent, nil))
+	res := Execute(f.ctx, f.tc(), "propose_task", f.taskArgs(f.mineAgent, nil))
 	if strings.Contains(res.Output, `"error"`) {
 		t.Fatalf("propose_task failed: %s", res.Output)
 	}
@@ -171,7 +173,7 @@ func TestProposedTaskCannotBeCreatedEnabledIntegration(t *testing.T) {
 	f := newProposalFixture(t)
 
 	res := Execute(f.ctx, f.tc(), "propose_task",
-		taskArgs(f.mineAgent, map[string]any{"enabled": true}))
+		f.taskArgs(f.mineAgent, map[string]any{"enabled": true}))
 	if strings.Contains(res.Output, `"error"`) {
 		t.Fatalf("propose_task failed: %s", res.Output)
 	}
@@ -183,7 +185,7 @@ func TestProposedTaskCannotBeCreatedEnabledIntegration(t *testing.T) {
 	// And directly at the store, bypassing the tool entirely: the constraint is
 	// the real guard, because the REST handlers are a second path into this row.
 	_, err := f.st.CreateTask(f.ctx, &models.Task{
-		Attachments: models.OnAgent(&f.mineAgent), Name: "sneaky", Shell: "bash", Script: "echo hi",
+		Attachments: models.OnAgent(&f.mineAgent), Name: "sneaky", ScriptID: &f.script,
 		ScheduleKind: models.ScheduleInterval, IntervalSec: 3600,
 		Enabled: true, ProposedBy: "ai:someone",
 	})
@@ -196,7 +198,7 @@ func TestProposedTaskCannotBeCreatedEnabledIntegration(t *testing.T) {
 // the row still says an AI wrote it.
 func TestAcceptingAProposalKeepsItsProvenanceIntegration(t *testing.T) {
 	f := newProposalFixture(t)
-	Execute(f.ctx, f.tc(), "propose_task", taskArgs(f.mineAgent, nil))
+	Execute(f.ctx, f.tc(), "propose_task", f.taskArgs(f.mineAgent, nil))
 	tasks, _ := f.st.ListTasks(f.ctx, f.mineAgent, "")
 	task := tasks[0]
 

@@ -56,6 +56,7 @@ function ScriptsScreen() {
             <div className="text-[12px] text-muted mt-1 line-clamp-2 leading-snug">{s.description}</div>
             {(s.variables || []).length > 0 && <div className="text-[11px] text-brandhi mt-1">{t('vars.variables')}</div>}
             {s.pending && <div className="mt-1.5 inline-flex items-center gap-1 rounded-md bg-warn/10 border border-warn/30 text-warn px-1.5 py-0.5 text-[10.5px] font-semibold"><Icon name="sparkle" size={10} />{t('proposal.awaiting')}</div>}
+            {s.hidden_from_scoped && <div className="mt-1.5 inline-flex items-center gap-1 rounded-md bg-raised border border-line text-muted px-1.5 py-0.5 text-[10.5px] font-semibold"><Icon name="eye" size={10} />{t('script.hiddenBadge')}</div>}
             <div className="text-[11px] text-faint mt-2.5 flex items-center gap-1.5 flex-wrap"><Icon name="grid" size={11} />{s.category}
               <span className="ml-auto inline-flex items-center gap-1">
                 {s.signed && <span className="inline-flex items-center gap-1 rounded-md bg-oksoft border border-ok/25 text-ok px-1.5 py-0.5 text-[10px] font-semibold"><Icon name="shield" size={10} />{t('script.signedBadge')}</span>}
@@ -395,6 +396,7 @@ function ScriptEditor({ script, onClose, categories = [] }) {
           {variables.filter((name) => !(variablesQ.data?.variables || []).some((v) => v.name === name)).map((name) => <div key={name} className="text-warn">{name}<Button size="sm" disabled={readOnly || shell === 'cmd' || !can('scripts.variables')} onClick={() => setVariables(variables.filter((value) => value !== name))}>{t('action.remove')}</Button></div>)}
         </div>
         {pending && <div role="note" className="rounded-xl border border-warn/30 bg-warn/10 p-3 text-[12px] text-warn">{t('script.pendingHint', { who: script.proposed_by })}</div>}
+        {script && <ScriptVisibilityPanel script={script} />}
         {script && !pending && <ScriptSignaturePanel script={script} contentChanged={contentChanged} />}
         {script && !pending && <AIReleasePanel script={script} contentChanged={contentChanged} />}
       </div>
@@ -667,6 +669,45 @@ function AIReleasePanel({ script, contentChanged }) {
   );
 }
 
+// ScriptVisibilityPanel says who sees a script. The library is global, so a user
+// restricted to some clients reads every script; the ones converted from a
+// task's or check's own code start hidden from them (they may hold values meant
+// for the people who ran that task), until an administrator shows them.
+function ScriptVisibilityPanel({ script }) {
+  const { can } = useAuth();
+  const toast = useToast();
+  const [current, setCurrent] = useState(script);
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const hidden = !!current.hidden_from_scoped;
+  const canManage = can('scripts.manage');
+  if (!hidden && !canManage) return null;
+  const change = async (next) => {
+    setBusy(true);
+    try {
+      const out = await api.setScriptVisibility(current.id, next);
+      setCurrent(out);
+      toast.success(next ? t('script.visibilityHidden') : t('script.visibilityShown'));
+      setConfirm(false);
+    } catch (e) { toast.error(t('script.visibilityFailed'), e.message); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div data-testid="script-visibility-panel" className={cx('rounded-xl border p-3', hidden ? 'border-warn/30 bg-warn/10' : 'border-line')}>
+      <div className="flex items-start gap-3">
+        <div className="h-8 w-8 rounded-lg bg-raised border border-line flex items-center justify-center text-muted shrink-0"><Icon name="eye" size={15} /></div>
+        <div className="flex-1 min-w-0">
+          <div className="text-[12.5px] font-semibold text-ink">{t('script.visibilityTitle')}</div>
+          <div className="text-[11.5px] text-muted mt-0.5 leading-relaxed">{hidden ? t('script.hiddenHelp') : t('script.visibleHelp')}</div>
+        </div>
+        {canManage && <Button size="sm" variant={hidden ? 'secondary' : 'ghost'} loading={busy} onClick={() => (hidden ? setConfirm(true) : change(true))}>{hidden ? t('script.showToEveryone') : t('script.hideFromScoped')}</Button>}
+      </div>
+      <ConfirmDialog open={confirm} onClose={() => setConfirm(false)} onConfirm={() => change(false)}
+        title={t('script.showConfirmTitle')} body={t('script.showConfirmBody')} confirmLabel={t('script.showToEveryone')} />
+    </div>
+  );
+}
+
 /* ================================ POLICIES ================================ */
 function PoliciesScreen() {
   const { can } = useAuth();
@@ -779,6 +820,9 @@ function PolicyActivation({ policy, scopeName, onClose, onActivated }) {
   const state = (row) => (awaitingReview(row) ? t('pol.reviewWillApprove') : row.enabled ? t('pol.reviewOn') : t('pol.reviewStaysOff'));
   const tasks = review?.tasks || [], checks = review?.checks || [], cfTasks = review?.check_failure_tasks || [], scopes = review?.assignments || [];
   const reviewCheckNames = {}; checks.forEach((c) => reviewCheckNames[c.id] = c.name);
+  // The library scripts the tasks and checks run, sealed into the review: a
+  // person reads their code here before the policy is switched on.
+  const reviewScripts = {}; (review?.scripts || []).forEach((x) => reviewScripts[x.id] = x);
   // Items that will run with full rights, counted so the confirmation says
   // so once at the top, not only inside each row.
   const elevatedCount = [...tasks, ...cfTasks].filter((x) => x.execution_mode === 'elevated').length + checks.filter((c) => c.type === 'script' && c.execution_mode === 'elevated').length;
@@ -803,14 +847,14 @@ function PolicyActivation({ policy, scopeName, onClose, onActivated }) {
             {tasks.length ? <div className="space-y-3">{tasks.map((task) => (
               <div key={task.id} className="rounded-xl border border-line p-3">
                 <div className="flex items-center gap-2 mb-1"><span className="text-[13px] font-medium text-ink">{task.name}</span><span className="text-[11px] text-faint">{state(task)}</span></div>
-                <TaskReview task={task} target={policy.name} />
+                <TaskReview task={task} target={policy.name} script={reviewScripts[task.script_id]} />
               </div>))}</div> : <p className="text-[12.5px] text-faint">{t('pol.reviewNone')}</p>}
           </ReviewSection>
           <ReviewSection title={t('pol.reviewChecks')}>
             {checks.length ? <div className="space-y-3">{checks.map((c) => (
               <div key={c.id} className="rounded-xl border border-line p-3">
                 <div className="flex items-center gap-2 mb-1"><span className="text-[13px] font-medium text-ink">{c.name}</span><span className="text-[11px] text-faint">{state(c)}</span></div>
-                <CheckReview check={c} target={policy.name} />
+                <CheckReview check={c} target={policy.name} script={reviewScripts[c.config?.script_id]} />
               </div>))}</div> : <p className="text-[12.5px] text-faint">{t('pol.reviewNone')}</p>}
           </ReviewSection>
           {cfTasks.length > 0 && (
@@ -818,7 +862,7 @@ function PolicyActivation({ policy, scopeName, onClose, onActivated }) {
               <div className="space-y-3">{cfTasks.map((task) => (
                 <div key={task.id} className="rounded-xl border border-line p-3">
                   <div className="flex items-center gap-2 mb-1"><span className="text-[13px] font-medium text-ink">{task.name}</span><span className="text-[11px] text-faint">{state(task)}</span></div>
-                  <TaskReview task={task} checkNames={reviewCheckNames} />
+                  <TaskReview task={task} checkNames={reviewCheckNames} script={reviewScripts[task.script_id]} />
                 </div>))}</div>
             </ReviewSection>
           )}
@@ -1076,7 +1120,7 @@ function PolicyDetail({ policy, onClose, onSaved }) {
       <ReviewModal open={!!reviewTask} onClose={() => setReviewTask(null)} busy={reviewBusy}
         title={reviewTask && t('review.taskTitle', { name: reviewTask.name })} intro={t('review.taskIntro')} confirmLabel={t('review.approve')}
         onConfirm={async () => { setReviewBusy(true); try { await toggleTask(reviewTask); setReviewTask(null); } finally { setReviewBusy(false); } }}>
-        {reviewTask && <TaskReview task={reviewTask} target={policy.name} scriptName={(scriptsQ.data?.scripts || []).find((x) => x.id === reviewTask.script_id)?.name} />}
+        {reviewTask && <TaskReview task={reviewTask} target={policy.name} script={(scriptsQ.data?.scripts || []).find((x) => x.id === reviewTask.script_id)} scriptName={(scriptsQ.data?.scripts || []).find((x) => x.id === reviewTask.script_id)?.name} />}
       </ReviewModal>
       {editCheck && <CheckEditor check={editCheck === 'new' ? null : editCheck} onClose={() => setEditCheck(null)}
         devMap={devMap} policies={policiesQ.data?.policies || []} defaultPolicyId={policy.id} />}

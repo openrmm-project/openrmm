@@ -68,7 +68,10 @@ func (s *Server) editTargetVisible(r *http.Request, kind string, t *store.EditTa
 	}
 	switch kind {
 	case models.EditScript:
-		return true, nil // the library is global and read by anyone with scripts.view
+		// The library is global and read by anyone with scripts.view, except for
+		// a script hidden from users restricted to a scope.
+		hidden, _ := t.Object["hidden_from_scoped"].(bool)
+		return !hidden, nil
 	case models.EditCheck:
 		visible, _, err := s.attachmentAccess(r, attachmentsOf(t))
 		return visible, err

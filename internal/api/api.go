@@ -423,6 +423,7 @@ func (s *Server) Router() http.Handler {
 		r.With(s.requirePermission(models.PermScriptsManage)).Put("/scripts/{id}", s.updateScript)
 		r.With(s.requirePermission(models.PermScriptsManage)).Delete("/scripts/{id}", s.deleteScript)
 		r.With(s.requirePermission(models.PermScriptsManage)).Post("/scripts/{id}/approve", s.approveScript)
+		r.With(s.requirePermission(models.PermScriptsManage)).Put("/scripts/{id}/visibility", s.setScriptVisibility)
 		r.With(s.requirePermission(models.PermScriptsManage)).Put("/scripts/{id}/signature", s.setScriptSignature)
 		r.With(s.requirePermission(models.PermScriptsManage)).Delete("/scripts/{id}/signature", s.clearScriptSignature)
 		r.With(s.requirePermission(models.PermScriptsManage), s.requirePermission(models.PermAIAutonomyManage)).
@@ -1876,11 +1877,11 @@ func (s *Server) createBulkJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "send script or script_id, not both")
 		return
 	case in.ScriptID != "":
-		sc, err := s.store.GetScript(r.Context(), in.ScriptID)
-		if err != nil {
-			writeErr(w, httpStatusFor(err), err.Error())
+		sc, ok := s.visibleScript(w, r, in.ScriptID)
+		if !ok {
 			return
 		}
+		var err error
 		if sc.Pending {
 			writeErr(w, http.StatusConflict, store.ErrScriptPending.Error())
 			return

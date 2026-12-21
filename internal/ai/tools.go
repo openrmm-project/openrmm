@@ -154,13 +154,12 @@ func Tools() []Tool {
 		}},
 		{Type: "function", Function: FunctionDef{
 			Name:        "propose_task",
-			Description: "Propose a SCHEDULED task (a script that runs on a schedule) for one device or for a policy, or a task that runs ON CHECK FAILURE (schedule_kind on_check_failure): it runs on the device where one of its checks fails, once per alert, and has no targets of its own. Its script gets RMM_CHECK_ID, RMM_CHECK_NAME, RMM_CHECK_TYPE, RMM_CHECK_STATUS, RMM_CHECK_OUTPUT (one line) and RMM_ALERT_ID as environment variables (not in cmd). Server alert rules cannot be linked; get check ids from list_checks. This DOES NOT create working automation: the task is created DISABLED and never runs until a person reviews and enables it in the console. Always tell the user their review is required. Use propose_script instead for something that should run once.",
+			Description: "Propose a SCHEDULED task (a script that runs on a schedule) for one device or for a policy, or a task that runs ON CHECK FAILURE (schedule_kind on_check_failure): it runs on the device where one of its checks fails, once per alert, and has no targets of its own. Its script gets RMM_CHECK_ID, RMM_CHECK_NAME, RMM_CHECK_TYPE, RMM_CHECK_STATUS, RMM_CHECK_OUTPUT (one line) and RMM_ALERT_ID as environment variables (not in cmd). Server alert rules cannot be linked; get check ids from list_checks. This DOES NOT create working automation: the task is created DISABLED and never runs until a person reviews and enables it in the console. Always tell the user their review is required. The task runs a script from the LIBRARY and takes no script text of its own: if the code does not exist yet, call propose_library_script first (a person approves it), then pass the script_id it returns here; list_scripts finds existing ones. Use propose_script instead for something that should run once.",
 			Parameters: json.RawMessage(`{"type":"object","properties":{
 				"agent_id":{"type":"string","description":"target device id; give this OR policy_id, never both; leave both out for on_check_failure"},
 				"policy_id":{"type":"string","description":"target policy id; the task then applies to every device the policy is assigned to"},
 				"name":{"type":"string","description":"short name for the task"},
-				"shell":{"type":"string","enum":["bash","sh","powershell","cmd","python"],"description":"interpreter for the script"},
-				"script":{"type":"string","description":"the full script source"},
+				"script_id":{"type":"string","description":"id of the library script the task runs (propose_library_script creates one; list_scripts lists them)"},
 				"schedule_kind":{"type":"string","enum":["interval","daily","weekly","on_check_failure"],"description":"how it repeats, or on_check_failure to run where one of its checks fails"},
 				"interval_sec":{"type":"integer","description":"interval schedules: seconds between runs"},
 				"run_at_minute":{"type":"integer","description":"daily schedules: minutes since midnight in timezone (0-1439)"},
@@ -173,11 +172,11 @@ func Tools() []Tool {
 				"trigger_on_warning":{"type":"boolean","description":"on_check_failure: also run when a check reaches warning (default false: failing only)"},
 				"trigger_cooldown_sec":{"type":"integer","minimum":60,"maximum":86400,"description":"on_check_failure: least time between two runs for the same check and device (60-86400, default 900)"},
 				"trigger_max_runs":{"type":"integer","minimum":1,"maximum":100,"description":"on_check_failure: most runs for the same check and device in 24 hours (1-100, default 3)"}
-			},"required":["name","shell","script","schedule_kind"],"additionalProperties":false}`),
+			},"required":["name","script_id","schedule_kind"],"additionalProperties":false}`),
 		}},
 		{Type: "function", Function: FunctionDef{
 			Name:        "propose_check",
-			Description: "Propose a monitoring check or server alert rule for one device or policy. Created DISABLED: it does nothing until a person reviews and enables it in Checks. Agent types: diskspace/memory need warn_threshold above err_threshold (percent free); cpuload needs err_threshold above warn_threshold; ping needs config.host; winservice needs config.service; linuxservice needs config.service (systemd unit, Linux only); macservice needs config.service (launchd label or system/label, gui/UID/label, user/UID/label) and optional config.state (running by default, loaded for on-demand services). linuxservice and macservice require agent 0.10.0 or later; script needs config.shell and config.script. Server rules: connectivity uses config.after_min (3-10080); job_failure uses config.scope (tasks or all); patch_failure needs no extra field; reboot_pending uses config.after_days (0-90); agent_outdated uses config.behind (major, minor or patch). Server rules accept config.mode (alert or ignore) and config.severity (info, warning or error). An ignore proposal cannot turn alerts off until a person accepts it. Server rules run on the server and never send code to a device.",
+			Description: "Propose a monitoring check or server alert rule for one device or policy. Created DISABLED: it does nothing until a person reviews and enables it in Checks. Agent types: diskspace/memory need warn_threshold above err_threshold (percent free); cpuload needs err_threshold above warn_threshold; ping needs config.host; winservice needs config.service; linuxservice needs config.service (systemd unit, Linux only); macservice needs config.service (launchd label or system/label, gui/UID/label, user/UID/label) and optional config.state (running by default, loaded for on-demand services). linuxservice and macservice require agent 0.10.0 or later; script needs config.script_id, the id of a LIBRARY script (call propose_library_script first if the code does not exist yet; a script check takes no script text of its own), and optional config.network (none) and config.constrained_language. Server rules: connectivity uses config.after_min (3-10080); job_failure uses config.scope (tasks or all); patch_failure needs no extra field; reboot_pending uses config.after_days (0-90); agent_outdated uses config.behind (major, minor or patch). Server rules accept config.mode (alert or ignore) and config.severity (info, warning or error). An ignore proposal cannot turn alerts off until a person accepts it. Server rules run on the server and never send code to a device.",
 			Parameters: json.RawMessage(`{"type":"object","properties":{
 				"agent_id":{"type":"string","description":"target device id; give this OR policy_id, never both"},
 				"policy_id":{"type":"string","description":"target policy id"},
@@ -206,8 +205,7 @@ func Tools() []Tool {
 				"exclude_devices":{"type":"array","maxItems":100,"items":{"type":"string"},"description":"device ids the policy leaves out even where an assignment reaches them"},
 				"tasks":{"type":"array","maxItems":25,"items":{"type":"object","properties":{
 						"name":{"type":"string","description":"short name for the task"},
-						"shell":{"type":"string","enum":["bash","sh","powershell","cmd","python"]},
-						"script":{"type":"string","description":"the full script source"},
+						"script_id":{"type":"string","description":"id of the library script the task runs (propose_library_script creates one)"},
 						"schedule_kind":{"type":"string","enum":["interval","daily","weekly"]},
 						"interval_sec":{"type":"integer"},
 						"run_at_minute":{"type":"integer","description":"daily: minutes since midnight in timezone (0-1439)"},
@@ -216,11 +214,11 @@ func Tools() []Tool {
 						"timezone":{"type":"string","description":"IANA zone, default UTC; ask the user rather than guess"},
 						"timeout_sec":{"type":"integer","minimum":5,"maximum":86400,"description":"optional execution timeout in seconds per run (5-86400, default 600)"},
 						"execution_mode":{"type":"string","enum":["sandboxed","elevated"],"description":"privilege tier each run uses (default sandboxed). elevated runs with full administrator/root rights and is shown to the reviewer as the exception; choose it only when the script must change the system. When the task runs a saved library script, the less privileged of the two applies"}
-					},"required":["name","shell","script","schedule_kind"],"additionalProperties":false}},
+					},"required":["name","script_id","schedule_kind"],"additionalProperties":false}},
 				"checks":{"type":"array","maxItems":25,"items":{"type":"object","properties":{
 						"type":{"type":"string","enum":["diskspace","memory","cpuload","ping","winservice","linuxservice","macservice","script","connectivity","job_failure","patch_failure","reboot_pending","agent_outdated"]},
 						"name":{"type":"string"},
-						"config":{"type":"object","description":"type-specific settings, as in propose_check"},
+						"config":{"type":"object","description":"type-specific settings, as in propose_check (a script check names its library script with config.script_id)"},
 						"warn_threshold":{"type":"number"},
 						"err_threshold":{"type":"number"},
 						"interval_sec":{"type":"integer"},

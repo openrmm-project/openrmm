@@ -253,6 +253,13 @@ runs in. It is part of the hash a release for the AI is bound to when it is
 `signature`, `signed_hash`, `signed_by` and `signed_at` (migration 053) hold an
 offline Ed25519 signature made with `rmm-sign`, bound to the content hash it was
 made over; an edit clears them ([26](26-script-privilege-separation.md)).
+`hidden_from_scoped` (bool, migration 054) keeps a script away from users
+restricted to a scope of clients: they do not list, open, run or pick it. The
+scripts converted from a task's or check's own code start hidden, because the
+library is global and those tasks and checks were not; only
+`PUT /api/scripts/{id}/visibility` changes it, never an edit of the script.
+Migration 054 also converted every task and script check that carried its own
+code into a script of the library ([10](10-monitoring-policies.md#scheduled-tasks)).
 
 ### `script_variables` / `script_variable_values`
 Named values a library script reads at run time ([25](25-script-variables.md)),
@@ -310,7 +317,7 @@ is its rows in `check_attachments` (below).
 | id | uuid PK | |
 | type | text | `diskspace`/`memory`/`cpuload`/`ping`/`winservice`/`linuxservice`/`macservice`/`script` |
 | name | text | |
-| config | jsonb | type-specific (path / host / service / inline script) |
+| config | jsonb | type-specific (path / host / service). A `script` check holds `script_id` (the library script it runs) and the sandbox options `network` and `constrained_language`; it carries no shell or script text of its own |
 | warn_threshold, err_threshold | double | nullable |
 | interval_sec | int | run cadence (default 300) |
 | enabled | bool | default true |
@@ -383,8 +390,8 @@ Scheduled automation. Like checks, it applies through its rows in
 |--------|------|-------|
 | id | uuid PK | |
 | name | text | |
-| script_id | uuid FK → scripts | nullable; inline `shell`+`script` is the fallback |
-| shell, script | text | inline source when no `script_id` |
+| script_id | uuid FK → scripts | the library script the task runs. Required by the API; `ON DELETE SET NULL` at the database, so the API refuses to delete a script a task or script check still uses |
+| shell, script | text | empty for every task saved since 0.15: the shell and code come from the library script. They only hold the text of a task from before 0.15 until it is given a library script |
 | schedule_kind | text | `interval` / `daily` / `weekly` / `on_check_failure` |
 | interval_sec | int | for `interval` |
 | run_at_minute | int | for `daily`: minutes since midnight in `timezone` |

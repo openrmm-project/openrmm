@@ -492,6 +492,7 @@ const api = {
   setScriptAIRelease(id, release, contentHash) { return POST('/api/scripts/' + id + '/ai-release', { release: !!release, ...(release ? { content_hash: contentHash } : {}) }); },
   // Offline Ed25519 script signatures (RFC #349 Phase 3).
   getScriptSigningPayload(id) { return GET('/api/scripts/' + encodeURIComponent(id) + '/signing-payload'); },
+  setScriptVisibility(id, hidden) { return PUT('/api/scripts/' + encodeURIComponent(id) + '/visibility', { hidden_from_scoped: !!hidden }); },
   setScriptSignature(id, signature, contentHash) { return PUT('/api/scripts/' + encodeURIComponent(id) + '/signature', { signature, content_hash: contentHash }); },
   clearScriptSignature(id) { return DELETE('/api/scripts/' + encodeURIComponent(id) + '/signature'); },
   // A library script with declared parameters, run by a person: the values go

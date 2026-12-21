@@ -136,7 +136,7 @@ func TestValidateCheckSandboxOptions(t *testing.T) {
 		TimeoutSec:    30,
 		FailureCount:  2,
 		RecoveryCount: 2,
-		Config:        json.RawMessage(`{"shell":"powershell","script":"Write-Output ok","network":"none","constrained_language":true}`),
+		Config:        json.RawMessage(`{"script_id":"00000000-0000-4000-8000-0000000000aa","network":"none","constrained_language":true}`),
 	}
 	if err := ValidateCheck(ok); err != nil {
 		t.Fatalf("valid sandboxed script check failed: %v", err)
@@ -151,7 +151,7 @@ func TestValidateCheckSandboxOptions(t *testing.T) {
 		TimeoutSec:    30,
 		FailureCount:  2,
 		RecoveryCount: 2,
-		Config:        json.RawMessage(`{"shell":"bash","script":"echo ok","network":"none"}`),
+		Config:        json.RawMessage(`{"script_id":"00000000-0000-4000-8000-0000000000aa","network":"none"}`),
 	}
 	if err := ValidateCheck(elevNet); err == nil {
 		t.Errorf("expected error for network:none on elevated check")
@@ -164,7 +164,7 @@ func TestValidateCheckSandboxOptions(t *testing.T) {
 		TimeoutSec:    30,
 		FailureCount:  2,
 		RecoveryCount: 2,
-		Config:        json.RawMessage(`{"shell":"powershell","script":"Write-Output ok","constrained_language":true}`),
+		Config:        json.RawMessage(`{"script_id":"00000000-0000-4000-8000-0000000000aa","constrained_language":true}`),
 	}
 	if err := ValidateCheck(elevCLM); err == nil {
 		t.Errorf("expected error for constrained_language on elevated check")
@@ -179,7 +179,7 @@ func TestValidateCheckSandboxOptions(t *testing.T) {
 		TimeoutSec:    30,
 		FailureCount:  2,
 		RecoveryCount: 2,
-		Config:        json.RawMessage(`{"shell":"bash","script":"echo ok","network":"host"}`),
+		Config:        json.RawMessage(`{"script_id":"00000000-0000-4000-8000-0000000000aa","network":"host"}`),
 	}
 	if err := ValidateCheck(badNet); err == nil {
 		t.Errorf("expected error for invalid network option")

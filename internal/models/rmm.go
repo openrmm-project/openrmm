@@ -274,6 +274,13 @@ type Script struct {
 	ProposedBy string `json:"proposed_by"`
 	ApprovedBy string `json:"approved_by"`
 	Pending    bool   `json:"pending"`
+	// HiddenFromScoped keeps the script away from users restricted to a scope
+	// of clients: it is not listed, opened, run or picked for a new task or
+	// check by them. The library is global, so this is how a script stays
+	// private to the unrestricted administrators; the scripts converted from
+	// inline task and check code start hidden (migration 054). It is changed
+	// only through its own endpoint, never by an edit of the script.
+	HiddenFromScoped bool `json:"hidden_from_scoped"`
 }
 
 // ScriptParam declares one parameter of a library script. Kind "enum" accepts

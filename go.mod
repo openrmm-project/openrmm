@@ -18,7 +18,7 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/shirou/gopsutil/v3 v3.24.5
 	golang.org/x/crypto v0.61.0
-	golang.org/x/image v0.38.0
+	golang.org/x/image v0.39.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/text v0.45.0

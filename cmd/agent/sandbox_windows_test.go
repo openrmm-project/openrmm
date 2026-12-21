@@ -128,7 +128,7 @@ func TestSandboxedWindowsConstrainedLanguageAndOrphanKill(t *testing.T) {
 	// arbitrary .NET types (reading a static property is still allowed, so the
 	// probe creates an object instead). The probe prints its own marker so the
 	// result does not depend on how the shell maps errors to an exit code.
-	const typeProbe = `try { $null = New-Object System.Net.WebClient -ErrorAction Stop; Write-Output "TYPE_ALLOWED" } catch { Write-Output "TYPE_BLOCKED" }`
+	const typeProbe = `try { $null = New-Object System.Net.WebClient -ErrorAction Stop; Write-Output "TYPE_ALLOWED" } catch { Write-Output "TYPE_BLOCKED"; Write-Output ("WHY=" + $_.FullyQualifiedErrorId + ": " + $_.Exception.Message); Write-Output ("LANG=" + $ExecutionContext.SessionState.LanguageMode) }`
 	code, stdout, stderr := runScriptSpec(ctx, scriptSpec{
 		Shell:               "powershell",
 		Script:              `Write-Output ("MODE=" + $ExecutionContext.SessionState.LanguageMode); ` + typeProbe,

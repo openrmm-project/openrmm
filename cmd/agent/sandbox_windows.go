@@ -362,6 +362,9 @@ func prepareSandboxedRun(ctx context.Context, spec scriptSpec) (*preparedScript,
 	if spec.ReadOnlyRoot {
 		return nil, -1, fmt.Errorf("sandbox_readonly_root is only supported on Linux agents (this device runs windows)")
 	}
+	if err := ensureSandboxDesktopAccess(); err != nil {
+		return nil, -1, fmt.Errorf("sandboxed execution unavailable: %w", err)
+	}
 	jobSID, err := newJobSandboxSID()
 	if err != nil {
 		return nil, -1, fmt.Errorf("cannot generate sandbox identity: %w", err)

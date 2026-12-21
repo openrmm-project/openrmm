@@ -479,7 +479,22 @@ func (a *agent) handlePatchInstall(m protocol.PatchInstallMsg) {
 		log.Printf("patch install %s rejected: explicit approved identifiers are required", m.RequestID)
 		return
 	}
-	results, reboot := installPatches(m.Identifiers)
+	// The local endpoint policy comes before any package manager: a read_only
+	// device answers every identifier with a failure that says why.
+	if err := a.effectiveLocalPolicy().allowPatchInstall(); err != nil {
+		log.Printf("patch install %s: %v", m.RequestID, err)
+		refused := make([]protocol.PatchResultItem, 0, len(m.Identifiers))
+		for _, id := range m.Identifiers {
+			refused = append(refused, protocol.PatchResultItem{Identifier: id, Error: err.Error()})
+		}
+		a.queue(protocol.MsgPatchResult, protocol.PatchResultMsg{RequestID: m.RequestID, Results: refused})
+		return
+	}
+	install := a.patchInstaller
+	if install == nil {
+		install = installPatches
+	}
+	results, reboot := install(m.Identifiers)
 	a.queue(protocol.MsgPatchResult, protocol.PatchResultMsg{
 		RequestID: m.RequestID, Results: results, RebootRequired: reboot,
 	})
@@ -506,7 +521,17 @@ func (a *agent) runPatchScan(options protocol.PatchScanMsg) {
 func (a *agent) handlePatchReboot(m protocol.RebootMsg) {
 	a.patchMu.Lock()
 	defer a.patchMu.Unlock()
-	rebootHost(m.DelaySeconds)
+	// A reboot has no reply on the wire, so the refusal is logged on the device;
+	// the device stays up and its reboot-pending state stays in the heartbeat.
+	if err := a.effectiveLocalPolicy().allowPatchReboot(); err != nil {
+		log.Printf("reboot refused: %v", err)
+		return
+	}
+	reboot := a.rebooter
+	if reboot == nil {
+		reboot = rebootHost
+	}
+	reboot(m.DelaySeconds)
 }
 
 // ---------- reboot ----------

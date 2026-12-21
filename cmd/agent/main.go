@@ -82,6 +82,11 @@ type agent struct {
 	// patchScanner scans this host for patches; nil means scanPatches. Tests
 	// replace it so a scan request never runs the host's package manager.
 	patchScanner func(protocol.PatchScanMsg) (protocol.PatchReportMsg, error)
+	// patchInstaller installs patches and rebooter reboots the host; nil means
+	// installPatches and rebootHost. Tests replace them so that no package
+	// manager or reboot is ever reached.
+	patchInstaller func([]string) ([]protocol.PatchResultItem, bool)
+	rebooter       func(delaySeconds int)
 
 	// outbox holds job results the server hasn't acked yet, keyed by job_id, and
 	// is persisted to disk. Results are re-sent on every (re)connect and on a
@@ -603,7 +608,8 @@ func (a *agent) runJob(job protocol.JobMsg) {
 			exitCode, stderr, notStarted = 2, fmt.Sprintf("unsupported execution mode %q; update the agent", job.ExecutionMode), true
 			break
 		}
-		effNet, effCL, polErr := a.effectiveLocalPolicy().evaluateScriptJob(job, mode)
+		pol := a.effectiveLocalPolicy()
+		effNet, effCL, polErr := pol.evaluateScriptJob(job, mode)
 		if polErr != nil {
 			log.Printf("job %s refused by local policy: %v", job.JobID, polErr)
 			exitCode, stderr, notStarted = 2, polErr.Error(), true
@@ -615,6 +621,7 @@ func (a *agent) runJob(job protocol.JobMsg) {
 			Mode:                mode,
 			Network:             effNet,
 			ConstrainedLanguage: effCL,
+			ReadOnlyRoot:        pol.readOnlyRootFor(mode),
 		}
 		log.Printf("running job %s (%s, %s, %d parameters, %d variables, timeout %s)", job.JobID, job.Shell, mode, len(job.Params), len(job.Vars), timeout)
 		var err error
@@ -1375,6 +1382,11 @@ type scriptSpec struct {
 	// ConstrainedLanguage optionally activates PowerShell ConstrainedLanguageMode
 	// for a sandboxed PowerShell script on Windows.
 	ConstrainedLanguage bool
+	// ReadOnlyRoot makes the filesystem read-only to a sandboxed run, except for
+	// its own working directory (a Linux mount namespace). Only the endpoint's
+	// local policy sets it (sandbox_readonly_root); a run that cannot have it
+	// does not start.
+	ReadOnlyRoot bool
 }
 
 // runScriptCtx runs a script under the given context as an elevated run, the
@@ -1531,6 +1543,9 @@ func runScriptSpec(ctx context.Context, spec scriptSpec) (int, string, string) {
 			if mode == protocol.ExecSandboxed {
 				if hint := sandboxStartHint(err); hint != "" {
 					notes = append(notes, hint)
+				}
+				if spec.ReadOnlyRoot {
+					notes = append(notes, "this device's policy asks for a read-only root (sandbox_readonly_root); a container that does not let the agent create mount namespaces cannot offer it")
 				}
 			}
 		}
@@ -1698,7 +1713,8 @@ func (a *agent) runCheck(chk protocol.RunCheckMsg) {
 			output = fmt.Sprintf("unsupported execution mode %q; update the agent", chk.ExecutionMode)
 			break
 		}
-		effNet, effCL, polErr := a.effectiveLocalPolicy().evaluateScriptCheck(mode, cfg.Network, cfg.ConstrainedLanguage)
+		pol := a.effectiveLocalPolicy()
+		effNet, effCL, polErr := pol.evaluateScriptCheck(mode, cfg.Network, cfg.ConstrainedLanguage)
 		if polErr != nil {
 			output = polErr.Error()
 			break
@@ -1706,6 +1722,7 @@ func (a *agent) runCheck(chk protocol.RunCheckMsg) {
 		code, out, errOut := runJobScript(checkCtx, scriptSpec{
 			Shell: cfg.Shell, Script: cfg.Script, Mode: mode,
 			Network: effNet, ConstrainedLanguage: effCL,
+			ReadOnlyRoot: pol.readOnlyRootFor(mode),
 		})
 		fc := float64(code)
 		value, output, success = &fc, out+errOut, code == 0

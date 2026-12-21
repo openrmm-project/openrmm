@@ -294,6 +294,43 @@ function Set-AgentDirectoryAcl {
     }
 }
 
+# The agent refuses a local policy file it cannot trust: one whose owner is not
+# SYSTEM, Administrators or TrustedInstaller, or that anyone else can write. It
+# does not ignore it, it falls back to read_only until the file is recreated, so
+# an existing policy.json that fails either test is worth saying so at install
+# time (an ordinary user can create the directory and the file before the
+# installer first runs). Returns $null when the file is absent or acceptable,
+# otherwise what the agent would object to.
+function Get-AgentPolicyFileProblem {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    $trusted = @('S-1-5-18', 'S-1-5-32-544',
+        'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    $write = [Security.AccessControl.FileSystemRights](
+        [Security.AccessControl.FileSystemRights]::WriteData -bor
+        [Security.AccessControl.FileSystemRights]::AppendData -bor
+        [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+        [Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+        [Security.AccessControl.FileSystemRights]::Delete -bor
+        [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [Security.AccessControl.FileSystemRights]::TakeOwnership)
+    try {
+        $acl = Get-Acl -LiteralPath $Path
+        $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+        if ($trusted -notcontains $owner) { return "owned by $owner" }
+        foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+            if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+            if (($rule.FileSystemRights -band $write) -eq 0) { continue }
+            if ($trusted -notcontains $rule.IdentityReference.Value) {
+                return "writable by $($rule.IdentityReference.Value)"
+            }
+        }
+    } catch {
+        return "unreadable ($($_.Exception.Message))"
+    }
+    return $null
+}
+
 # The program a service runs, from its ImagePath: quoted ("C:\x y\a.exe" -args)
 # or bare (C:\a.exe -args).
 function Get-ServiceProgram([string]$PathName) {
@@ -411,6 +448,12 @@ try {
     # Before anything is written into it, and on every run: an upgrade of an
     # endpoint installed by an older installer is where the weak ACL gets fixed.
     Set-AgentDirectoryAcl -Path $Dir
+    $PolicyFile = Join-Path $Dir 'policy.json'
+    $policyProblem = Get-AgentPolicyFileProblem -Path $PolicyFile
+    if ($policyProblem) {
+        Write-Warning "The existing policy file $PolicyFile is $policyProblem."
+        Write-Warning 'The agent treats a policy file that is not owned by SYSTEM or Administrators, or that anyone else can write, as unsafe: it stays in read_only mode (no scripts, terminal, file transfer or patch installs) until an administrator recreates the file, for example with scripts/set-local-policy.ps1.'
+    }
     if (Test-Path $Backup) { throw "Unresolved installer backup exists at $Backup" }
     if (Test-Path $SignatureBackup) { throw "Unresolved signature backup exists at $SignatureBackup" }
     if (Test-Path $StateBackup) { throw "Unresolved state backup exists at $StateBackup" }

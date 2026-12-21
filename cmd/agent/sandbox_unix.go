@@ -33,6 +33,22 @@ type sandboxExecConfig struct {
 	NoNewPrivs bool     `json:"no_new_privs"`
 	RLimitProc uint64   `json:"rlimit_proc,omitempty"`
 	RLimitMem  uint64   `json:"rlimit_mem,omitempty"`
+	// Identity is the account the Linux helper changes to itself. It starts as
+	// root so it can set up what needs root (a read-only root filesystem) and
+	// then gives up every privilege, capability and group before the script runs;
+	// where the helper cannot start as root the kernel applies the account at
+	// birth instead (configureSandboxIdentity) and this stays empty.
+	Identity *sandboxIdentity `json:"identity,omitempty"`
+	// ReadOnlyRoot makes every filesystem the script can see read-only, except
+	// for WritableDirs, in a mount namespace of the run's own (Linux only).
+	ReadOnlyRoot bool     `json:"readonly_root,omitempty"`
+	WritableDirs []string `json:"writable_dirs,omitempty"`
+}
+
+// sandboxIdentity is the user and group a sandboxed run ends up as.
+type sandboxIdentity struct {
+	UID uint32 `json:"uid"`
+	GID uint32 `json:"gid"`
 }
 
 const maxSandboxConfigBytes = 16 << 20
@@ -313,20 +329,25 @@ func prepareSandboxedRun(ctx context.Context, spec scriptSpec) (*preparedScript,
 	cmd.Env = []string{}
 	cmd.ExtraFiles = []*os.File{cfgRead}
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
-	if acc != nil {
-		cmd.SysProcAttr.Credential = &syscall.Credential{
-			Uid:         acc.uid,
-			Gid:         acc.gid,
-			Groups:      []uint32{},
-			NoSetGroups: false,
-		}
+	abandon := func() {
+		_ = cfgRead.Close()
+		_ = cfgWrite.Close()
+		rmStage()
+		cleanupDir()
 	}
 	if spec.Network == protocol.SandboxNetworkNone {
 		if err := applyNetNamespace(cmd); err != nil {
-			_ = cfgRead.Close()
-			_ = cfgWrite.Close()
-			rmStage()
-			cleanupDir()
+			abandon()
+			return nil, -1, err
+		}
+	}
+	if spec.ReadOnlyRoot {
+		if !dropping {
+			abandon()
+			return nil, -1, fmt.Errorf("sandbox_readonly_root needs the agent to run as root, which this one does not")
+		}
+		if err := applyReadOnlyRootNamespace(cmd); err != nil {
+			abandon()
 			return nil, -1, err
 		}
 	}
@@ -350,6 +371,11 @@ func prepareSandboxedRun(ctx context.Context, spec scriptSpec) (*preparedScript,
 		Env:        sandboxUnixEnv(jobDir, workerName, spec),
 		NoNewPrivs: true,
 	}
+	if spec.ReadOnlyRoot {
+		execCfg.ReadOnlyRoot = true
+		execCfg.WritableDirs = []string{jobDir}
+	}
+	configureSandboxIdentity(cmd, &execCfg, acc)
 	if !cont.resourceBounded() {
 		limits := currentScriptLimits()
 		execCfg.RLimitMem = limits.MaxMemoryBytes
@@ -397,10 +423,13 @@ func prepareSandboxedRun(ctx context.Context, spec scriptSpec) (*preparedScript,
 }
 
 // runSandboxExec is the child side of prepareSandboxedRun. The kernel has
-// already placed this process in its cgroup, process group, optional network
-// namespace, and unprivileged UID/GID with empty supplementary groups. Here we
-// apply PR_SET_NO_NEW_PRIVS (Linux) and fallback setrlimits, close the config
-// pipe, and exec the target shell in-place.
+// already placed this process in its cgroup, process group and optional
+// network and mount namespaces. On Linux it still holds root here, which is
+// what lets applyHelperIsolation make the filesystem read-only and then give up
+// every privilege; elsewhere the kernel already applied the unprivileged
+// UID/GID with empty supplementary groups. Here we apply PR_SET_NO_NEW_PRIVS
+// (Linux) and fallback setrlimits, close the config pipe, and exec the target
+// shell in-place.
 func runSandboxExec() {
 	die := func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, "sandboxed execution failed: "+format+"\n", args...)
@@ -424,6 +453,9 @@ func runSandboxExec() {
 	}
 	if cfg.Path == "" || len(cfg.Argv) == 0 {
 		die("incomplete target command")
+	}
+	if err := applyHelperIsolation(cfg); err != nil {
+		die("cannot isolate the worker: %v", err)
 	}
 	if cfg.NoNewPrivs {
 		if err := applyNoNewPrivs(); err != nil {

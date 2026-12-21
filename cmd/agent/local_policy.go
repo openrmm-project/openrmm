@@ -43,8 +43,11 @@ type localPolicy struct {
 	ScriptSigningKeys          []ed25519.PublicKey
 	SandboxNetwork             string
 	SandboxConstrainedLanguage bool
-	Source                     string
-	LoadError                  string
+	// SandboxReadOnlyRoot makes every sandboxed run's filesystem read-only
+	// except for its own directory (Linux only).
+	SandboxReadOnlyRoot bool
+	Source              string
+	LoadError           string
 }
 
 type localPolicyFile struct {
@@ -54,6 +57,7 @@ type localPolicyFile struct {
 	ScriptSigningPublicKeys    []string `json:"script_signing_public_keys"`
 	SandboxNetwork             string   `json:"sandbox_network"`
 	SandboxConstrainedLanguage bool     `json:"sandbox_constrained_language"`
+	SandboxReadOnlyRoot        bool     `json:"sandbox_readonly_root"`
 }
 
 func defaultLocalPolicy() localPolicy {
@@ -197,8 +201,15 @@ func loadLocalPolicy(path string, explicit bool, extraKeysRaw string) localPolic
 		ScriptSigningKeys:          keys,
 		SandboxNetwork:             sandboxNet,
 		SandboxConstrainedLanguage: parsed.SandboxConstrainedLanguage,
+		SandboxReadOnlyRoot:        parsed.SandboxReadOnlyRoot,
 		Source:                     path,
 	}
+}
+
+// readOnlyRootFor reports whether a run in this mode gets a read-only
+// filesystem: only sandboxed runs do, and only when the endpoint's policy asks.
+func (p localPolicy) readOnlyRootFor(mode string) bool {
+	return mode == protocol.ExecSandboxed && p.SandboxReadOnlyRoot
 }
 
 // evaluateScriptJob enforces the local endpoint policy for a script job and
@@ -296,6 +307,50 @@ func (p localPolicy) allowTerminal() error {
 	return nil
 }
 
+// allowFileTransfer reports whether a file session, or file transfer inside a
+// desktop session, may open on this endpoint. The sidecar reads and writes as
+// SYSTEM or root, so putting a file in a system folder is running elevated code
+// by another name; it follows the terminal: only PolicyFull allows it. Viewing
+// and controlling the desktop stay outside this policy.
+func (p localPolicy) allowFileTransfer() error {
+	if p.LoadError != "" {
+		return fmt.Errorf("refused by local endpoint policy (fail-closed): %s", p.LoadError)
+	}
+	if p.ExecutionPolicy != PolicyFull {
+		return fmt.Errorf("refused by local endpoint policy (%s): file transfer sessions are disabled on this device", p.ExecutionPolicy)
+	}
+	return nil
+}
+
+// allowPatchInstall reports whether this endpoint may install patches or
+// reboot the host for a patch. read_only allows only inventory, heartbeat and
+// device_query, so it refuses both (a patch SCAN is inventory and stays); the
+// other policies leave patching alone, as sandbox_only and signed_elevated_only
+// restrict script execution. A policy that failed to load is read_only.
+func (p localPolicy) allowPatchInstall() error {
+	if p.ExecutionPolicy == PolicyReadOnly {
+		return fmt.Errorf("refused by local endpoint policy (%s): patch installation is disabled on this device", p.policyLabel())
+	}
+	return nil
+}
+
+// allowPatchReboot is allowPatchInstall for the reboot that follows a patch.
+func (p localPolicy) allowPatchReboot() error {
+	if p.ExecutionPolicy == PolicyReadOnly {
+		return fmt.Errorf("refused by local endpoint policy (%s): rebooting the device is disabled on this device", p.policyLabel())
+	}
+	return nil
+}
+
+// policyLabel names the policy in a refusal: a policy that could not be loaded
+// says it failed closed rather than naming a mode nobody chose.
+func (p localPolicy) policyLabel() string {
+	if p.LoadError != "" {
+		return "fail-closed: " + p.LoadError
+	}
+	return p.ExecutionPolicy
+}
+
 // inventorySummary returns a safe, secret-free summary of the active local
 // endpoint policy for telemetry reporting.
 func (p localPolicy) inventorySummary() map[string]any {
@@ -313,6 +368,9 @@ func (p localPolicy) inventorySummary() map[string]any {
 	}
 	if p.SandboxConstrainedLanguage {
 		out["sandbox_constrained_language"] = true
+	}
+	if p.SandboxReadOnlyRoot {
+		out["sandbox_readonly_root"] = true
 	}
 	if p.LoadError != "" {
 		out["fail_closed"] = true

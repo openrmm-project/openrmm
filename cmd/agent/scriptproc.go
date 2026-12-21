@@ -18,6 +18,8 @@ import (
 //     once, so a fork bomb stops at the cap instead of at the machine;
 //   - a cap on the memory they may use together, so a leak or a runaway
 //     allocation cannot take the host down with it;
+//   - optionally, a cap on the processor time they may use together (an
+//     operator sets it; no script is slowed down by default);
 //   - the whole tree dies when the run ends by timeout or by an operator's
 //     cancel, however the script arranged its children (a new session, a new
 //     process group, a double fork), and when the agent itself goes away on
@@ -41,6 +43,11 @@ type scriptLimits struct {
 	MaxProcesses int
 	// MaxMemoryBytes is the most memory they may use together.
 	MaxMemoryBytes uint64
+	// MaxCPUPercent is the most processor time they may use together, as a
+	// percentage of one processor (200 is two processors' worth), the way
+	// systemd's CPUQuota counts. Zero, the default, is no limit: a cap nobody
+	// asked for would only slow an installer down.
+	MaxCPUPercent int
 }
 
 const (
@@ -60,6 +67,11 @@ const (
 
 	envScriptMaxProcesses = "RMM_SCRIPT_MAX_PROCESSES"
 	envScriptMaxMemoryMB  = "RMM_SCRIPT_MAX_MEMORY_MB"
+	envScriptMaxCPUPct    = "RMM_SCRIPT_MAX_CPU_PERCENT"
+
+	// maxScriptCPUPercent bounds the setting at 1024 processors' worth, far past
+	// any machine, so a typo cannot overflow the kernel's quota arithmetic.
+	maxScriptCPUPercent = 102400
 )
 
 // totalMemoryBytes reads the machine's physical memory; replaceable in tests.
@@ -101,6 +113,13 @@ func scriptLimitsWith(limits scriptLimits, getenv func(string) string) scriptLim
 			limits.MaxMemoryBytes = n * mib
 		} else {
 			log.Printf("ignoring %s=%q: not a whole number of megabytes", envScriptMaxMemoryMB, raw)
+		}
+	}
+	if raw := strings.TrimSpace(getenv(envScriptMaxCPUPct)); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 && n <= maxScriptCPUPercent {
+			limits.MaxCPUPercent = n
+		} else {
+			log.Printf("ignoring %s=%q: not a whole percentage between 0 and %d", envScriptMaxCPUPct, raw, maxScriptCPUPercent)
 		}
 	}
 	return limits

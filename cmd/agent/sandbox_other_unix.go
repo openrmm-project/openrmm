@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -53,3 +54,26 @@ func clampRlimit[T ~int64 | ~uint64](curMax T, want uint64) T {
 func applyNetNamespace(*exec.Cmd) error {
 	return fmt.Errorf("network: none isolation is only supported on Linux agents (this device runs %s)", runtime.GOOS)
 }
+
+// configureSandboxIdentity has the kernel start the helper as the account: on
+// these systems there is no mount setup that needs the helper to hold root.
+func configureSandboxIdentity(cmd *exec.Cmd, _ *sandboxExecConfig, acc *sandboxAccount) {
+	if acc == nil {
+		return
+	}
+	cmd.SysProcAttr.Credential = &syscall.Credential{
+		Uid:         acc.uid,
+		Gid:         acc.gid,
+		Groups:      []uint32{},
+		NoSetGroups: false,
+	}
+}
+
+// applyReadOnlyRootNamespace fails closed outside Linux, as network: none does.
+func applyReadOnlyRootNamespace(*exec.Cmd) error {
+	return fmt.Errorf("sandbox_readonly_root is only supported on Linux agents (this device runs %s)", runtime.GOOS)
+}
+
+// applyHelperIsolation has nothing to do here: the kernel applied the account
+// when it started the helper.
+func applyHelperIsolation(sandboxExecConfig) error { return nil }

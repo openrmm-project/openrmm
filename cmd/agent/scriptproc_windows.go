@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"syscall"
 	"unsafe"
@@ -131,9 +132,44 @@ func (c *jobContainment) setLimits(killOnClose bool) error {
 		info.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_JOB_MEMORY
 		info.JobMemoryLimit = uintptr(c.limits.MaxMemoryBytes)
 	}
-	_, err := windows.SetInformationJobObject(c.job, windows.JobObjectExtendedLimitInformation,
-		uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info)))
-	return err
+	if _, err := windows.SetInformationJobObject(c.job, windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+		return err
+	}
+	if c.limits.MaxCPUPercent > 0 {
+		rate := jobObjectCPURateControlInformation{
+			ControlFlags: jobObjectCPURateControlEnable | jobObjectCPURateControlHardCap,
+			CPURate:      jobCPURate(c.limits.MaxCPUPercent, runtime.NumCPU()),
+		}
+		if _, err := windows.SetInformationJobObject(c.job, windows.JobObjectCpuRateControlInformation,
+			uintptr(unsafe.Pointer(&rate)), uint32(unsafe.Sizeof(rate))); err != nil {
+			return fmt.Errorf("cannot set the script's CPU cap: %w", err)
+		}
+	}
+	return nil
+}
+
+// jobObjectCPURateControlInformation is JOBOBJECT_CPU_RATE_CONTROL_INFORMATION
+// with its union read as the CpuRate member.
+type jobObjectCPURateControlInformation struct {
+	ControlFlags uint32
+	CPURate      uint32
+}
+
+const (
+	jobObjectCPURateControlEnable  = 0x1
+	jobObjectCPURateControlHardCap = 0x4
+)
+
+// jobCPURate converts a cap in percent of one processor into what a Job Object
+// takes: hundredths of a percent of all the machine's processors, between 1 and
+// 10000.
+func jobCPURate(percent, cpus int) uint32 {
+	if cpus < 1 {
+		cpus = 1
+	}
+	rate := percent * 100 / cpus
+	return uint32(min(max(rate, 1), 10000))
 }
 
 // attach places the suspended process in the job and lets it run. For strict

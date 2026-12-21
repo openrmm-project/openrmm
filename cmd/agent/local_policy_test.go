@@ -198,6 +198,7 @@ func TestLoadLocalPolicyFailClosedAndValid(t *testing.T) {
 		"script_signing_public_keys":   []string{pubB64},
 		"sandbox_network":              "none",
 		"sandbox_constrained_language": true,
+		"sandbox_readonly_root":        true,
 	})
 	if err := os.WriteFile(pfile, raw, 0o600); err != nil {
 		t.Fatal(err)
@@ -206,8 +207,19 @@ func TestLoadLocalPolicyFailClosedAndValid(t *testing.T) {
 	if pol.LoadError != "" {
 		t.Fatalf("valid policy failed to load: %s", pol.LoadError)
 	}
-	if pol.ExecutionPolicy != PolicySignedElevatedOnly || pol.AllowAdhocScripts || len(pol.ScriptSigningKeys) != 1 || pol.SandboxNetwork != "none" || !pol.SandboxConstrainedLanguage {
+	if pol.ExecutionPolicy != PolicySignedElevatedOnly || pol.AllowAdhocScripts || len(pol.ScriptSigningKeys) != 1 || pol.SandboxNetwork != "none" || !pol.SandboxConstrainedLanguage || !pol.SandboxReadOnlyRoot {
 		t.Fatalf("unexpected loaded policy: %+v", pol)
+	}
+	// The read-only root belongs to sandboxed runs only: an elevated script is
+	// meant to change the system.
+	if !pol.readOnlyRootFor(protocol.ExecSandboxed) || pol.readOnlyRootFor(protocol.ExecElevated) {
+		t.Fatalf("read-only root applies to the wrong modes: %+v", pol)
+	}
+	if defaultLocalPolicy().readOnlyRootFor(protocol.ExecSandboxed) {
+		t.Fatal("the default policy asks for a read-only root")
+	}
+	if got := pol.inventorySummary()["sandbox_readonly_root"]; got != true {
+		t.Fatalf("the inventory summary does not report the read-only root: %v", got)
 	}
 	summary := pol.inventorySummary()
 	if summary["execution_policy"] != PolicySignedElevatedOnly || summary["allow_adhoc_scripts"] != false {

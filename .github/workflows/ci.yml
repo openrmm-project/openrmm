@@ -128,6 +128,51 @@ jobs:
           # release that already had published security fixes.
           check-latest: true
       - run: go test ./cmd/agent ./internal/protocol -count=1
+      # The sandbox is about what root does: the change to a user of the run's own,
+      # the read-only root, the capability sets, the cgroup caps, the state
+      # directory nobody else may read. The run above skips those without root, so
+      # the Unix runners (both have passwordless sudo) run the sandbox tests again
+      # as root. The binary is built as the runner and run from /tmp, so root
+      # never writes into the Go cache or the checkout and the unprivileged worker
+      # can reach the helper it starts.
+      - name: Sandbox tests as root
+        if: runner.os != 'Windows'
+        run: |
+          go test -c -o /tmp/openrmm-agent.test ./cmd/agent
+          cd cmd/agent
+          sudo /tmp/openrmm-agent.test -test.run 'Sandbox' -test.count=1 -test.v -test.timeout 10m
+      # The same on Windows, where the installed agent is NT AUTHORITY\SYSTEM and
+      # the runner's account is an administrator. A scheduled task is how a
+      # script gets to run as SYSTEM without PsExec; the task writes its output
+      # and exit code next to the binary, and this step waits for them and fails
+      # when the tests do.
+      - name: Sandbox tests as SYSTEM
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'openrmm-system'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          go test -c -o "$dir\agent.test.exe" ./cmd/agent
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $pkg = Join-Path $env:GITHUB_WORKSPACE 'cmd\agent'
+          @(
+            '@echo off',
+            "cd /d `"$pkg`"",
+            "`"$dir\agent.test.exe`" -test.run Sandbox -test.count=1 -test.v -test.timeout 10m > `"$dir\out.txt`" 2>&1",
+            "echo %ERRORLEVEL% > `"$dir\exit.txt`""
+          ) | Set-Content -Path "$dir\run.cmd" -Encoding ascii
+          $task = 'OpenRMMSandboxTestsAsSystem'
+          schtasks /Create /TN $task /TR "`"$dir\run.cmd`"" /SC ONCE /ST 23:59 /RU SYSTEM /RL HIGHEST /F
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          schtasks /Run /TN $task
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $deadline = (Get-Date).AddMinutes(12)
+          while (-not (Test-Path "$dir\exit.txt") -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 5 }
+          schtasks /Delete /TN $task /F | Out-Null
+          if (Test-Path "$dir\out.txt") { Get-Content "$dir\out.txt" }
+          if (-not (Test-Path "$dir\exit.txt")) { Write-Error 'the SYSTEM test run did not finish in time'; exit 1 }
+          $code = [int]((Get-Content "$dir\exit.txt" -Raw).Trim())
+          if ($code -ne 0) { Write-Error "the SYSTEM test run failed with exit code $code"; exit 1 }
       - if: runner.os != 'macOS'
         run: go test ./cmd/rmm-remote -count=1
 
@@ -412,6 +457,9 @@ jobs:
       - name: Agent directory ACL (Windows PowerShell 5.1)
         shell: powershell
         run: ./scripts/test-installer-acl.ps1
+      - name: Local policy script (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./scripts/test-set-local-policy.ps1
       # The installer verifies Ed25519 signatures in-process (no OpenSSL). These
       # steps cross-check that embedded verifier against the real signer on both
       # PowerShell editions: 7 (.NET) and Windows PowerShell 5.1 (.NET Framework,

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -52,6 +53,7 @@ type cgroupHost struct {
 	why    string // when base is empty, the reason
 	pids   bool   // the pids controller is usable for jobs
 	memory bool   // the memory controller is usable for jobs
+	cpu    bool   // the cpu controller is usable for jobs (only asked for when a CPU cap is set)
 	mu     sync.Mutex
 	active map[string]bool // job directories of runs in progress
 }
@@ -100,11 +102,18 @@ func (h *cgroupHost) setup() (string, string) {
 		case "memory":
 			h.memory = true
 			enable = append(enable, "+memory")
+		case "cpu":
+			// Enabled only when an operator asked for a CPU cap: the controller
+			// adds scheduling bookkeeping nobody needs otherwise.
+			if currentScriptLimits().MaxCPUPercent > 0 {
+				h.cpu = true
+				enable = append(enable, "+cpu")
+			}
 		}
 	}
 	if len(enable) > 0 {
 		if err := os.WriteFile(filepath.Join(base, "cgroup.subtree_control"), []byte(strings.Join(enable, " ")), 0o644); err != nil {
-			h.pids, h.memory = false, false
+			h.pids, h.memory, h.cpu = false, false, false
 			return "", fmt.Sprintf("cannot enable controllers in %s: %v", base, err)
 		}
 	}
@@ -203,6 +212,13 @@ func (h *cgroupHost) newJob(base string, limits scriptLimits) (string, *os.File,
 		// which is the harm the ceiling exists to prevent.
 		_ = write("memory.swap.max", "0")
 	}
+	if err == nil && limits.MaxCPUPercent > 0 {
+		if h.cpu {
+			err = write("cpu.max", cpuMaxValue(limits.MaxCPUPercent))
+		} else {
+			logCPUCapUnavailable()
+		}
+	}
 	if err != nil {
 		_ = os.Remove(dir)
 		return "", nil, fmt.Errorf("cannot set the script's limits: %w", err)
@@ -214,6 +230,27 @@ func (h *cgroupHost) newJob(base string, limits scriptLimits) (string, *os.File,
 	}
 	h.active[dir] = true
 	return dir, f, nil
+}
+
+// cpuPeriodMicros is the scheduling period cpu.max is written against; the
+// kernel's own default, so the quota is a plain share of it.
+const cpuPeriodMicros = 100000
+
+// cpuMaxValue is the content of cpu.max for a cap of percent of one processor:
+// the microseconds of processor time the whole group may use in each period.
+func cpuMaxValue(percent int) string {
+	return strconv.Itoa(percent*cpuPeriodMicros/100) + " " + strconv.Itoa(cpuPeriodMicros)
+}
+
+var cpuCapUnavailable sync.Once
+
+// logCPUCapUnavailable says, once, that an operator's CPU cap is not in force
+// because this host does not offer the cpu controller to the agent's script
+// cgroups.
+func logCPUCapUnavailable() {
+	cpuCapUnavailable.Do(func() {
+		log.Printf("%s is set but the cpu controller is not available to the agent's script cgroups on this machine; scripts run without a CPU cap", envScriptMaxCPUPct)
+	})
 }
 
 // sweepLocked removes the job cgroups of earlier runs that are empty now: a

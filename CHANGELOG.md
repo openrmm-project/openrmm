@@ -62,6 +62,11 @@ tag.
   ([#404](https://github.com/openrmm-project/openrmm/pull/404),
   [#405](https://github.com/openrmm-project/openrmm/pull/405)).
 
+### Fixed
+
+- **The Windows remote chat shows every message exactly as it was typed.** A
+  message or a guest name written as RTF could show as formatted text.
+
 ## [0.14.2] - 2026-12-16
 
 ### Changed

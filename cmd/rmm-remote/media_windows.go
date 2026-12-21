@@ -726,7 +726,8 @@ func (s *session) onMessage(mt int, data []byte) {
 	case "uac":
 		go s.setUAC(e.Enable)
 	case "lockinput":
-		if s.approvalGuard.pending() {
+		// Releasing always works: the person needs their input to answer.
+		if e.Enable && s.approvalGuard.pending() {
 			return
 		}
 		go s.setInputLock(e.Enable)

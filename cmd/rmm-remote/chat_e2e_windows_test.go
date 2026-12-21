@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -68,6 +69,26 @@ func TestChatRecoversAfterFailedCreation(t *testing.T) {
 	waitVisibleMessage(t, cw, "second line")
 	cw.append("Tech: still running")
 	waitVisibleMessage(t, cw, "still running")
+}
+
+// A guest writes the name and the text, and RichEdit parses RTF on insert. Both
+// must show exactly as they were typed.
+func TestChatShowsRTFAsText(t *testing.T) {
+	cw := &chatWindow{techLabel: "Operator"}
+	cw.start(func() bool { return cw.create("rtf chat") })
+	defer stopTestChat(t, cw)
+	for i, text := range []string{
+		`{\rtf1\ansi\b forged one}`,
+		`{\urtf1 forged two}`,
+		`{{\rtf1 forged four}}`,
+		`plain {braces} {`,
+	} {
+		cw.append(chatLine("guest", "Ana", text))
+		waitVisibleMessage(t, cw, text)
+		name := fmt.Sprintf(`{\rtf1 Operator %d}`, i)
+		cw.append(chatLine("guest", name, "hello"))
+		waitVisibleMessage(t, cw, name+" (guest)")
+	}
 }
 
 // Use the real relay loops and Win32 controls. No capture, input hooks,

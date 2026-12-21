@@ -3,6 +3,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 	"unsafe"
@@ -71,6 +73,27 @@ func TestFilesOnlyRejectsDesktopControls(t *testing.T) {
 	}
 	if len(s.out) != 0 {
 		t.Fatal("files-only session processed a desktop command")
+	}
+}
+
+// While an approval prompt is open the input lock can be released, not taken.
+func TestInputLockDuringApproval(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "approval-pending-1"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &session{out: make(chan wsMsg, 4), done: make(chan struct{}), inputCh: make(chan []byte),
+		approvalGuard: newApprovalLockGuard(dir)}
+	defer close(s.done)
+	s.lockWanted.Store(true)
+	s.onMessage(websocket.TextMessage, []byte(`{"t":"lockinput","enable":false}`))
+	waitChat(t, "released input lock", func() bool { return !s.lockWanted.Load() })
+	<-s.out // the acknowledgement
+	s.onMessage(websocket.TextMessage, []byte(`{"t":"lockinput","enable":true}`))
+	select {
+	case <-s.out:
+		t.Fatal("the input lock was taken while an approval prompt was open")
+	case <-time.After(200 * time.Millisecond):
 	}
 }
 

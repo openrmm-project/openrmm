@@ -50,6 +50,33 @@ func TestSyncChatLogoCache(t *testing.T) {
 	}
 }
 
+// Other sidecars block their input while the marker exists, so a prompt must not
+// open when the marker could not be written.
+func TestApprovalPendingMarker(t *testing.T) {
+	dir := t.TempDir()
+	cleanup, err := createApprovalPendingMarker(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found, _ := filepath.Glob(filepath.Join(dir, "approval-pending-*")); len(found) != 1 {
+		t.Fatalf("markers = %q, want one", found)
+	}
+	cleanup()
+	if found, _ := filepath.Glob(filepath.Join(dir, "approval-pending-*")); len(found) != 0 {
+		t.Fatalf("cleanup left %q", found)
+	}
+
+	file := filepath.Join(dir, "not-a-directory")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, lockDir := range []string{"", file} {
+		if _, err := createApprovalPendingMarker(lockDir); err == nil {
+			t.Errorf("lock dir %q: no error for a marker that was not written", lockDir)
+		}
+	}
+}
+
 func TestWatchConsentResultQueuesControlMessage(t *testing.T) {
 	dir := t.TempDir()
 	path, cleanup, err := createConsentResultFile(dir)

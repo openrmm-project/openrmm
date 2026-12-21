@@ -19,24 +19,24 @@ func approvalLockDir(baseDir string) string {
 	return dir
 }
 
-func createApprovalPendingMarker(lockDir string) func() {
+func createApprovalPendingMarker(lockDir string) (func(), error) {
 	if lockDir == "" {
-		return func() {}
+		return nil, errors.New("no approval lock directory")
 	}
 	_ = os.MkdirAll(lockDir, 0o700)
 	_ = protectE2ESessionDir(lockDir)
 	reapStaleApprovalMarkers(lockDir)
 	var id [8]byte
 	if _, err := rand.Read(id[:]); err != nil {
-		return func() {}
+		return nil, err
 	}
 	path := filepath.Join(lockDir, "approval-pending-"+hex.EncodeToString(id[:]))
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return func() {}
+		return nil, err
 	}
 	_ = f.Close()
-	return func() { _ = os.Remove(path) }
+	return func() { _ = os.Remove(path) }, nil
 }
 
 func reapStaleApprovalMarkers(dir string) {

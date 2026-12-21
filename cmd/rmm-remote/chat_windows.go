@@ -139,6 +139,7 @@ const (
 	esAutoHScroll = 0x0080
 	esReadonly    = 0x0800
 	bsOwnerDraw   = 0x000B
+	ssNoPrefix    = 0x0080
 
 	wmDestroy     = 0x0002
 	wmClose       = 0x0010
@@ -743,7 +744,14 @@ func (cw *chatWindow) write(text string, color uint32, twips int32, effects uint
 	f.setFace()
 	procSendMessage.Call(cw.history, emSetSel, chatEndOfText, chatEndOfText)
 	procSendMessage.Call(cw.history, emSetCharFormat, scfSelection, uintptr(unsafe.Pointer(&f)))
-	procSendMessage.Call(cw.history, emReplaceSel, 0, uintptr(unsafe.Pointer(u16(text))))
+	// RichEdit parses an insert that starts with "{\rtf" or "{\urtf" as RTF, and
+	// a guest writes some of this text. Ending each insert at a brace keeps the
+	// brace and the keyword apart, so the text always shows as it was written.
+	for _, part := range strings.SplitAfter(text, "{") {
+		if part != "" {
+			procSendMessage.Call(cw.history, emReplaceSel, 0, uintptr(unsafe.Pointer(u16(part))))
+		}
+	}
 }
 
 // paragraph starts a new paragraph (except for the very first) with spacePx

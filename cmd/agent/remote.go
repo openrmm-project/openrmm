@@ -111,7 +111,15 @@ func (a *agent) startRemoteSession(rs protocol.RemoteStartMsg) {
 				a.reportRemoteFailure(rs, fmt.Sprintf("this endpoint could not prepare approval state: %v", err))
 				return
 			}
-			markerCleanup := createApprovalPendingMarker(lockDir)
+			// The marker stops other open sessions from clicking Allow on this
+			// prompt, so no prompt is shown without it.
+			markerCleanup, err := createApprovalPendingMarker(lockDir)
+			if err != nil {
+				consentCleanup()
+				log.Printf("remote: could not mark the approval as pending: %v", err)
+				a.reportRemoteFailure(rs, fmt.Sprintf("this endpoint could not prepare approval state: %v", err))
+				return
+			}
 			prevCleanup := consentCleanup
 			consentCleanup = func() {
 				markerCleanup()

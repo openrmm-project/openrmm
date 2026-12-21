@@ -252,13 +252,14 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 				kfReq.Store(true)
 				pace.markActivity() // viewer (re)connected — resume the active rate
 			case "lockinput":
-				if approvalGuard.pending() {
-					continue
-				}
 				var lm struct {
 					Enable bool `json:"enable"`
 				}
 				_ = json.Unmarshal(data, &lm)
+				// Releasing always works: the person needs their input to answer.
+				if lm.Enable && approvalGuard.pending() {
+					continue
+				}
 				go func(on bool) {
 					err := lock.set(on)
 					ack := map[string]any{"t": "inputlocked", "enabled": on && err == nil}

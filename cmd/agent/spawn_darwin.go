@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -396,13 +397,13 @@ func approvalLockDir(baseDir string) string {
 	return dir
 }
 
-func createApprovalPendingMarker(lockDir string) func() {
+func createApprovalPendingMarker(lockDir string) (func(), error) {
 	if lockDir == "" {
-		return func() {}
+		return nil, errors.New("no approval lock directory")
 	}
 	var id [8]byte
 	if _, err := rand.Read(id[:]); err != nil {
-		return func() {}
+		return nil, err
 	}
 	path := filepath.Join(lockDir, "approval-pending-"+hex.EncodeToString(id[:]))
 	mode := os.FileMode(0o600)
@@ -411,13 +412,13 @@ func createApprovalPendingMarker(lockDir string) func() {
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
-		return func() {}
+		return nil, err
 	}
 	_ = f.Close()
 	if os.Geteuid() == 0 {
 		_ = os.Chown(path, 0, 0)
 	}
-	return func() { _ = os.Remove(path) }
+	return func() { _ = os.Remove(path) }, nil
 }
 
 // createConsentResultFile pre-creates an empty 0600 file owned by the console

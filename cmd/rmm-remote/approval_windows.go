@@ -217,7 +217,8 @@ func promptEndUserApproval(req approvalRequest) string {
 				hwnd, id, hInst, 0)
 			return h
 		}
-		msgLbl := child("STATIC", req.Message, 0, L.message, idApprovalMessage)
+		// Without ssNoPrefix, a "&" in the technician's name would not show.
+		msgLbl := child("STATIC", req.Message, ssNoPrefix, L.message, idApprovalMessage)
 		st.countdown = child("STATIC", "Auto-denies in "+formatCountdown(req.Timeout), 0, L.countdown, idApprovalCountdown)
 		allowBtn := child("BUTTON", "Allow", wsTabStop|bsOwnerDraw, L.allow, idApprovalAllow)
 		st.denyBtn = child("BUTTON", "Deny", wsTabStop|bsOwnerDraw, L.deny, idApprovalDeny)

@@ -11,6 +11,16 @@ import (
 // chatGuestPrefix a guest's.
 const chatGuestPrefix = "Guest: "
 
+// What every chat window shows (chat_darwin.m repeats them): the hint until
+// the first message, the name next to the OpenRMM mark when no company logo is
+// set, and what the window is for, at the right of the header.
+const (
+	chatHintTitle    = "Your technician is connected"
+	chatHintBody     = "Messages from your technician will appear here.\nType below to reply."
+	chatFallbackName = "OpenRMM"
+	chatHeaderTag    = "Remote support"
+)
+
 // chatLine is a line from the console side as the chat window queues it. A
 // guest's line — carried over by the server from the guest's own session
 // (internal/api/api_guest_chat.go) — is shown under the guest's name and kept
@@ -29,6 +39,14 @@ func guestChatText(name, text string) string {
 		label = "?"
 	}
 	return label + " (guest): " + oneLine(text)
+}
+
+// guestSeparator skips colons in display names and keeps the guest label.
+func guestSeparator(line string) int {
+	if i := strings.Index(line, " (guest): "); i >= 0 {
+		return i + len(" (guest)")
+	}
+	return -1
 }
 
 // accountName is a login as the chat shows it: without a Windows domain or

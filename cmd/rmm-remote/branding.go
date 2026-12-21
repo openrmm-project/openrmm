@@ -9,7 +9,6 @@ import (
 	"image/draw"
 	"image/png"
 	"math"
-	"strings"
 	"time"
 
 	"github.com/p1ngu/rmm/internal/models"
@@ -21,7 +20,8 @@ const (
 	sessionBannerText = "Remote session active"
 
 	maxCustomLogoBytes = 32 << 10
-	maxCustomLogoDim   = 64
+	chatLogoMaxW       = models.RemoteLogoHeaderWidth
+	chatLogoMaxH       = models.RemoteLogoHeaderHeight
 )
 
 // decodeCustomLogo validates and decodes a base64-encoded normalized PNG logo
@@ -36,7 +36,9 @@ func decodeCustomLogo(b64 string) ([]byte, *image.NRGBA) {
 		return nil, nil
 	}
 	cfg, err := png.DecodeConfig(bytes.NewReader(raw))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxCustomLogoDim || cfg.Height > maxCustomLogoDim {
+	icon := cfg.Width <= models.RemoteLogoIconSize && cfg.Height <= models.RemoteLogoIconSize
+	header := cfg.Width <= chatLogoMaxW && cfg.Height <= chatLogoMaxH
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || !(icon || header) {
 		return nil, nil
 	}
 	img, err := png.Decode(bytes.NewReader(raw))
@@ -79,6 +81,10 @@ func approvalDialogTitle(hasCustomLogo bool) string {
 	}
 	return "OpenRMM — Remote access request"
 }
+
+// approvalHeaderTag says what the approval window is, at the right of its
+// header, as the chat's says "Remote support" (chatHeaderTag).
+const approvalHeaderTag = "Remote access request"
 
 func approvalMessage(requesterName string) string {
 	clean := models.CleanRemoteDisplayName(requesterName)
@@ -207,28 +213,4 @@ func clampByte(v float64) uint8 {
 		return 255
 	}
 	return uint8(math.Round(v))
-}
-
-// wrapLines splits plain text into lines of at most maxChars runes for native
-// fixed-font X11 dialogs.
-func wrapLines(s string, maxChars int) []string {
-	if maxChars <= 0 {
-		return []string{s}
-	}
-	words := strings.Fields(s)
-	if len(words) == 0 {
-		return nil
-	}
-	var lines []string
-	cur := words[0]
-	for _, w := range words[1:] {
-		if len([]rune(cur))+1+len([]rune(w)) <= maxChars {
-			cur += " " + w
-		} else {
-			lines = append(lines, cur)
-			cur = w
-		}
-	}
-	lines = append(lines, cur)
-	return lines
 }

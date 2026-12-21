@@ -14,10 +14,20 @@ static NSImage *customBrandLogo;
 @property(strong) NSWindow *window;
 @property(strong) NSTextView *history;
 @property(strong) NSTextField *input;
+@property(strong) NSTextField *emptyHint;
+@property(assign) int lastRole;
+@property(copy) NSString *lastSender;
+@property(copy) NSString *lastMinute;
 - (instancetype)initWithTitle:(NSString *)title logo:(NSImage *)logo;
 - (void)send:(id)sender;
 - (void)append:(NSString *)text role:(int)role;
 @end
+
+// The layout matches the Windows and Linux chat (chat_windows.go): a header
+// with the logo, the messages, and a composer band with the input and Send.
+// Like theirs, the window is always light: a company logo made for a white
+// background would vanish on a dark one. Its texts are those of chat.go.
+static const CGFloat kChatW = 380, kChatH = 520, kChatHeaderH = 48, kChatComposerH = 60, kChatPad = 16;
 
 // rmmChatRoleColor is the sender-label color for a chat role: green for the
 // person here (0), purple for the technician (1), orange for a guest (2).
@@ -26,7 +36,7 @@ static NSColor *rmmChatRoleColor(int role) {
     static NSColor *colors[3];
     int i = (role == 1 || role == 2) ? role : 0;
     if (!colors[i]) {
-        static const CGFloat light[3][3] = {{0.10, 0.48, 0.22}, {0.45, 0.20, 0.78}, {0.68, 0.38, 0.00}};
+        static const CGFloat light[3][3] = {{0.08, 0.42, 0.22}, {0.44, 0.21, 0.66}, {0.63, 0.36, 0.00}};
         static const CGFloat dark[3][3]  = {{0.64, 0.91, 0.71}, {0.85, 0.71, 1.00}, {0.96, 0.76, 0.42}};
         colors[i] = [[NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *appearance) {
             NSAppearanceName match = [appearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
@@ -37,38 +47,83 @@ static NSColor *rmmChatRoleColor(int role) {
     return colors[i];
 }
 
+static NSBox *rmmChatSeparator(NSRect frame, NSAutoresizingMaskOptions mask) {
+    NSBox *line = [[[NSBox alloc] initWithFrame:frame] autorelease];
+    line.boxType = NSBoxSeparator;
+    line.autoresizingMask = mask;
+    return line;
+}
+
 @implementation RMMChatController
 - (instancetype)initWithTitle:(NSString *)title logo:(NSImage *)logo {
     self = [super init];
     if (!self) return nil;
     NSString *winTitle = (title && title.length) ? title : @"OpenRMM — Chat with technician";
-    self.window = [[[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 440, 396)
+    self.window = [[[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, kChatW, kChatH)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
         backing:NSBackingStoreBuffered defer:NO] autorelease];
     // The title stays set for Mission Control and VoiceOver, but is not drawn:
-    // the logo below names the window.
+    // the logo below names the window. The title bar takes the window's color,
+    // so it reads as part of the header.
     self.window.title = winTitle;
     self.window.titleVisibility = NSWindowTitleHidden;
     self.window.titlebarAppearsTransparent = YES;
+    self.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+    self.window.backgroundColor = [NSColor textBackgroundColor];
+    self.window.contentMinSize = NSMakeSize(320, 360);
+    // Above other windows, as on Windows: the app has no Dock icon to bring
+    // the chat back once another window covers it.
+    self.window.level = NSFloatingWindowLevel;
     self.window.delegate = self;
     self.window.releasedWhenClosed = NO;
     NSView *content = self.window.contentView;
 
-    // Header row: the company logo (or the OpenRMM icon) on the window's own
-    // background, with no bar and no text. Wide logos keep their aspect ratio.
-    NSImage *headerImg = logo ? logo : [NSApp applicationIconImage];
-    if (headerImg) {
-        NSImageView *iconView = [[[NSImageView alloc] initWithFrame:NSMakeRect(12, 362, 160, 28)] autorelease];
-        iconView.image = headerImg;
-        iconView.imageScaling = NSImageScaleProportionallyUpOrDown;
-        iconView.imageAlignment = NSImageAlignLeft;
-        iconView.autoresizingMask = NSViewMinYMargin;
-        [content addSubview:iconView];
+    // Header: the company logo alone (wide logos keep their aspect ratio), or
+    // the OpenRMM icon and name when no logo is set.
+    CGFloat headerY = kChatH - kChatHeaderH;
+    if (logo) {
+        NSImageView *logoView = [[[NSImageView alloc] initWithFrame:NSMakeRect(kChatPad, headerY + (kChatHeaderH - 32) / 2, 200, 32)] autorelease];
+        logoView.image = logo;
+        logoView.imageScaling = NSImageScaleProportionallyUpOrDown;
+        logoView.imageAlignment = NSImageAlignLeft;
+        logoView.autoresizingMask = NSViewMinYMargin;
+        [content addSubview:logoView];
+    } else {
+        CGFloat markX = kChatPad;
+        NSImage *mark = [NSApp applicationIconImage];
+        if (mark) {
+            NSImageView *markView = [[[NSImageView alloc] initWithFrame:NSMakeRect(kChatPad, headerY + (kChatHeaderH - 32) / 2, 32, 32)] autorelease];
+            markView.image = mark;
+            markView.imageScaling = NSImageScaleProportionallyUpOrDown;
+            markView.autoresizingMask = NSViewMinYMargin;
+            [content addSubview:markView];
+            markX += 32 + 8;
+        }
+        NSTextField *name = [NSTextField labelWithString:@"OpenRMM"];
+        name.font = [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold];
+        name.textColor = [NSColor labelColor];
+        [name sizeToFit];
+        [name setFrameOrigin:NSMakePoint(markX, headerY + (kChatHeaderH - name.frame.size.height) / 2)];
+        name.autoresizingMask = NSViewMinYMargin;
+        [content addSubview:name];
     }
+    // What the window is, for someone who did not open it.
+    NSTextField *tag = [NSTextField labelWithString:@"Remote support"];
+    tag.font = [NSFont systemFontOfSize:11];
+    tag.textColor = [NSColor secondaryLabelColor];
+    [tag sizeToFit];
+    [tag setFrameOrigin:NSMakePoint(kChatW - kChatPad - tag.frame.size.width, headerY + (kChatHeaderH - tag.frame.size.height) / 2)];
+    tag.autoresizingMask = NSViewMinXMargin | NSViewMinYMargin;
+    [content addSubview:tag];
+    [content addSubview:rmmChatSeparator(NSMakeRect(0, headerY, kChatW, 1), NSViewWidthSizable | NSViewMinYMargin)];
 
-    NSScrollView *scroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(12, 54, 416, 298)] autorelease];
+    // Messages, between the header and the composer.
+    NSScrollView *scroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(0, kChatComposerH, kChatW, headerY - kChatComposerH)] autorelease];
     scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    scroll.borderType = NSNoBorder;
+    scroll.drawsBackground = NO;
     scroll.hasVerticalScroller = YES;
+    scroll.autohidesScrollers = YES;
     self.history = [[[NSTextView alloc] initWithFrame:scroll.contentView.bounds] autorelease];
     self.history.editable = NO;
     self.history.selectable = YES;
@@ -76,28 +131,84 @@ static NSColor *rmmChatRoleColor(int role) {
     self.history.verticallyResizable = YES;
     self.history.autoresizingMask = NSViewWidthSizable;
     self.history.textContainer.widthTracksTextView = YES;
-    // System colors, so the history follows the Mac's light or dark appearance.
+    self.history.textContainerInset = NSMakeSize(kChatPad - self.history.textContainer.lineFragmentPadding, 12);
     self.history.backgroundColor = [NSColor textBackgroundColor];
     scroll.documentView = self.history;
     [content addSubview:scroll];
-    self.input = [[[NSTextField alloc] initWithFrame:NSMakeRect(12, 12, 328, 30)] autorelease];
-    self.input.autoresizingMask = NSViewWidthSizable;
+
+    // Until the first message, a hint says what the window is for.
+    NSMutableParagraphStyle *centered = [[[NSMutableParagraphStyle alloc] init] autorelease];
+    centered.alignment = NSTextAlignmentCenter;
+    centered.paragraphSpacing = 4;
+    NSMutableAttributedString *hint = [[[NSMutableAttributedString alloc] initWithString:@"Your technician is connected\n" attributes:@{
+        NSFontAttributeName:[NSFont systemFontOfSize:13 weight:NSFontWeightSemibold],
+        NSForegroundColorAttributeName:[NSColor labelColor], NSParagraphStyleAttributeName:centered}] autorelease];
+    [hint appendAttributedString:[[[NSAttributedString alloc] initWithString:@"Messages from your technician will appear here.\nType below to reply." attributes:@{
+        NSFontAttributeName:[NSFont systemFontOfSize:12],
+        NSForegroundColorAttributeName:[NSColor secondaryLabelColor], NSParagraphStyleAttributeName:centered}] autorelease]];
+    CGFloat midY = kChatComposerH + (headerY - kChatComposerH) / 2;
+    self.emptyHint = [NSTextField wrappingLabelWithString:@""];
+    self.emptyHint.attributedStringValue = hint;
+    self.emptyHint.frame = NSMakeRect(kChatPad * 2, midY - 30, kChatW - kChatPad * 4, 60);
+    self.emptyHint.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin | NSViewMaxYMargin;
+    [content addSubview:self.emptyHint];
+
+    // Composer: a band in the window's control color with the input and Send.
+    NSBox *composer = [[[NSBox alloc] initWithFrame:NSMakeRect(0, 0, kChatW, kChatComposerH)] autorelease];
+    composer.boxType = NSBoxCustom;
+    composer.titlePosition = NSNoTitle;
+    composer.borderWidth = 0;
+    composer.borderColor = [NSColor clearColor];
+    composer.fillColor = [NSColor windowBackgroundColor];
+    composer.contentViewMargins = NSZeroSize;
+    composer.autoresizingMask = NSViewWidthSizable | NSViewMaxYMargin;
+    [content addSubview:composer];
+    [content addSubview:rmmChatSeparator(NSMakeRect(0, kChatComposerH - 1, kChatW, 1), NSViewWidthSizable | NSViewMaxYMargin)];
+
+    // The input and Send share one center line: their alignment rects (what
+    // they draw, without the button's shadow margins) are the same height.
+    CGFloat sendW = 76, controlH = 24, controlY = (kChatComposerH - controlH) / 2;
+    self.input = [[[NSTextField alloc] initWithFrame:NSMakeRect(kChatPad, controlY, kChatW - 2 * kChatPad - sendW - 8, controlH)] autorelease];
+    self.input.bezelStyle = NSTextFieldRoundedBezel;
+    self.input.font = [NSFont systemFontOfSize:13];
+    self.input.autoresizingMask = NSViewWidthSizable | NSViewMaxYMargin;
     self.input.placeholderString = @"Type a message…";
     self.input.target = self;
     self.input.action = @selector(send:);
     [content addSubview:self.input];
-    NSButton *button = [[[NSButton alloc] initWithFrame:NSMakeRect(348, 10, 80, 34)] autorelease];
+    NSButton *button = [[[NSButton alloc] initWithFrame:NSMakeRect(0, 0, sendW, 32)] autorelease];
     button.title = @"Send";
     button.bezelStyle = NSBezelStyleRounded;
-    button.autoresizingMask = NSViewMinXMargin;
+    button.frame = [button frameForAlignmentRect:NSMakeRect(kChatW - kChatPad - sendW, controlY, sendW, controlH)];
+    button.keyEquivalent = @"\r"; // the default button: drawn in the accent color
+    button.autoresizingMask = NSViewMinXMargin | NSViewMaxYMargin;
     button.target = self;
     button.action = @selector(send:);
     [content addSubview:button];
-    [self.window center];
-    [self.window orderFront:nil]; // do not steal focus from the remote desktop
+
+    // Bottom right, where a chat is expected; it does not steal focus from
+    // the remote desktop.
+    NSScreen *screen = [NSScreen mainScreen];
+    if (screen) {
+        NSRect vf = screen.visibleFrame;
+        NSRect f = self.window.frame;
+        [self.window setFrameOrigin:NSMakePoint(NSMaxX(vf) - f.size.width - 16, vf.origin.y + 16)];
+    } else {
+        [self.window center];
+    }
+    [self.window orderFront:nil];
     return self;
 }
-- (void)dealloc { self.window.delegate = nil; [_window release]; [_history release]; [_input release]; [super dealloc]; }
+- (void)dealloc {
+    self.window.delegate = nil;
+    [_window release];
+    [_history release];
+    [_input release];
+    [_emptyHint release];
+    [_lastSender release];
+    [_lastMinute release];
+    [super dealloc];
+}
 - (BOOL)windowShouldClose:(NSWindow *)sender { [sender orderOut:nil]; return NO; }
 - (void)send:(id)sender {
     NSString *text = [self.input.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -106,27 +217,51 @@ static NSColor *rmmChatRoleColor(int role) {
     [self append:text role:0];
     self.input.stringValue = @"";
 }
-// role: 0 the person here (selfLabel), 1 the technician (techLabel), 2 a guest, whose text
-// already starts with their label (chatLine in chat.go).
+// role: 0 the person here (selfLabel), 1 the technician (techLabel), 2 a guest,
+// whose text reads "<name> (guest): <text>" (chatLine in chat.go). Each message
+// shows the sender and the time, then the text; a burst from the same sender in
+// the same minute reads as one message.
 - (void)append:(NSString *)text role:(int)role {
-    NSColor *color = rmmChatRoleColor(role);
     NSString *sender = role == 1 ? (techLabel ? techLabel : @"Technician") : (selfLabel ? selfLabel : @"You");
-    NSString *line = role == 2 ? [NSString stringWithFormat:@"%@\n", text]
-                   : [NSString stringWithFormat:@"%@: %@\n", sender, text];
-    // The sender label ("name: ") takes the role color; the message itself uses
-    // the system text color, which stays readable in light and dark mode.
-    NSUInteger labelLen = sender.length + 2;
-    if (role == 2) { // a guest line already reads "<name> (guest): <text>"
-        NSRange colon = [line rangeOfString:@": "];
-        labelLen = colon.location == NSNotFound ? 0 : colon.location + colon.length;
+    NSString *body = text;
+    if (role == 2) {
+        NSRange colon = [text rangeOfString:@" (guest): "];
+        if (colon.location != NSNotFound && colon.location > 0) {
+            sender = [text substringToIndex:NSMaxRange(colon) - 2];
+            body = [text substringFromIndex:NSMaxRange(colon)];
+        } else {
+            sender = @"Guest";
+        }
     }
-    NSMutableAttributedString *entry = [[[NSMutableAttributedString alloc] initWithString:line attributes:@{
-        NSForegroundColorAttributeName:[NSColor labelColor], NSFontAttributeName:[NSFont systemFontOfSize:13]}] autorelease];
-    if (labelLen > 0) {
-        [entry addAttributes:@{NSForegroundColorAttributeName:color,
-            NSFontAttributeName:[NSFont systemFontOfSize:13 weight:NSFontWeightSemibold]} range:NSMakeRange(0, labelLen)];
+    NSString *minute = [NSDateFormatter localizedStringFromDate:[NSDate date]
+        dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterShortStyle];
+    BOOL first = self.history.textStorage.length == 0;
+    BOOL group = !first && role == self.lastRole && [sender isEqualToString:self.lastSender] && [minute isEqualToString:self.lastMinute];
+
+    NSMutableAttributedString *entry = [[[NSMutableAttributedString alloc] init] autorelease];
+    NSMutableParagraphStyle *bodyStyle = [[[NSMutableParagraphStyle alloc] init] autorelease];
+    bodyStyle.paragraphSpacingBefore = group ? 4 : 2;
+    if (!group) {
+        NSMutableParagraphStyle *nameStyle = [[[NSMutableParagraphStyle alloc] init] autorelease];
+        nameStyle.paragraphSpacingBefore = first ? 0 : 14;
+        [entry appendAttributedString:[[[NSAttributedString alloc] initWithString:(first ? sender : [@"\n" stringByAppendingString:sender]) attributes:@{
+            NSForegroundColorAttributeName:rmmChatRoleColor(role),
+            NSFontAttributeName:[NSFont systemFontOfSize:13 weight:NSFontWeightSemibold],
+            NSParagraphStyleAttributeName:nameStyle}] autorelease]];
+        [entry appendAttributedString:[[[NSAttributedString alloc] initWithString:[@"  " stringByAppendingString:minute] attributes:@{
+            NSForegroundColorAttributeName:[NSColor secondaryLabelColor],
+            NSFontAttributeName:[NSFont systemFontOfSize:11],
+            NSParagraphStyleAttributeName:nameStyle}] autorelease]];
     }
+    [entry appendAttributedString:[[[NSAttributedString alloc] initWithString:[@"\n" stringByAppendingString:body] attributes:@{
+        NSForegroundColorAttributeName:[NSColor labelColor],
+        NSFontAttributeName:[NSFont systemFontOfSize:13],
+        NSParagraphStyleAttributeName:bodyStyle}] autorelease]];
     [self.history.textStorage appendAttributedString:entry];
+    self.lastRole = role;
+    self.lastSender = sender;
+    self.lastMinute = minute;
+    self.emptyHint.hidden = YES;
     [self.history scrollRangeToVisible:NSMakeRange(self.history.string.length, 0)];
     [self.window orderFront:nil];
 }
@@ -150,60 +285,98 @@ static RMMApprovalController *approvalController;
     if (!self) return nil;
     NSInteger sec = timeoutSec > 0 ? timeoutSec : 600;
     self.deadline = [NSDate dateWithTimeIntervalSinceNow:(NSTimeInterval)sec];
-    self.window = [[[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 420, 176)
+    // The same look as the chat (RMMChatController): a light window, the
+    // header with the logo and what the window is at the right, the request,
+    // and a footer band with the buttons.
+    const CGFloat W = 420, H = 200, footerH = 56, headerY = H - kChatHeaderH;
+    self.window = [[[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, W, H)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
         backing:NSBackingStoreBuffered defer:NO] autorelease];
+    // The title stays set for Mission Control and VoiceOver, but is not drawn.
     self.window.title = (title && title.length) ? title : @"Remote access request";
+    self.window.titleVisibility = NSWindowTitleHidden;
+    self.window.titlebarAppearsTransparent = YES;
+    self.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+    self.window.backgroundColor = [NSColor textBackgroundColor];
     self.window.level = NSFloatingWindowLevel;
     self.window.delegate = self;
     self.window.releasedWhenClosed = NO;
-    if (@available(macOS 10.14, *)) {
-        self.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-    }
     NSView *content = self.window.contentView;
-    NSImage *img = logo ? logo : [NSApp applicationIconImage];
-    if (img) {
-        NSImageView *iconView = [[[NSImageView alloc] initWithFrame:NSMakeRect(18, 108, 40, 40)] autorelease];
-        iconView.image = img;
-        iconView.imageScaling = NSImageScaleProportionallyUpOrDown;
-        [content addSubview:iconView];
+
+    if (logo) {
+        NSImageView *logoView = [[[NSImageView alloc] initWithFrame:NSMakeRect(kChatPad, headerY + (kChatHeaderH - 32) / 2, 200, 32)] autorelease];
+        logoView.image = logo;
+        logoView.imageScaling = NSImageScaleProportionallyUpOrDown;
+        logoView.imageAlignment = NSImageAlignLeft;
+        [content addSubview:logoView];
+    } else {
+        CGFloat markX = kChatPad;
+        NSImage *mark = [NSApp applicationIconImage];
+        if (mark) {
+            NSImageView *markView = [[[NSImageView alloc] initWithFrame:NSMakeRect(kChatPad, headerY + (kChatHeaderH - 32) / 2, 32, 32)] autorelease];
+            markView.image = mark;
+            markView.imageScaling = NSImageScaleProportionallyUpOrDown;
+            [content addSubview:markView];
+            markX += 32 + 8;
+        }
+        NSTextField *name = [NSTextField labelWithString:@"OpenRMM"];
+        name.font = [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold];
+        name.textColor = [NSColor labelColor];
+        [name sizeToFit];
+        [name setFrameOrigin:NSMakePoint(markX, headerY + (kChatHeaderH - name.frame.size.height) / 2)];
+        [content addSubview:name];
     }
-    NSTextField *msgLabel = [[[NSTextField alloc] initWithFrame:NSMakeRect(70, 96, 332, 54)] autorelease];
-    msgLabel.stringValue = message ? message : @"A technician is requesting remote desktop access to this computer.";
-    msgLabel.editable = NO;
-    msgLabel.selectable = NO;
-    msgLabel.bordered = NO;
-    msgLabel.drawsBackground = NO;
-    msgLabel.lineBreakMode = NSLineBreakByWordWrapping;
-    msgLabel.usesSingleLineMode = NO;
-    msgLabel.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+    NSTextField *tag = [NSTextField labelWithString:@"Remote access request"];
+    tag.font = [NSFont systemFontOfSize:11];
+    tag.textColor = [NSColor secondaryLabelColor];
+    [tag sizeToFit];
+    [tag setFrameOrigin:NSMakePoint(W - kChatPad - tag.frame.size.width, headerY + (kChatHeaderH - tag.frame.size.height) / 2)];
+    [content addSubview:tag];
+    [content addSubview:rmmChatSeparator(NSMakeRect(0, headerY, W, 1), 0)];
+
+    NSTextField *msgLabel = [NSTextField wrappingLabelWithString:message ? message : @"A technician is requesting remote desktop access to this computer."];
+    msgLabel.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+    msgLabel.textColor = [NSColor labelColor];
+    msgLabel.frame = NSMakeRect(kChatPad, headerY - 12 - 52, W - 2 * kChatPad, 52);
     [content addSubview:msgLabel];
 
-    self.countdownLabel = [[[NSTextField alloc] initWithFrame:NSMakeRect(70, 66, 332, 20)] autorelease];
-    self.countdownLabel.editable = NO;
-    self.countdownLabel.selectable = NO;
-    self.countdownLabel.bordered = NO;
-    self.countdownLabel.drawsBackground = NO;
+    self.countdownLabel = [NSTextField labelWithString:@""];
     self.countdownLabel.textColor = [NSColor secondaryLabelColor];
     self.countdownLabel.font = [NSFont systemFontOfSize:12];
+    self.countdownLabel.frame = NSMakeRect(kChatPad, headerY - 12 - 52 - 4 - 18, W - 2 * kChatPad, 18);
     [self updateCountdownText];
     [content addSubview:self.countdownLabel];
 
-    NSButton *allowBtn = [[[NSButton alloc] initWithFrame:NSMakeRect(220, 16, 88, 32)] autorelease];
-    allowBtn.title = @"Allow";
-    allowBtn.bezelStyle = NSBezelStyleRounded;
-    allowBtn.target = self;
-    allowBtn.action = @selector(onAllow:);
-    // Deliberately no Return keyEquivalent so accidental Enter never grants access.
-    [content addSubview:allowBtn];
+    NSBox *footer = [[[NSBox alloc] initWithFrame:NSMakeRect(0, 0, W, footerH)] autorelease];
+    footer.boxType = NSBoxCustom;
+    footer.titlePosition = NSNoTitle;
+    footer.borderWidth = 0;
+    footer.borderColor = [NSColor clearColor];
+    footer.fillColor = [NSColor windowBackgroundColor];
+    footer.contentViewMargins = NSZeroSize;
+    [content addSubview:footer];
+    [content addSubview:rmmChatSeparator(NSMakeRect(0, footerH - 1, W, 1), 0)];
 
-    NSButton *denyBtn = [[[NSButton alloc] initWithFrame:NSMakeRect(316, 16, 88, 32)] autorelease];
+    CGFloat btnW = 88, btnH = 24, btnY = (footerH - btnH) / 2;
+    NSButton *denyBtn = [[[NSButton alloc] initWithFrame:NSMakeRect(0, 0, btnW, 32)] autorelease];
     denyBtn.title = @"Deny";
     denyBtn.bezelStyle = NSBezelStyleRounded;
+    denyBtn.frame = [denyBtn frameForAlignmentRect:NSMakeRect(W - kChatPad - btnW, btnY, btnW, btnH)];
     denyBtn.keyEquivalent = @"\033"; // Escape denies
     denyBtn.target = self;
     denyBtn.action = @selector(onDeny:);
     [content addSubview:denyBtn];
+
+    NSButton *allowBtn = [[[NSButton alloc] initWithFrame:NSMakeRect(0, 0, btnW, 32)] autorelease];
+    allowBtn.title = @"Allow";
+    allowBtn.bezelStyle = NSBezelStyleRounded;
+    allowBtn.frame = [allowBtn frameForAlignmentRect:NSMakeRect(W - kChatPad - btnW - 8 - btnW, btnY, btnW, btnH)];
+    // Tinted with the accent color, as on Windows and Linux. Deliberately no
+    // Return keyEquivalent, so an accidental Enter never grants access.
+    allowBtn.bezelColor = [NSColor controlAccentColor];
+    allowBtn.target = self;
+    allowBtn.action = @selector(onAllow:);
+    [content addSubview:allowBtn];
 
     [self.window center];
     [NSApp activateIgnoringOtherApps:YES];

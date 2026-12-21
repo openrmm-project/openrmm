@@ -828,7 +828,7 @@ func TestRemoteApprovalAndBrandingE2EPostgres(t *testing.T) {
 	}
 
 	// Upload, fetch, and delete custom remote chat logo.
-	img := image.NewNRGBA(image.Rect(0, 0, 128, 64))
+	img := image.NewNRGBA(image.Rect(0, 0, 420, 96))
 	img.SetNRGBA(10, 10, color.NRGBA{R: 20, G: 100, B: 220, A: 255})
 	var pngBuf bytes.Buffer
 	_ = png.Encode(&pngBuf, img)
@@ -847,6 +847,11 @@ func TestRemoteApprovalAndBrandingE2EPostgres(t *testing.T) {
 	router.ServeHTTP(getRec, getReq)
 	if getRec.Code != http.StatusOK || getRec.Header().Get("Content-Type") != "image/png" || getRec.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("GET remote-logo = %d ct=%q nosniff=%q", getRec.Code, getRec.Header().Get("Content-Type"), getRec.Header().Get("X-Content-Type-Options"))
+	}
+
+	logo, err := png.DecodeConfig(getRec.Body)
+	if err != nil || logo.Width != 140 || logo.Height != 32 {
+		t.Fatalf("remote logo after upload: %dx%d err=%v", logo.Width, logo.Height, err)
 	}
 
 	delReq := httptest.NewRequest(http.MethodDelete, "/api/config/remote-logo", nil)

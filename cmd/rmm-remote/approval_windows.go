@@ -28,27 +28,66 @@ const (
 	idApprovalAllow     = 201
 	idApprovalDeny      = 202
 	idApprovalCountdown = 203
+	idApprovalMessage   = 204
 	idApprovalTimer     = 1
 
-	approvalWinW = 432
-	approvalWinH = 196
+	odsFocus = 0x0010
+
+	// Layout in 96-DPI units, scaled like the chat's (chatLayout): the same
+	// header as the chat, the request, and a footer band with the buttons.
+	approvalClientW = 420
+	approvalHeaderH = 48
+	approvalFooterH = 56
+	approvalClientH = 200
+	approvalBtnW    = 88
+	approvalBtnH    = 32
 )
 
+// approvalLayout is the approval window's geometry in device pixels.
+type approvalLayout struct {
+	chatLayout // dpi and px()
+	footerTop  int
+	message    winRect
+	countdown  winRect
+	allow      winRect
+	deny       winRect
+}
+
+func newApprovalLayout(dpi int) approvalLayout {
+	l := approvalLayout{chatLayout: chatLayout{dpi: dpi}}
+	px := l.px
+	l.w, l.h = px(approvalClientW), px(approvalClientH)
+	l.headerH = px(approvalHeaderH)
+	l.footerTop = l.h - px(approvalFooterH)
+	pad := px(chatPadX)
+	l.message = winRect{int32(pad), int32(l.headerH + px(12)), int32(l.w - pad), int32(l.headerH + px(12+54))}
+	l.countdown = winRect{int32(pad), l.message.Bottom + int32(px(4)), int32(l.w - pad), l.message.Bottom + int32(px(24))}
+	top := int32(l.footerTop + (px(approvalFooterH)-px(approvalBtnH))/2)
+	l.deny = winRect{int32(l.w - pad - px(approvalBtnW)), top, int32(l.w - pad), top + int32(px(approvalBtnH))}
+	l.allow = winRect{l.deny.Left - int32(px(8+approvalBtnW)), top, l.deny.Left - int32(px(8)), top + int32(px(approvalBtnH))}
+	l.logoX = pad
+	l.markSize = px(chatMarkSize)
+	return l
+}
+
 type approvalDialogState struct {
-	hwnd      uintptr
-	countdown uintptr
-	denyBtn   uintptr
-	logoBmp   uintptr
-	fallbackI uintptr
-	customI   uintptr
-	customISm uintptr
-	bgBrush   uintptr
-	font      uintptr
-	boldFont  uintptr
-	deadline  time.Time
-	result    string
-	decided   bool
-	mu        sync.Mutex
+	hwnd       uintptr
+	countdown  uintptr
+	denyBtn    uintptr
+	logoBmp    uintptr
+	logoW      int
+	logoH      int
+	fallbackI  uintptr
+	customI    uintptr
+	layout     approvalLayout
+	fontBody   uintptr
+	fontStrong uintptr
+	fontBrand  uintptr
+	fontSmall  uintptr
+	deadline   time.Time
+	result     string
+	decided    bool
+	mu         sync.Mutex
 }
 
 var (
@@ -94,30 +133,44 @@ func promptEndUserApproval(req approvalRequest) string {
 			activeApproval = nil
 		}()
 
+		// DPI aware before the window exists, as the chat (chat_windows.go):
+		// otherwise Windows stretches it at 125% and up.
+		procSetDPIAware.Call()
 		hInst, _, _ := procGetModuleH.Call(0)
-		st.bgBrush, _, _ = procCreateSolidBrush.Call(clrWinBg)
-		defer procDeleteObject.Call(st.bgBrush)
+		if chatBgBrush == 0 { // shared with the chat: one per process
+			chatBgBrush, _, _ = procCreateSolidBrush.Call(clrChatBg)
+		}
+		st.layout = newApprovalLayout(systemDPI())
+		L := &st.layout
+		st.fontBody = chatFont(L.dpi, 10, 400)
+		st.fontStrong = chatFont(L.dpi, 10, 600)
+		st.fontBrand = chatFont(L.dpi, 13, 600)
+		st.fontSmall = chatFont(L.dpi, 9, 400)
 
-		var hIcon, hIconSm uintptr
+		// The header shows the company logo, or the OpenRMM mark and name; the
+		// title bar shows neither (no small icon, WS_EX_DLGMODALFRAME). The big
+		// icon is for the taskbar and Alt+Tab.
+		var hIcon uintptr
 		if req.LogoImg != nil {
 			st.customI = createIconFromNRGBA(req.LogoImg, 32)
-			st.customISm = createIconFromNRGBA(req.LogoImg, 16)
-			st.logoBmp = createBlendedDIB(req.LogoImg, 36, 36, clrWinBg)
-			hIcon, hIconSm = st.customI, st.customISm
-		} else {
+			hIcon = st.customI
+			st.logoW, st.logoH = chatLogoSize(req.LogoImg, L.px(chatLogoMaxW), L.px(chatLogoMaxH))
+			st.logoBmp = createBlendedDIB(req.LogoImg, st.logoW, st.logoH, clrChatBg)
+		}
+		if hIcon == 0 {
 			hIcon = appIcon(hInst, smCxIcon)
-			hIconSm = appIcon(hInst, smCxSmIcon)
-			st.fallbackI = hIcon
+		}
+		if st.logoBmp == 0 {
+			st.fallbackI = appIcon(hInst, smCxIcon)
 		}
 		defer func() {
+			for _, obj := range []uintptr{st.logoBmp, st.fontBody, st.fontStrong, st.fontBrand, st.fontSmall} {
+				if obj != 0 {
+					procDeleteObject.Call(obj)
+				}
+			}
 			if st.customI != 0 {
 				procDestroyIcon.Call(st.customI)
-			}
-			if st.customISm != 0 {
-				procDestroyIcon.Call(st.customISm)
-			}
-			if st.logoBmp != 0 {
-				procDeleteObject.Call(st.logoBmp)
 			}
 		}()
 
@@ -126,8 +179,7 @@ func promptEndUserApproval(req approvalRequest) string {
 			lpfnWndProc:   approvalWndProcP,
 			hInstance:     hInst,
 			hIcon:         hIcon,
-			hIconSm:       hIconSm,
-			hbrBackground: st.bgBrush,
+			hbrBackground: chatBgBrush,
 			lpszClassName: className,
 		}
 		wc.cbSize = uint32(unsafe.Sizeof(wc))
@@ -137,58 +189,60 @@ func promptEndUserApproval(req approvalRequest) string {
 			return
 		}
 
+		const style = wsCaption | wsSysMenu | wsClipChildren
+		const exStyle = wsExTopmost | wsExDlgModalFrame
+		frame := winRect{0, 0, int32(L.w), int32(L.h)}
+		procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&frame)), style, 0, exStyle)
+		outerW, outerH := int(frame.Right-frame.Left), int(frame.Bottom-frame.Top)
 		mx, my, mw := primaryMonitorOrigin()
 		sh, _, _ := procGetSystemMetrics.Call(1) // SM_CYSCREEN
 		if sh == 0 {
 			sh = 720
 		}
-		x := int(mx) + (int(mw)-approvalWinW)/2
-		y := int(my) + (int(sh)-approvalWinH)/2
+		x := int(mx) + (int(mw)-outerW)/2
+		y := int(my) + (int(sh)-outerH)/2
 
 		hwnd, _, _ := procCreateWindow.Call(
-			wsExTopmost, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(u16(req.Title))),
-			wsCaption|wsSysMenu|wsVisible, uintptr(x), uintptr(y), approvalWinW, approvalWinH, 0, 0, hInst, 0)
+			exStyle, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(u16(req.Title))),
+			style, uintptr(x), uintptr(y), uintptr(outerW), uintptr(outerH), 0, 0, hInst, 0)
 		if hwnd == 0 {
 			log.Printf("approval: CreateWindowEx failed")
 			done <- models.RemoteConsentDenied
 			return
 		}
 		st.hwnd = hwnd
+		if hIcon != 0 {
+			procSendMessage.Call(hwnd, 0x0080, 1, hIcon) // WM_SETICON, ICON_BIG only
+		}
 
+		// Light, like the chat: rounded corners, a white title bar running into
+		// the white header, and no title or icon drawn in it (the title stays
+		// set for the taskbar, Alt+Tab and screen readers).
 		pref := int32(dwmcpRound)
 		procDwmSetWindowAttribute.Call(hwnd, dwmaCornerPref, uintptr(unsafe.Pointer(&pref)), 4)
-		dark := int32(1)
-		procDwmSetWindowAttribute.Call(hwnd, dwmaDarkMode, uintptr(unsafe.Pointer(&dark)), 4)
-
-		st.font, _, _ = procCreateFont.Call(
-			^uintptr(0)-13, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0,
-			uintptr(unsafe.Pointer(u16("Segoe UI"))))
-		st.boldFont, _, _ = procCreateFont.Call(
-			^uintptr(0)-13, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0,
-			uintptr(unsafe.Pointer(u16("Segoe UI"))))
-		defer func() {
-			if st.font != 0 {
-				procDeleteObject.Call(st.font)
-			}
-			if st.boldFont != 0 {
-				procDeleteObject.Call(st.boldFont)
-			}
-		}()
-
-		msgLbl, _, _ := procCreateWindow.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))), uintptr(unsafe.Pointer(u16(req.Message))),
-			wsChild|wsVisible, 68, 22, 336, 48, hwnd, 0, hInst, 0)
-		st.countdown, _, _ = procCreateWindow.Call(0, uintptr(unsafe.Pointer(u16("STATIC"))),
-			uintptr(unsafe.Pointer(u16("Auto-denies in "+formatCountdown(req.Timeout)))),
-			wsChild|wsVisible, 68, 76, 336, 22, hwnd, idApprovalCountdown, hInst, 0)
-		allowBtn, _, _ := procCreateWindow.Call(0, uintptr(unsafe.Pointer(u16("BUTTON"))), uintptr(unsafe.Pointer(u16("Allow"))),
-			wsChild|wsVisible, 214, 114, 90, 30, hwnd, idApprovalAllow, hInst, 0)
-		st.denyBtn, _, _ = procCreateWindow.Call(0, uintptr(unsafe.Pointer(u16("BUTTON"))), uintptr(unsafe.Pointer(u16("Deny"))),
-			wsChild|wsVisible, 314, 114, 90, 30, hwnd, idApprovalDeny, hInst, 0)
-
-		procSendMessage.Call(msgLbl, wmSetFont, st.boldFont, 1)
-		for _, h := range []uintptr{st.countdown, allowBtn, st.denyBtn} {
-			procSendMessage.Call(h, wmSetFont, st.font, 1)
+		caption := uint32(clrChatBg)
+		procDwmSetWindowAttribute.Call(hwnd, dwmaCaptionColor, uintptr(unsafe.Pointer(&caption)), 4)
+		if procSetWindowThemeAttribute.Find() == nil {
+			opts := wtaOptions{Flags: wtncaNoDrawCaption | wtncaNoDrawIcon, Mask: wtncaNoDrawCaption | wtncaNoDrawIcon}
+			procSetWindowThemeAttribute.Call(hwnd, wtaNonClient, uintptr(unsafe.Pointer(&opts)), unsafe.Sizeof(opts))
 		}
+
+		// The request and the countdown stay STATIC controls, so screen readers
+		// read them; the buttons are owner drawn but keep their text.
+		child := func(class, text string, style uintptr, r winRect, id uintptr) uintptr {
+			h, _, _ := procCreateWindow.Call(0, uintptr(unsafe.Pointer(u16(class))), uintptr(unsafe.Pointer(u16(text))),
+				wsChild|wsVisible|style, uintptr(r.Left), uintptr(r.Top), uintptr(r.Right-r.Left), uintptr(r.Bottom-r.Top),
+				hwnd, id, hInst, 0)
+			return h
+		}
+		msgLbl := child("STATIC", req.Message, 0, L.message, idApprovalMessage)
+		st.countdown = child("STATIC", "Auto-denies in "+formatCountdown(req.Timeout), 0, L.countdown, idApprovalCountdown)
+		allowBtn := child("BUTTON", "Allow", wsTabStop|bsOwnerDraw, L.allow, idApprovalAllow)
+		st.denyBtn = child("BUTTON", "Deny", wsTabStop|bsOwnerDraw, L.deny, idApprovalDeny)
+		procSendMessage.Call(msgLbl, wmSetFont, st.fontStrong, 1)
+		procSendMessage.Call(st.countdown, wmSetFont, st.fontBody, 1)
+		procSendMessage.Call(allowBtn, wmSetFont, st.fontStrong, 1)
+		procSendMessage.Call(st.denyBtn, wmSetFont, st.fontStrong, 1)
 
 		procSetTimer.Call(hwnd, idApprovalTimer, 1000, 0)
 		procShowWindow.Call(hwnd, swShow)
@@ -238,22 +292,27 @@ func approvalWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 	switch msg {
 	case wmCtlStatic:
 		if st != nil {
-			procSetBkColor.Call(wparam, clrWinBg)
-			procSetTextColor.Call(wparam, clrText)
-			return st.bgBrush
+			color := uintptr(clrChatText)
+			if lparam == st.countdown {
+				color = clrChatNotice
+			}
+			procSetBkColor.Call(wparam, clrChatBg)
+			procSetTextColor.Call(wparam, color)
+			return chatBgBrush
 		}
 	case wmPaint:
 		var ps paintStruct
 		hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		if hdc != 0 && st != nil {
-			if st.logoBmp != 0 {
-				blitBitmap(hdc, st.logoBmp, 18, 22, 36, 36)
-			} else if st.fallbackI != 0 {
-				procDrawIconEx.Call(hdc, 18, 22, st.fallbackI, 36, 36, 0, 0, diNormal)
-			}
+			st.paint(hdc)
 		}
 		procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		return 0
+	case wmDrawItem:
+		if st != nil && lparam != 0 && (wparam == idApprovalAllow || wparam == idApprovalDeny) {
+			st.drawButton(drawItemFromMessage(lparam))
+			return 1
+		}
 	case wmTimer:
 		if st != nil && wparam == idApprovalTimer {
 			rem := time.Until(st.deadline)
@@ -295,4 +354,67 @@ func approvalWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 	}
 	r, _, _ := procDefWindowProc.Call(hwnd, msg, wparam, lparam)
 	return r
+}
+
+// paint draws the header (as the chat's, with what the window is for at the
+// right) and the footer band behind the buttons.
+func (st *approvalDialogState) paint(hdc uintptr) {
+	L := &st.layout
+	px := L.px
+	fillChatRect(hdc, winRect{0, 0, int32(L.w), int32(L.footerTop)}, clrChatBg)
+	fillChatRect(hdc, winRect{0, int32(L.headerH), int32(L.w), int32(L.headerH + max(1, px(1)))}, clrChatDivider)
+	if st.logoBmp != 0 {
+		blitBitmap(hdc, st.logoBmp, L.logoX, (L.headerH-st.logoH)/2, st.logoW, st.logoH)
+	} else {
+		size := L.markSize
+		if st.fallbackI != 0 {
+			procDrawIconEx.Call(hdc, uintptr(L.logoX), uintptr((L.headerH-size)/2), st.fallbackI, uintptr(size), uintptr(size), 0, 0, diNormal)
+		}
+		name := winRect{int32(L.logoX + size + px(10)), 0, int32(L.w - px(chatPadX)), int32(L.headerH)}
+		drawChatText(hdc, st.fontBrand, clrChatText, chatFallbackName, name, dtLeft|dtVCenter|dtSingleLine|dtNoPrefix)
+	}
+	tag := winRect{0, 0, int32(L.w - px(chatPadX)), int32(L.headerH)}
+	drawChatText(hdc, st.fontSmall, clrChatMuted, approvalHeaderTag, tag, dtRight|dtVCenter|dtSingleLine|dtNoPrefix)
+
+	fillChatRect(hdc, winRect{0, int32(L.footerTop), int32(L.w), int32(L.h)}, clrChatComposer)
+	fillChatRect(hdc, winRect{0, int32(L.footerTop), int32(L.w), int32(L.footerTop + max(1, px(1)))}, clrChatDivider)
+}
+
+// drawButton draws Allow in the accent color and Deny as an outlined button.
+// The one with the keyboard focus (Deny, at first) gets an inner focus ring.
+func (st *approvalDialogState) drawButton(d drawItemStruct) {
+	px := st.layout.px
+	fillChatRect(d.HDC, d.RcItem, clrChatComposer)
+	pressed := d.ItemState&odsSelected != 0
+	var fill, border, text uint32
+	if d.CtlID == idApprovalAllow {
+		fill, border, text = clrChatAccent, clrChatAccent, 0x00FFFFFF
+		if pressed {
+			fill, border = clrChatAccentDown, clrChatAccentDown
+		}
+	} else {
+		fill, border, text = clrChatBg, clrChatBorder, clrChatText
+		if pressed {
+			fill = clrChatDivider
+		}
+	}
+	roundChatRect(d.HDC, d.RcItem, px(chatRadius), max(1, px(1)), border, fill)
+	if d.ItemState&odsFocus != 0 {
+		ring := d.RcItem
+		inset := int32(px(2))
+		if d.CtlID != idApprovalAllow {
+			inset = 0 // the ring replaces the grey outline
+		}
+		ring.Left, ring.Top, ring.Right, ring.Bottom = ring.Left+inset, ring.Top+inset, ring.Right-inset, ring.Bottom-inset
+		ringColor := uint32(clrChatAccent)
+		if d.CtlID == idApprovalAllow {
+			ringColor = 0x00FFFFFF
+		}
+		roundChatRect(d.HDC, ring, px(chatRadius), max(2, px(2)), ringColor, fill)
+	}
+	label := "Deny"
+	if d.CtlID == idApprovalAllow {
+		label = "Allow"
+	}
+	drawChatText(d.HDC, st.fontStrong, text, label, d.RcItem, dtCenter|dtVCenter|dtSingleLine|dtNoPrefix)
 }

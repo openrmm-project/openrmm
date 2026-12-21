@@ -133,7 +133,7 @@ func (s *Server) getRemoteLogo(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(pngBytes)
 }
 
-// putRemoteLogo validates, resizes (max 64x64), re-encodes as pure PNG, and
+// putRemoteLogo validates, resizes to fit the icon or header, re-encodes as pure PNG, and
 // stores the custom remote session chat logo. Requires unrestricted settings.manage.
 func (s *Server) putRemoteLogo(w http.ResponseWriter, r *http.Request) {
 	if !s.requireUnrestricted(w, r, "global configuration") {

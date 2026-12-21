@@ -118,6 +118,26 @@ func TestChatLogoSize(t *testing.T) {
 	}
 }
 
+func TestApprovalUsesSessionLogo(t *testing.T) {
+	prev := runApprovalPrompt
+	t.Cleanup(func() { runApprovalPrompt = prev })
+	var pngData bytes.Buffer
+	if err := png.Encode(&pngData, image.NewNRGBA(image.Rect(0, 0, 140, 32))); err != nil {
+		t.Fatal(err)
+	}
+	raw, img := decodeCustomLogo(base64.StdEncoding.EncodeToString(pngData.Bytes()))
+	runApprovalPrompt = func(req approvalRequest) string {
+		if req.Title != "Remote access request" || req.LogoImg == nil || req.LogoImg != img || !bytes.Equal(req.LogoPNG, pngData.Bytes()) {
+			t.Errorf("approval lost the chat logo, title %q", req.Title)
+		}
+		return models.RemoteConsentDenied
+	}
+	_, approved, err := awaitEndUserApproval(newFakeWSConn(), sessionOptions{requireApproval: true, chatLogoPNG: raw, chatLogoImg: img})
+	if err != nil || approved {
+		t.Fatalf("denied prompt: approved=%v err=%v", approved, err)
+	}
+}
+
 func TestAwaitEndUserApprovalBlocksPreApprovalInputAndApproves(t *testing.T) {
 	prev := runApprovalPrompt
 	t.Cleanup(func() { runApprovalPrompt = prev })
@@ -289,5 +309,23 @@ func TestApprovalLockGuardSuppressesInputWhileMarkerActive(t *testing.T) {
 	g.checked = time.Time{}
 	if g.pending() {
 		t.Fatal("expected pending=false for stale marker")
+	}
+}
+
+func TestDecodeCustomLogoBounds(t *testing.T) {
+	for _, tc := range []struct {
+		w, h int
+		ok   bool
+	}{
+		{64, 64, true}, {64, 15, true}, {200, 32, true}, {201, 32, false}, {200, 33, false}, {64, 65, false},
+	} {
+		var b bytes.Buffer
+		if err := png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, tc.w, tc.h))); err != nil {
+			t.Fatal(err)
+		}
+		_, img := decodeCustomLogo(base64.StdEncoding.EncodeToString(b.Bytes()))
+		if (img != nil) != tc.ok {
+			t.Errorf("%dx%d: want accepted=%v", tc.w, tc.h, tc.ok)
+		}
 	}
 }

@@ -285,8 +285,8 @@ endpoint ↔ your **hbbs/hbbr** (self-hosted or a plan) ↔ the technician's vie
   policy is absent; explicit administrator choices are preserved. An
   acknowledgment means the request was dispatched, not that Windows confirmed
   the screen switch (the API returns void). Capability/error details are sent in
-  the sidecar `hello` message. Also included: **in-session chat** (native dark
-  Win32 window on the host, rounded/minimizable), **UAC handling** (sidecar runs
+  the sidecar `hello` message. Also included: **in-session chat** (native light
+  Win32 window on the host, bottom right, rounded/minimizable), **UAC handling** (sidecar runs
   as SYSTEM in the active console session via `CreateProcessAsUser`;
   `PromptOnSecureDesktop=0`),
   and **logoff survival** (desktop-following via `OpenInputDesktop`/`SetThreadDesktop`
@@ -304,9 +304,13 @@ endpoint ↔ your **hbbs/hbbr** (self-hosted or a plan) ↔ the technician's vie
   window** (`chat_linux.go`) — a CGO-free, toolkit-free window drawn with core-X
   requests on its own X connection, so it works on any X server the sidecar
   reaches (the user session and the display-manager greeter), mirroring the
-  Win32 chat window. The host user submits a reply with **Enter** (Windows and
-  Linux); the Linux window is **drag-to-move** from anywhere (many WMs give it no
-  title bar).
+  Win32 chat window. The chat and approval windows use the logo uploaded under
+  **Configuration → Remote access → Native**. Without a custom logo they show
+  the OpenRMM mark and name. Start a new session to see a logo change.
+  The chat shows sender names and timestamps. The host user can reply with
+  **Send** or **Enter**. On Linux the chat wraps long messages and can be
+  dragged from anywhere. Both windows use embedded Go fonts for smooth text
+  on 24- and 32-bit X11 displays, with a fixed font on other displays.
 - **Linux shortcut:** Ctrl+Alt+Delete is dispatched as an ordered key chord on
   the input worker. Its action depends on the desktop's shortcut configuration;
   it is not the Windows security screen and may open a logout dialog.
@@ -1145,6 +1149,9 @@ In **Users & Settings → Configuration → Remote access → Native**:
 - **Remote session chat logo** (`PUT/GET/DELETE /api/config/remote-logo`):
   administrators can upload a PNG or JPEG company logo (up to 512 KB). The
   server validates image dimensions before pixel allocation, resizes the image
-  to fit within `64×64` preserving aspect ratio, and re-encodes it strictly as
+  to fit within `64×64` or `200×32` for wide logos, preserves the aspect ratio,
+  and re-encodes it as
   pure PNG (≤ 32 KB). Agents cache the logo by SHA-256 outside the signed macOS
-  `.app` bundle; removing the logo restores the default OpenRMM icon.
+  `.app` bundle. Removing the logo restores the default OpenRMM icon.
+  Upload the original again to improve the detail of a wide logo previously
+  reduced to 64 pixels. Existing uploads remain valid.

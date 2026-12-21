@@ -14,6 +14,7 @@ import (
 	"image/png"
 	"math"
 
+	"github.com/p1ngu/rmm/internal/models"
 	"github.com/p1ngu/rmm/internal/store"
 )
 
@@ -24,8 +25,6 @@ const (
 	MaxRemoteLogoInputDim = 2048
 	// MaxRemoteLogoInputPixels caps total decoded pixel count (4 MP).
 	MaxRemoteLogoInputPixels = 4 * 1024 * 1024
-	// RemoteLogoTargetDim is the maximum width/height of the normalized PNG stored and sent to endpoints.
-	RemoteLogoTargetDim = 64
 	// MaxRemoteLogoOutputBytes caps the normalized PNG payload size (32 KiB).
 	MaxRemoteLogoOutputBytes = 32 << 10
 )
@@ -40,7 +39,7 @@ var (
 
 // NormalizeRemoteLogo validates raw uploaded image bytes (PNG or JPEG only),
 // checks image dimensions before pixel allocation to defend against
-// decompression bombs, resizes to fit within 64x64 preserving aspect ratio,
+// decompression bombs, preserves the aspect ratio of icons and wide logos,
 // and re-encodes as pure PNG to strip metadata/chunks/polyglots.
 func NormalizeRemoteLogo(raw []byte) (pngBytes []byte, shaHex string, width, height int, err error) {
 	if len(raw) == 0 {
@@ -73,7 +72,7 @@ func NormalizeRemoteLogo(raw []byte) (pngBytes []byte, shaHex string, width, hei
 		return nil, "", 0, 0, ErrRemoteLogoInvalidDimensions
 	}
 
-	outW, outH := fitWithin(srcW, srcH, RemoteLogoTargetDim)
+	outW, outH := remoteLogoSize(srcW, srcH)
 	dst := resizeNRGBA(src, outW, outH)
 
 	var buf bytes.Buffer
@@ -89,24 +88,13 @@ func NormalizeRemoteLogo(raw []byte) (pngBytes []byte, shaHex string, width, hei
 	return pngBytes, hex.EncodeToString(sum[:]), outW, outH, nil
 }
 
-// fitWithin scales (w, h) down to fit within maxDim x maxDim while preserving
-// aspect ratio. Dimensions already <= maxDim are kept unchanged.
-func fitWithin(w, h, maxDim int) (int, int) {
-	if w <= maxDim && h <= maxDim {
-		return w, h
-	}
-	if w >= h {
-		outH := int(math.Round(float64(h) * float64(maxDim) / float64(w)))
-		if outH < 1 {
-			outH = 1
-		}
-		return maxDim, outH
-	}
-	outW := int(math.Round(float64(w) * float64(maxDim) / float64(h)))
-	if outW < 1 {
-		outW = 1
-	}
-	return outW, maxDim
+// Keep the larger of the two proportional fits without enlarging small uploads.
+// A wide logo would otherwise lose detail before being enlarged in the header.
+func remoteLogoSize(w, h int) (int, int) {
+	icon := float64(models.RemoteLogoIconSize) / float64(max(w, h))
+	header := min(float64(models.RemoteLogoHeaderWidth)/float64(w), float64(models.RemoteLogoHeaderHeight)/float64(h))
+	scale := min(1.0, max(icon, header))
+	return max(1, int(math.Round(float64(w)*scale))), max(1, int(math.Round(float64(h)*scale)))
 }
 
 // resizeNRGBA copies or area-averages src into a clean NRGBA image of size

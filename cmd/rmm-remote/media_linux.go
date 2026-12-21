@@ -277,8 +277,8 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 						if !on {
 							note = "✓ Your keyboard and mouse have been released."
 						}
-						select { // transparency notice in the host chat window
-						case chatInbox <- "Tech: " + note:
+						select { // transparency notice in the host chat window, from the session (no sender)
+						case chatInbox <- note:
 						default:
 						}
 					}

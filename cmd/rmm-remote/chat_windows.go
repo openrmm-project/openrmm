@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -16,9 +17,16 @@ import (
 // the remote machine: it displays messages from the technician and lets the
 // user reply. Pure syscall (no CGO). One per sidecar process. Best-effort: if
 // creation fails the rest of the session (video/input/files) is unaffected.
+//
+// Layout, top to bottom: a white header with the logo alone (the company's, or
+// the OpenRMM mark and name), a divider, the messages (or a hint while there
+// are none), and a light composer band with a bordered input and a Send
+// button. The title bar draws neither title nor icon: the logo names the
+// window. Sizes are in 96-DPI units and scaled to the system DPI.
 
 var (
 	kernel32             = syscall.NewLazyDLL("kernel32.dll")
+	procMoveMemory       = kernel32.NewProc("RtlMoveMemory")
 	procGetModuleH       = kernel32.NewProc("GetModuleHandleW")
 	procRegisterClass    = user32.NewProc("RegisterClassExW")
 	procCreateWindow     = user32.NewProc("CreateWindowExW")
@@ -41,6 +49,15 @@ var (
 	procCallWindowProc   = user32.NewProc("CallWindowProcW")
 	procLoadImage        = user32.NewProc("LoadImageW")
 
+	procAdjustWindowRectEx  = user32.NewProc("AdjustWindowRectEx")
+	procSystemParametersInf = user32.NewProc("SystemParametersInfoW")
+	procGetDpiForSystem     = user32.NewProc("GetDpiForSystem")
+	procInvalidateRect      = user32.NewProc("InvalidateRect")
+	procGetClientRect       = user32.NewProc("GetClientRect")
+	procGetWindowTextLength = user32.NewProc("GetWindowTextLengthW")
+	procHideCaret           = user32.NewProc("HideCaret")
+	procShowCaret           = user32.NewProc("ShowCaret")
+
 	dwmapi                    = syscall.NewLazyDLL("dwmapi.dll")
 	procDwmSetWindowAttribute = dwmapi.NewProc("DwmSetWindowAttribute")
 
@@ -48,49 +65,65 @@ var (
 	procSetWindowThemeAttribute = uxtheme.NewProc("SetWindowThemeAttribute")
 )
 
-// Dark theme (COLORREF 0x00BBGGRR) of the approval prompt (approval_windows.go).
 const (
-	clrWinBg    = 0x00181818
-	clrText     = 0x00EBEBEB
 	wmCtlEdit   = 0x0133
 	wmCtlStatic = 0x0138
 )
 
-// The chat window uses a light look (COLORREF too): a pale window, a white
-// history and dark text. Sender colors are dark enough to read on white.
+// The chat and approval windows' light look (COLORREF 0x00BBGGRR). The accent
+// is the Windows 11 default blue; sender colors are dark enough to read on white.
 const (
-	clrChatWinBg = 0x00F3F3F3
-	clrChatHist  = 0x00FFFFFF
-	clrChatText  = 0x001F1F1F
-	clrChatTech  = 0x00A83571 // purple
-	clrChatYou   = 0x00386B14 // green
-	clrChatGuest = 0x00005CA1 // amber: a guest, neither the technician nor the person here
-
-	chatHeaderH  = 36
-	chatLogoMaxW = 160
-	chatLogoMaxH = 28
+	clrChatBg         = 0x00FFFFFF
+	clrChatComposer   = 0x00F7F7F7
+	clrChatDivider    = 0x00E5E5E5
+	clrChatText       = 0x001F1F1F
+	clrChatMuted      = 0x00707070
+	clrChatNotice     = 0x005F5F5F // session notices: centered, a little darker than the time
+	clrChatBorder     = 0x00C8C8C8
+	clrChatAccent     = 0x00BD6C0F // RGB 15,108,189
+	clrChatAccentDown = 0x00A35E11 // RGB 17,94,163
+	clrChatTech       = 0x00A83571 // purple
+	clrChatYou        = 0x00386B14 // green
+	clrChatGuest      = 0x00005CA1 // amber: a guest, neither the technician nor the person here
 )
 
-var chatBgBrush, chatCtlBrush uintptr
+// Layout in 96-DPI units (chatLayout scales them).
+const (
+	chatClientW   = 380
+	chatClientH   = 520
+	chatHeaderH   = 48
+	chatComposerH = 68
+	chatPadX      = 16
+	chatMarkSize  = 32 // the OpenRMM mark when no company logo is set (SM_CXICON, so not resampled)
+	chatInputH    = 36
+	chatSendW     = 76
+	chatEditH     = 20
+	chatRadius    = 12 // RoundRect takes the corner's diameter: a 6 px radius
+)
+
+var chatBgBrush uintptr // the class background; one per process
 
 const (
-	wsOverlapped   = 0x00CF0000
-	wsVisible      = 0x10000000
-	wsChild        = 0x40000000
-	wsVScroll      = 0x00200000
-	wsCaption      = 0x00C00000
-	wsSysMenu      = 0x00080000
-	wsMinimizeBox  = 0x00020000
-	wsExTopmost    = 0x00000008
-	wsExToolwindow = 0x00000080
-	cwUseDefault   = 0x80000000
+	wsOverlapped      = 0x00CF0000
+	wsVisible         = 0x10000000
+	wsChild           = 0x40000000
+	wsVScroll         = 0x00200000
+	wsCaption         = 0x00C00000
+	wsSysMenu         = 0x00080000
+	wsMinimizeBox     = 0x00020000
+	wsClipChildren    = 0x02000000
+	wsTabStop         = 0x00010000
+	wsExTopmost       = 0x00000008
+	wsExToolwindow    = 0x00000080
+	wsExDlgModalFrame = 0x00000001 // no icon in the title bar
+	cwUseDefault      = 0x80000000
 	// Caption + system menu + minimize button (no resize/maximize): a normal,
 	// minimizable window that shows in the taskbar so it can be restored.
-	wsChatStyle = wsCaption | wsSysMenu | wsMinimizeBox
+	wsChatStyle = wsCaption | wsSysMenu | wsMinimizeBox | wsClipChildren
 
-	dwmaCornerPref = 33 // DWMWA_WINDOW_CORNER_PREFERENCE
-	dwmcpRound     = 2  // DWMWCP_ROUND
-	dwmaDarkMode   = 20 // DWMWA_USE_IMMERSIVE_DARK_MODE
+	dwmaCornerPref   = 33 // DWMWA_WINDOW_CORNER_PREFERENCE
+	dwmcpRound       = 2  // DWMWCP_ROUND
+	dwmaCaptionColor = 35 // DWMWA_CAPTION_COLOR (Windows 11)
 
 	wtaNonClient       = 1 // WTA_NONCLIENT
 	wtncaNoDrawCaption = 1 // WTNCA_NODRAWCAPTION
@@ -98,27 +131,64 @@ const (
 
 	esMultiline   = 0x0004
 	esAutoVScroll = 0x0040
+	esAutoHScroll = 0x0080
 	esReadonly    = 0x0800
+	bsOwnerDraw   = 0x000B
 
-	wmDestroy = 0x0002
-	wmClose   = 0x0010
-	wmCommand = 0x0111
-	wmSetFont = 0x0030
-	wmKeyDown = 0x0100
-	wmChar    = 0x0102
-	wmApp     = 0x8000
+	wmDestroy     = 0x0002
+	wmClose       = 0x0010
+	wmCommand     = 0x0111
+	wmSetFont     = 0x0030
+	wmDrawItem    = 0x002B
+	wmKeyDown     = 0x0100
+	wmChar        = 0x0102
+	wmLButtonDown = 0x0201
+	wmApp         = 0x8000
+
+	enSetFocus  = 0x0100
+	enKillFocus = 0x0200
+	enChange    = 0x0300
+	odsSelected = 0x0001
 
 	vkReturn    = 0x0D
 	gwlpWndProc = ^uintptr(3) // GWLP_WNDPROC (-4) for SetWindowLongPtr
 
-	emReplaceSel = 0x00C2
-	wmVScroll    = 0x0115
-	sbBottom     = 7
-	emSetSel     = 0x00B1
+	emReplaceSel    = 0x00C2
+	wmVScroll       = 0x0115
+	sbBottom        = 7
+	emSetSel        = 0x00B1
+	emSetCharFormat = 0x0444
+	emSetParaFormat = 0x0447
+	emSetBkgndColor = 0x0443
+	scfSelection    = 0x0001
+	scfAll          = 0x0004
+	cfmBold         = 0x00000001
+	cfmItalic       = 0x00000002
+	cfmFace         = 0x20000000
+	cfmColor        = 0x40000000
+	cfmSize         = 0x80000000
+	cfeBold         = 0x0001
+	cfeItalic       = 0x0002
+	pfmSpaceBefore  = 0x00000040
+	pfmRightIndent  = 0x00000002
+	pfmAlignment    = 0x00000008
+	pfaLeft         = 1
+	pfaCenter       = 3
+	emGetMargins    = 0x00D4
+	dtRight         = 0x0002
+	psInsideFrame   = 6
+	twipsPerPx      = 15
+	chatEndOfText   = 0x7FFFFFFF // EM_SETSEL clamps it to the end of the text
+	spiGetWorkArea  = 0x0030
+	dtWordBreak     = 0x0010
+	dtNoPrefix      = 0x0800
+	dtCalcRect      = 0x0400
+	chatPlaceholder = "Type a message…"
 
-	swShow   = 5
-	swHide   = 0
-	swShowNA = 8 // show in current state without activating (un-hides)
+	swShow           = 5
+	swHide           = 0
+	swShowNA         = 8 // show in current state without activating (un-hides)
+	swShowNoActivate = 4
 
 	idHistory = 101
 	idInput   = 102
@@ -155,6 +225,62 @@ type wtaOptions struct {
 	Flags, Mask uint32
 }
 
+// drawItemStruct is DRAWITEMSTRUCT, for the owner-drawn Send button.
+type drawItemStruct struct {
+	CtlType, CtlID, ItemID, ItemAction, ItemState uint32
+	HwndItem, HDC                                 uintptr
+	RcItem                                        winRect
+	ItemData                                      uintptr
+}
+
+// WM_DRAWITEM lends us a DRAWITEMSTRUCT only for the callback. Copy the
+// fields into Go storage while the native structure is still valid.
+func drawItemFromMessage(lparam uintptr) drawItemStruct {
+	var item drawItemStruct
+	procMoveMemory.Call(uintptr(unsafe.Pointer(&item)), lparam, unsafe.Sizeof(item))
+	return item
+}
+
+// chatLayout holds the window's geometry in device pixels.
+type chatLayout struct {
+	dpi                    int
+	w, h                   int
+	headerH, composerTop   int
+	msgs, inputBox, send   winRect
+	inputEdit              winRect
+	logoX, logoY, markSize int
+}
+
+func (l *chatLayout) px(v int) int { return v * l.dpi / 96 }
+
+func newChatLayout(dpi int) chatLayout {
+	l := chatLayout{dpi: dpi}
+	l.w, l.h = l.px(chatClientW), l.px(chatClientH)
+	l.headerH = l.px(chatHeaderH)
+	l.composerTop = l.h - l.px(chatComposerH)
+	pad := l.px(chatPadX)
+	top := l.composerTop + (l.px(chatComposerH)-l.px(chatInputH))/2
+	l.send = winRect{int32(l.w - pad - l.px(chatSendW)), int32(top), int32(l.w - pad), int32(top + l.px(chatInputH))}
+	l.inputBox = winRect{int32(pad), int32(top), l.send.Left - int32(l.px(8)), int32(top + l.px(chatInputH))}
+	editTop := int(l.inputBox.Top) + (l.px(chatInputH)-l.px(chatEditH))/2
+	l.inputEdit = winRect{l.inputBox.Left + int32(l.px(12)), int32(editTop), l.inputBox.Right - int32(l.px(12)), int32(editTop + l.px(chatEditH))}
+	l.msgs = winRect{int32(pad), int32(l.headerH + l.px(12)), int32(l.w - l.px(4)), int32(l.composerTop - l.px(8))}
+	l.logoX = pad
+	l.markSize = l.px(chatMarkSize)
+	return l
+}
+
+// systemDPI is the DPI the sidecar (system DPI aware) draws at; 96 when the
+// call is missing (before Windows 10 1607).
+func systemDPI() int {
+	if procGetDpiForSystem.Find() == nil {
+		if d, _, _ := procGetDpiForSystem.Call(); d >= 96 && d <= 960 {
+			return int(d)
+		}
+	}
+	return 96
+}
+
 type chatWindow struct {
 	self       string // how the person here is named (selfLabel)
 	techLabel  string // technician label ("Technician" or account username)
@@ -164,14 +290,26 @@ type chatWindow struct {
 	logoH      int
 	fallbackI  uintptr
 	customI    uintptr
-	customISm  uintptr
 	hwnd       uintptr
 	history    uintptr
 	input      uintptr
+	send       uintptr
+	layout     chatLayout
+	fontBody   uintptr
+	fontStrong uintptr
+	fontBrand  uintptr
+	fontSmall  uintptr
+	focused    bool // the input box has the keyboard focus
 	onSend     func(string)
 	mu         sync.Mutex
 	pending    []string
 	textBuffer [4096]uint16 // heap-owned: Win32 callbacks can grow the Go stack
+
+	// Message history state (window thread only).
+	paras      int // paragraphs written to the history
+	lastColor  uint32
+	lastSender string // sender of the last message, to group a burst
+	lastMinute string
 }
 
 // only one chat window exists per process; the WndProc reaches it here.
@@ -226,33 +364,47 @@ func appIcon(hInst uintptr, metric uintptr) uintptr {
 	return h
 }
 
+// chatFont creates a Segoe UI font of pt points at the layout's DPI.
+func chatFont(dpi, pt, weight int) uintptr {
+	height := -(pt*dpi + 36) / 72
+	f, _, _ := procCreateFont.Call(uintptr(height), 0, 0, 0, uintptr(weight), 0, 0, 0,
+		1, 0, 0, 5, 0, // DEFAULT_CHARSET, ClearType
+		uintptr(unsafe.Pointer(u16("Segoe UI"))))
+	return f
+}
+
 func (cw *chatWindow) create(title string) {
+	// The window opens before the first capture, which is where the process
+	// otherwise becomes DPI aware (newCapturer). Created unaware, Windows would
+	// stretch it as a bitmap at 125% and up, blurring the text and the logo.
+	procSetDPIAware.Call()
 	hInst, _, _ := procGetModuleH.Call(0)
 	if chatBgBrush == 0 { // one per process: the window class keeps using it
-		chatBgBrush, _, _ = procCreateSolidBrush.Call(clrChatWinBg)
-		chatCtlBrush, _, _ = procCreateSolidBrush.Call(clrChatHist)
+		chatBgBrush, _, _ = procCreateSolidBrush.Call(clrChatBg)
 	}
-	var hIcon, hIconSm uintptr
+	cw.layout = newChatLayout(systemDPI())
+	L := &cw.layout
+	cw.fontBody = chatFont(L.dpi, 10, 400)
+	cw.fontStrong = chatFont(L.dpi, 10, 600)
+	cw.fontBrand = chatFont(L.dpi, 13, 600)
+	cw.fontSmall = chatFont(L.dpi, 9, 400)
+
+	// The taskbar and Alt+Tab show the big icon; the title bar shows none
+	// (WS_EX_DLGMODALFRAME without a small icon).
+	var hIcon uintptr
 	if cw.logoImg != nil {
 		if ic := createIconFromNRGBA(cw.logoImg, 32); ic != 0 {
 			cw.customI = ic
 			hIcon = ic
 		}
-		if icSm := createIconFromNRGBA(cw.logoImg, 16); icSm != 0 {
-			cw.customISm = icSm
-			hIconSm = icSm
-		}
-		cw.logoW, cw.logoH = chatLogoSize(cw.logoImg, chatLogoMaxW, chatLogoMaxH)
-		cw.logoBmp = createBlendedDIB(cw.logoImg, cw.logoW, cw.logoH, clrChatWinBg)
+		cw.logoW, cw.logoH = chatLogoSize(cw.logoImg, L.px(chatLogoMaxW), L.px(chatLogoMaxH))
+		cw.logoBmp = createBlendedDIB(cw.logoImg, cw.logoW, cw.logoH, clrChatBg)
 	}
 	if hIcon == 0 {
 		hIcon = appIcon(hInst, smCxIcon)
-		if cw.logoBmp == 0 {
-			cw.fallbackI = hIcon
-		}
 	}
-	if hIconSm == 0 {
-		hIconSm = appIcon(hInst, smCxSmIcon)
+	if cw.logoBmp == 0 {
+		cw.fallbackI = appIcon(hInst, smCxIcon)
 	}
 	className := u16("RMMChatWindow")
 	wc := wndClassExW{
@@ -260,7 +412,6 @@ func (cw *chatWindow) create(title string) {
 		lpfnWndProc:   syscall.NewCallback(wndProc),
 		hInstance:     hInst,
 		hIcon:         hIcon,
-		hIconSm:       hIconSm,
 		hbrBackground: chatBgBrush,
 		lpszClassName: className,
 	}
@@ -269,25 +420,44 @@ func (cw *chatWindow) create(title string) {
 		log.Printf("chat: RegisterClassEx failed; chat display disabled")
 		return
 	}
-	const headerH = chatHeaderH
+
+	// Size the frame around the client area, and open at the bottom right of
+	// the work area, where a chat is expected and covers the least.
+	const exStyle = wsExTopmost | wsExDlgModalFrame
+	frame := winRect{0, 0, int32(L.w), int32(L.h)}
+	procAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&frame)), wsChatStyle, 0, exStyle)
+	outerW, outerH := frame.Right-frame.Left, frame.Bottom-frame.Top
+	x, y := int32(-0x80000000), int32(0) // CW_USEDEFAULT
+	var work winRect
+	if ok, _, _ := procSystemParametersInf.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&work)), 0); ok != 0 {
+		margin := int32(L.px(16))
+		x, y = work.Right-outerW-margin, work.Bottom-outerH-margin
+		if x < work.Left {
+			x = work.Left
+		}
+		if y < work.Top {
+			y = work.Top
+		}
+	}
 	hwnd, _, _ := procCreateWindow.Call(
-		wsExTopmost, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(u16(title))),
-		wsChatStyle|wsVisible, cwUseDefault, cwUseDefault, 360, 460+headerH, 0, 0, hInst, 0)
+		exStyle, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(u16(title))),
+		wsChatStyle, uintptr(x), uintptr(y), uintptr(outerW), uintptr(outerH), 0, 0, hInst, 0)
 	if hwnd == 0 {
 		log.Printf("chat: CreateWindowEx failed; chat display disabled")
 		return
 	}
 	cw.hwnd = hwnd
-	// Ensure custom icon applies even if the class was already registered.
+	// Ensure the icon applies even if the class was already registered. Only
+	// the big one: a small icon would put it back in the title bar.
 	if hIcon != 0 {
 		procSendMessage.Call(hwnd, 0x0080, 1, hIcon) // WM_SETICON, ICON_BIG
 	}
-	if hIconSm != 0 {
-		procSendMessage.Call(hwnd, 0x0080, 0, hIconSm) // WM_SETICON, ICON_SMALL
-	}
-	// Rounded corners (Windows 11; no-op older).
+	// Rounded corners and a white title bar that runs into the white header
+	// (Windows 11; both are no-ops on older versions).
 	pref := int32(dwmcpRound)
 	procDwmSetWindowAttribute.Call(hwnd, dwmaCornerPref, uintptr(unsafe.Pointer(&pref)), 4)
+	caption := uint32(clrChatBg)
+	procDwmSetWindowAttribute.Call(hwnd, dwmaCaptionColor, uintptr(unsafe.Pointer(&caption)), 4)
 	// The title bar draws neither the title nor the icon: the logo in the
 	// window names it. The title stays set for the taskbar, Alt+Tab and screen
 	// readers.
@@ -295,42 +465,50 @@ func (cw *chatWindow) create(title string) {
 		opts := wtaOptions{Flags: wtncaNoDrawCaption | wtncaNoDrawIcon, Mask: wtncaNoDrawCaption | wtncaNoDrawIcon}
 		procSetWindowThemeAttribute.Call(hwnd, wtaNonClient, uintptr(unsafe.Pointer(&opts)), unsafe.Sizeof(opts))
 	}
-	editClass := u16("EDIT")
 	if err := syscall.NewLazyDLL("Msftedit.dll").Load(); err != nil {
 		log.Printf("chat: RichEdit unavailable: %v", err)
 		procDestroyWindow.Call(hwnd)
 		cw.hwnd = 0
 		return
 	}
+	// The history starts hidden: the window shows a hint until the first
+	// message arrives.
+	m := L.msgs
 	cw.history, _, _ = procCreateWindow.Call(0, uintptr(unsafe.Pointer(u16("RICHEDIT50W"))), 0,
-		wsChild|wsVisible|wsVScroll|esMultiline|esAutoVScroll|esReadonly, 8, 8+headerH, 328, 360, hwnd, idHistory, hInst, 0)
-	cw.input, _, _ = procCreateWindow.Call(0, uintptr(unsafe.Pointer(editClass)), 0,
-		wsChild|wsVisible|0x0080|0x00010000, 8, 376+headerH, 252, 28, hwnd, idInput, hInst, 0)
-	btn, _, _ := procCreateWindow.Call(0, uintptr(unsafe.Pointer(u16("BUTTON"))), uintptr(unsafe.Pointer(u16("Send"))),
-		wsChild|wsVisible, 268, 376+headerH, 68, 28, hwnd, idSend, hInst, 0)
+		wsChild|wsVScroll|esMultiline|esAutoVScroll|esReadonly,
+		uintptr(m.Left), uintptr(m.Top), uintptr(m.Right-m.Left), uintptr(m.Bottom-m.Top), hwnd, idHistory, hInst, 0)
+	e := L.inputEdit
+	cw.input, _, _ = procCreateWindow.Call(0, uintptr(unsafe.Pointer(u16("EDIT"))), 0,
+		wsChild|wsVisible|esAutoHScroll|wsTabStop,
+		uintptr(e.Left), uintptr(e.Top), uintptr(e.Right-e.Left), uintptr(e.Bottom-e.Top), hwnd, idInput, hInst, 0)
+	s := L.send
+	cw.send, _, _ = procCreateWindow.Call(0, uintptr(unsafe.Pointer(u16("BUTTON"))), uintptr(unsafe.Pointer(u16("Send"))),
+		wsChild|wsVisible|wsTabStop|bsOwnerDraw,
+		uintptr(s.Left), uintptr(s.Top), uintptr(s.Right-s.Left), uintptr(s.Bottom-s.Top), hwnd, idSend, hInst, 0)
 	// Subclass the input box so Enter submits (a single-line EDIT ignores it by
-	// default). We forward Enter as a Send button click and swallow the keystroke.
+	// default) and so it can show a placeholder while empty.
 	newEditProc := syscall.NewCallback(editSubclassProc)
 	op, _, _ := procSetWindowLongPtr.Call(cw.input, gwlpWndProc, newEditProc)
 	origEditProc = op
 
-	// Use a modern UI font instead of the dated default (System/MS Sans Serif).
-	font, _, _ := procCreateFont.Call(
-		^uintptr(0)-14, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, // height -15, weight 400, ClearType
-		uintptr(unsafe.Pointer(u16("Segoe UI"))))
-	for _, h := range []uintptr{cw.history, cw.input, btn} {
-		procSendMessage.Call(h, wmSetFont, font, 1)
-	}
-	procSendMessage.Call(cw.history, 0x0443, 0, clrChatHist) // EM_SETBKGNDCOLOR
-	procShowWindow.Call(hwnd, swShow)
+	procSendMessage.Call(cw.input, wmSetFont, cw.fontBody, 1)
+	procSendMessage.Call(cw.history, wmSetFont, cw.fontBody, 1)
+	procSendMessage.Call(cw.history, emSetBkgndColor, 0, clrChatBg)
+	base := chatCharFormat{Mask: cfmBold | cfmItalic | cfmColor | cfmSize | cfmFace, Color: clrChatText, Height: 200}
+	base.setFace()
+	procSendMessage.Call(cw.history, emSetCharFormat, scfAll, uintptr(unsafe.Pointer(&base)))
+	// Show without taking the focus: the technician may be typing into the
+	// remote desktop.
+	procShowWindow.Call(hwnd, swShowNoActivate)
 }
 
 // origEditProc holds the input EDIT's original window procedure so the subclass
-// can defer non-Enter messages to it.
+// can defer other messages to it.
 var origEditProc uintptr
 
 // editSubclassProc intercepts Enter in the input box and turns it into a Send
-// click; everything else falls through to the stock EDIT behavior.
+// click, and paints the placeholder over an empty box; everything else falls
+// through to the stock EDIT behavior.
 func editSubclassProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 	if msg == wmKeyDown && wparam == vkReturn {
 		if activeChat != nil {
@@ -342,7 +520,31 @@ func editSubclassProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		return 0
 	}
 	r, _, _ := procCallWindowProc.Call(origEditProc, hwnd, msg, wparam, lparam)
+	if msg == wmPaint && activeChat != nil {
+		if n, _, _ := procGetWindowTextLength.Call(hwnd); n == 0 {
+			activeChat.paintPlaceholder(hwnd)
+		}
+	}
 	return r
+}
+
+// paintPlaceholder draws the hint where typed text starts: at the top of the
+// box (a single-line EDIT does not center its text) after its left margin, so
+// nothing moves when typing begins. The caret is hidden meanwhile, so the
+// drawing does not leave part of it behind.
+func (cw *chatWindow) paintPlaceholder(edit uintptr) {
+	hdc, _, _ := procGetDC.Call(edit)
+	if hdc == 0 {
+		return
+	}
+	procHideCaret.Call(edit)
+	var rc winRect
+	procGetClientRect.Call(edit, uintptr(unsafe.Pointer(&rc)))
+	margins, _, _ := procSendMessage.Call(edit, emGetMargins, 0, 0)
+	rc.Left += int32(margins & 0xffff)
+	drawChatText(hdc, cw.fontBody, clrChatMuted, chatPlaceholder, rc, dtLeft|dtSingleLine|dtNoPrefix|dtEndEllipsis)
+	procShowCaret.Call(edit)
+	procReleaseDC.Call(edit, hdc)
 }
 
 func (cw *chatWindow) loop() {
@@ -383,29 +585,131 @@ type chatCharFormat struct {
 	Face                [32]uint16
 }
 
+func (f *chatCharFormat) setFace() {
+	name, _ := syscall.UTF16FromString("Segoe UI")
+	copy(f.Face[:], name)
+	f.Size = uint32(unsafe.Sizeof(*f))
+}
+
+// chatParaFormat is PARAFORMAT2 (188 bytes on every Windows architecture).
+type chatParaFormat struct {
+	Size            uint32
+	Mask            uint32
+	Numbering       uint16
+	Effects         uint16
+	StartIndent     int32
+	RightIndent     int32
+	Offset          int32
+	Alignment       uint16
+	TabCount        int16
+	Tabs            [32]int32
+	SpaceBefore     int32
+	SpaceAfter      int32
+	LineSpacing     int32
+	Style           int16
+	LineSpacingRule byte
+	OutlineLevel    byte
+	ShadingWeight   uint16
+	ShadingStyle    uint16
+	NumberingStart  uint16
+	NumberingStyle  uint16
+	NumberingTab    uint16
+	BorderSpace     uint16
+	BorderWidth     uint16
+	Borders         uint16
+}
+
+// chatMessage is a queued line split into who sent it and what they said. A
+// line with no sender is a notice from the session itself.
+type chatMessage struct {
+	sender string
+	color  uint32
+	body   string
+}
+
+func (cw *chatWindow) parseLine(line string) chatMessage {
+	switch {
+	case strings.HasPrefix(line, "Tech: "):
+		return chatMessage{cw.techLabel, clrChatTech, strings.TrimPrefix(line, "Tech: ")}
+	case strings.HasPrefix(line, "You: "):
+		return chatMessage{cw.self, clrChatYou, strings.TrimPrefix(line, "You: ")}
+	case strings.HasPrefix(line, chatGuestPrefix):
+		// A guest line reads "<name> (guest): <text>" (guestChatText).
+		rest := strings.TrimPrefix(line, chatGuestPrefix)
+		if i := guestSeparator(rest); i > 0 {
+			return chatMessage{rest[:i], clrChatGuest, rest[i+2:]}
+		}
+		return chatMessage{"", clrChatMuted, rest}
+	}
+	return chatMessage{"", clrChatMuted, line}
+}
+
+// write inserts text at the end of the history in the given style.
+func (cw *chatWindow) write(text string, color uint32, twips int32, effects uint32) {
+	f := chatCharFormat{Mask: cfmBold | cfmItalic | cfmColor | cfmSize | cfmFace, Effects: effects, Color: color, Height: twips}
+	f.setFace()
+	procSendMessage.Call(cw.history, emSetSel, chatEndOfText, chatEndOfText)
+	procSendMessage.Call(cw.history, emSetCharFormat, scfSelection, uintptr(unsafe.Pointer(&f)))
+	procSendMessage.Call(cw.history, emReplaceSel, 0, uintptr(unsafe.Pointer(u16(text))))
+}
+
+// paragraph starts a new paragraph (except for the very first) with spacePx
+// of space above it and the given alignment. Every paragraph keeps a right
+// margin, so wrapped text does not run up to the window's edge.
+func (cw *chatWindow) paragraph(spacePx int, align uint16) {
+	if cw.paras > 0 {
+		cw.write("\r", clrChatText, 200, 0)
+	}
+	cw.paras++
+	pf := chatParaFormat{
+		Mask:        pfmSpaceBefore | pfmAlignment | pfmRightIndent,
+		SpaceBefore: int32(spacePx * twipsPerPx),
+		Alignment:   align,
+		RightIndent: int32(chatPadX * twipsPerPx),
+	}
+	pf.Size = uint32(unsafe.Sizeof(pf))
+	procSendMessage.Call(cw.history, emSetSel, chatEndOfText, chatEndOfText)
+	procSendMessage.Call(cw.history, emSetParaFormat, 0, uintptr(unsafe.Pointer(&pf)))
+}
+
 func (cw *chatWindow) flushMessages() {
 	cw.mu.Lock()
 	lines := cw.pending
 	cw.pending = nil
 	cw.mu.Unlock()
+	if len(lines) == 0 {
+		return
+	}
+	if cw.paras == 0 {
+		// The first message replaces the hint with the history.
+		procShowWindow.Call(cw.history, swShowNA)
+		procInvalidateRect.Call(cw.hwnd, 0, 1)
+	}
 	for _, line := range lines {
-		color := uint32(clrChatText)
-		switch {
-		case strings.HasPrefix(line, "Tech: "):
-			color = clrChatTech
-			line = cw.techLabel + ": " + strings.TrimPrefix(line, "Tech: ")
-		case strings.HasPrefix(line, "You: "):
-			color = clrChatYou
-			line = cw.self + ": " + strings.TrimPrefix(line, "You: ")
-		case strings.HasPrefix(line, chatGuestPrefix):
-			color = clrChatGuest
-			line = strings.TrimPrefix(line, chatGuestPrefix)
+		m := cw.parseLine(line)
+		minute := time.Now().Format("15:04")
+		gap := 14
+		if cw.paras == 0 {
+			gap = 0
 		}
-		format := chatCharFormat{Mask: 0x40000000, Color: color} // CFM_COLOR
-		format.Size = uint32(unsafe.Sizeof(format))
-		procSendMessage.Call(cw.history, emSetSel, ^uintptr(0), ^uintptr(0))
-		procSendMessage.Call(cw.history, 0x0444, 1, uintptr(unsafe.Pointer(&format))) // EM_SETCHARFORMAT, SCF_SELECTION
-		procSendMessage.Call(cw.history, emReplaceSel, 0, uintptr(unsafe.Pointer(u16(line+"\r\n"))))
+		switch {
+		case m.sender == "":
+			// A notice from the session itself, such as the input lock.
+			cw.paragraph(gap, pfaCenter)
+			cw.write(m.body, clrChatNotice, 180, 0)
+			cw.lastSender = ""
+		case m.sender == cw.lastSender && m.color == cw.lastColor && minute == cw.lastMinute:
+			// A burst from the same person reads as one message.
+			cw.paragraph(4, pfaLeft)
+			cw.write(m.body, clrChatText, 200, 0)
+		default:
+			cw.paragraph(gap, pfaLeft)
+			cw.write(m.sender, m.color, 200, cfeBold)
+			cw.write("  "+minute, clrChatMuted, 170, 0)
+			cw.paragraph(2, pfaLeft)
+			cw.write(m.body, clrChatText, 200, 0)
+			cw.lastSender, cw.lastMinute, cw.lastColor = m.sender, minute, m.color
+		}
 	}
 	// A read-only history without focus does not follow its own caret: scroll
 	// it to the newest line, or the person has to scroll down to see it.
@@ -420,38 +724,155 @@ func (cw *chatWindow) close() {
 	procPostMessage.Call(cw.hwnd, wmApp+1, 0, 0)
 }
 
+// ---- painting ----
+
+func fillChatRect(hdc uintptr, r winRect, color uint32) {
+	brush, _, _ := procCreateSolidBrush.Call(uintptr(color))
+	if brush == 0 {
+		return
+	}
+	procFillRect.Call(hdc, uintptr(unsafe.Pointer(&r)), brush)
+	procDeleteObject.Call(brush)
+}
+
+func roundChatRect(hdc uintptr, r winRect, radius, penWidth int, border, fill uint32) {
+	// Inside the frame: a wide focus border stays within the box that is repainted.
+	pen, _, _ := procCreatePen.Call(psInsideFrame, uintptr(penWidth), uintptr(border))
+	brush, _, _ := procCreateSolidBrush.Call(uintptr(fill))
+	if pen == 0 || brush == 0 {
+		procDeleteObject.Call(pen)
+		procDeleteObject.Call(brush)
+		return
+	}
+	oldPen, _, _ := procSelectObject.Call(hdc, pen)
+	oldBrush, _, _ := procSelectObject.Call(hdc, brush)
+	procRoundRect.Call(hdc, uintptr(r.Left), uintptr(r.Top), uintptr(r.Right), uintptr(r.Bottom), uintptr(radius), uintptr(radius))
+	procSelectObject.Call(hdc, oldPen)
+	procSelectObject.Call(hdc, oldBrush)
+	procDeleteObject.Call(pen)
+	procDeleteObject.Call(brush)
+}
+
+func drawChatText(hdc, font uintptr, color uint32, text string, r winRect, flags uintptr) {
+	old, _, _ := procSelectObject.Call(hdc, font)
+	procSetBkMode.Call(hdc, bkTransparent)
+	procSetTextColor.Call(hdc, uintptr(color))
+	procDrawTextW.Call(hdc, uintptr(unsafe.Pointer(u16(text))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), flags)
+	procSelectObject.Call(hdc, old)
+}
+
+func (cw *chatWindow) paint(hdc uintptr) {
+	L := &cw.layout
+	px := L.px
+	fillChatRect(hdc, winRect{0, 0, int32(L.w), int32(L.composerTop)}, clrChatBg)
+	fillChatRect(hdc, winRect{0, int32(L.headerH), int32(L.w), int32(L.headerH + max(1, px(1)))}, clrChatDivider)
+
+	// Header: the company logo alone, or the OpenRMM mark and name.
+	if cw.logoBmp != 0 {
+		blitBitmap(hdc, cw.logoBmp, L.logoX, (L.headerH-cw.logoH)/2, cw.logoW, cw.logoH)
+	} else {
+		size := L.markSize
+		if cw.fallbackI != 0 {
+			procDrawIconEx.Call(hdc, uintptr(L.logoX), uintptr((L.headerH-size)/2), cw.fallbackI, uintptr(size), uintptr(size), 0, 0, diNormal)
+		}
+		name := winRect{int32(L.logoX + size + px(10)), 0, int32(L.w - px(chatPadX)), int32(L.headerH)}
+		drawChatText(hdc, cw.fontBrand, clrChatText, chatFallbackName, name, dtLeft|dtVCenter|dtSingleLine|dtNoPrefix)
+	}
+	// What the window is, for someone who did not open it.
+	tag := winRect{0, 0, int32(L.w - px(chatPadX)), int32(L.headerH)}
+	drawChatText(hdc, cw.fontSmall, clrChatMuted, chatHeaderTag, tag, dtRight|dtVCenter|dtSingleLine|dtNoPrefix)
+
+	// Until the first message: what this window is for.
+	if cw.paras == 0 {
+		m := L.msgs
+		// Centered on the window, not on the history (which reaches the right edge).
+		inner := winRect{int32(px(chatPadX + 8)), m.Top, int32(L.w - px(chatPadX+8)), m.Bottom}
+		mid := (m.Top + m.Bottom) / 2
+		title := winRect{inner.Left, mid - int32(px(30)), inner.Right, mid - int32(px(8))}
+		drawChatText(hdc, cw.fontStrong, clrChatText, chatHintTitle, title, dtCenter|dtSingleLine|dtVCenter|dtNoPrefix)
+		body := winRect{inner.Left, mid - int32(px(4)), inner.Right, mid + int32(px(40))}
+		drawChatText(hdc, cw.fontBody, clrChatMuted, chatHintBody, body, dtCenter|dtWordBreak|dtNoPrefix)
+	}
+
+	// Composer: a light band with the bordered input box.
+	fillChatRect(hdc, winRect{0, int32(L.composerTop), int32(L.w), int32(L.h)}, clrChatComposer)
+	fillChatRect(hdc, winRect{0, int32(L.composerTop), int32(L.w), int32(L.composerTop + max(1, px(1)))}, clrChatDivider)
+	border, width := uint32(clrChatBorder), max(1, px(1))
+	if cw.focused {
+		border, width = clrChatAccent, max(2, px(2))
+	}
+	roundChatRect(hdc, L.inputBox, px(chatRadius), width, border, clrChatBg)
+}
+
+func (cw *chatWindow) drawSend(d drawItemStruct) {
+	fillChatRect(d.HDC, d.RcItem, clrChatComposer)
+	fill := uint32(clrChatAccent)
+	if d.ItemState&odsSelected != 0 {
+		fill = clrChatAccentDown
+	}
+	roundChatRect(d.HDC, d.RcItem, cw.layout.px(chatRadius), 1, fill, fill)
+	drawChatText(d.HDC, cw.fontStrong, 0x00FFFFFF, "Send", d.RcItem, dtCenter|dtVCenter|dtSingleLine|dtNoPrefix)
+}
+
+func (cw *chatWindow) submit() {
+	text := getWindowText(cw.input)
+	if text == "" {
+		return
+	}
+	if cw.onSend != nil {
+		go cw.onSend(text) // never block the Win32 UI/relay reader
+	}
+	cw.append("You: " + text)
+	procSendMessage.Call(cw.input, 0x000C, 0, uintptr(unsafe.Pointer(u16("")))) // WM_SETTEXT ""
+}
+
 func wndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 	cw := activeChat
 	switch msg {
 	case wmPaint:
 		var ps paintStruct
 		hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
-		// Header: the logo alone on the window background, no bar, no text.
 		if hdc != 0 && cw != nil {
-			if cw.logoBmp != 0 {
-				blitBitmap(hdc, cw.logoBmp, 10, (chatHeaderH-cw.logoH)/2, cw.logoW, cw.logoH)
-			} else if cw.fallbackI != 0 {
-				const size = chatLogoMaxH
-				procDrawIconEx.Call(hdc, 10, (chatHeaderH-size)/2, cw.fallbackI, size, size, 0, 0, diNormal)
-			}
+			cw.paint(hdc)
 		}
 		procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		return 0
 	case wmCtlEdit, wmCtlStatic:
 		// The input box: white with dark text (wparam = HDC).
-		procSetBkColor.Call(wparam, clrChatHist)
+		procSetBkColor.Call(wparam, clrChatBg)
 		procSetTextColor.Call(wparam, clrChatText)
-		return chatCtlBrush
-	case wmCommand:
-		if cw != nil && (wparam&0xffff) == idSend && wparam>>16 == 0 {
-			text := getWindowText(cw.input)
-			if text != "" {
-				if cw.onSend != nil {
-					go cw.onSend(text) // never block the Win32 UI/relay reader
-				}
-				cw.append("You: " + text)
-				procSendMessage.Call(cw.input, 0x000C, 0, uintptr(unsafe.Pointer(u16("")))) // WM_SETTEXT ""
+		return chatBgBrush
+	case wmDrawItem:
+		if cw != nil && wparam == idSend && lparam != 0 {
+			cw.drawSend(drawItemFromMessage(lparam))
+			return 1
+		}
+	case wmLButtonDown:
+		// A click anywhere in the input box (its padding too) puts the caret
+		// in it.
+		if cw != nil {
+			x, y := int32(int16(lparam&0xffff)), int32(int16((lparam>>16)&0xffff))
+			b := cw.layout.inputBox
+			if x >= b.Left && x < b.Right && y >= b.Top && y < b.Bottom {
+				procSetFocus.Call(cw.input)
 			}
+		}
+		return 0
+	case wmCommand:
+		if cw == nil {
+			return 0
+		}
+		id, code := wparam&0xffff, wparam>>16
+		switch {
+		case id == idSend && code == 0:
+			cw.submit()
+		case id == idInput && (code == enSetFocus || code == enKillFocus):
+			cw.focused = code == enSetFocus
+			b := cw.layout.inputBox
+			procInvalidateRect.Call(hwnd, uintptr(unsafe.Pointer(&b)), 0)
+		case id == idInput && code == enChange:
+			// Repaint the whole box, so the placeholder comes and goes cleanly.
+			procInvalidateRect.Call(cw.input, 0, 1)
 		}
 		return 0
 	case wmApp + 2:
@@ -468,14 +889,13 @@ func wndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		return 0
 	case wmDestroy:
 		if cw != nil {
-			if cw.logoBmp != 0 {
-				procDeleteObject.Call(cw.logoBmp)
+			for _, obj := range []uintptr{cw.logoBmp, cw.fontBody, cw.fontStrong, cw.fontBrand, cw.fontSmall} {
+				if obj != 0 {
+					procDeleteObject.Call(obj)
+				}
 			}
 			if cw.customI != 0 {
 				procDestroyIcon.Call(cw.customI)
-			}
-			if cw.customISm != 0 {
-				procDestroyIcon.Call(cw.customISm)
 			}
 		}
 		procPostQuit.Call(0)

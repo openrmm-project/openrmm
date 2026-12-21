@@ -111,3 +111,15 @@ func TestNormalizeRemoteLogoStripsTrailingPolyglotBytes(t *testing.T) {
 		t.Fatal("re-encoded PNG retained trailing payload bytes")
 	}
 }
+
+func TestNormalizeWideRemoteLogo(t *testing.T) {
+	for _, tc := range []struct{ w, h, wantW, wantH int }{
+		{420, 96, 140, 32}, {1600, 80, 200, 10}, {120, 20, 120, 20}, {64, 16, 64, 16}, {64, 256, 16, 64},
+	} {
+		raw := makeTestPNG(t, tc.w, tc.h, color.NRGBA{A: 255})
+		_, _, w, h, err := NormalizeRemoteLogo(raw)
+		if err != nil || w != tc.wantW || h != tc.wantH {
+			t.Errorf("%dx%d got %dx%d, %v, want %dx%d", tc.w, tc.h, w, h, err, tc.wantW, tc.wantH)
+		}
+	}
+}

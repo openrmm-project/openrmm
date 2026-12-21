@@ -3,36 +3,177 @@
 package main
 
 import (
-	"context"
+	"errors"
+	"os"
+	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
-	"time"
+	"unsafe"
 
-	"github.com/p1ngu/rmm/internal/protocol"
+	"golang.org/x/sys/windows"
 )
 
 // Temporary diagnostic, deleted with the fix it prepares. A sandboxed
 // PowerShell run that did not ask for ConstrainedLanguage is in it anyway when
-// the agent runs as SYSTEM, though not for an administrator. This reports what
-// PowerShell sees, in a sandboxed run and in an elevated one, and never fails.
+// the agent runs as SYSTEM, though not for an administrator. This starts
+// PowerShell under tokens that add one property of the sandbox token at a time
+// and reports the language mode and what the run can read. It never fails.
+
+const diagProbe = `$ErrorActionPreference = 'Continue'
+"LANG=" + $ExecutionContext.SessionState.LanguageMode
+"TEMP=" + $env:TEMP
+foreach ($k in 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Safer\CodeIdentifiers','HKLM:\SOFTWARE\Policies\Microsoft\Windows\SrpV2','HKLM:\SYSTEM\CurrentControlSet\Control\Srp\GP','HKLM:\SOFTWARE\Microsoft\PowerShell\1\ShellIds\Microsoft.PowerShell','HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment') {
+  try { $null = Get-Item -LiteralPath $k -ErrorAction Stop; "REG ok   " + $k } catch { "REG fail " + $k + " : " + $_.CategoryInfo.Reason }
+}
+try { Set-Content -LiteralPath ($env:TEMP + '\probe.ps1') -Value 'x' -ErrorAction Stop; "WRITE ok" } catch { "WRITE fail : " + $_.CategoryInfo.Reason }
+try { $null = Get-Content -LiteralPath 'C:\Windows\System32\drivers\etc\hosts' -ErrorAction Stop; "READ hosts ok" } catch { "READ hosts fail : " + $_.CategoryInfo.Reason }`
+
+type diagKnobs struct {
+	maxPriv, disableGroups, restrict, lowIL bool
+}
+
+func diagToken(k diagKnobs, jobSID *windows.SID) (windows.Token, error) {
+	var cur windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(),
+		windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY|windows.TOKEN_ASSIGN_PRIMARY|windows.TOKEN_ADJUST_DEFAULT, &cur); err != nil {
+		return 0, err
+	}
+	defer cur.Close()
+	var disable, restrict []windows.SIDAndAttributes
+	if k.disableGroups {
+		for _, wk := range []windows.WELL_KNOWN_SID_TYPE{
+			windows.WinBuiltinAdministratorsSid, windows.WinBuiltinPowerUsersSid, windows.WinBuiltinBackupOperatorsSid,
+			windows.WinBuiltinAccountOperatorsSid, windows.WinBuiltinSystemOperatorsSid, windows.WinAccountEnterpriseAdminsSid,
+		} {
+			if sid, err := windows.CreateWellKnownSid(wk); err == nil {
+				disable = append(disable, windows.SIDAndAttributes{Sid: sid})
+			}
+		}
+	}
+	if k.restrict {
+		for _, wk := range []windows.WELL_KNOWN_SID_TYPE{windows.WinWorldSid, windows.WinBuiltinUsersSid, windows.WinAuthenticatedUserSid, windows.WinRestrictedCodeSid} {
+			sid, err := windows.CreateWellKnownSid(wk)
+			if err != nil {
+				return 0, err
+			}
+			restrict = append(restrict, windows.SIDAndAttributes{Sid: sid})
+		}
+		if groups, err := cur.GetTokenGroups(); err == nil {
+			for _, g := range groups.AllGroups() {
+				if g.Attributes&windows.SE_GROUP_LOGON_ID != 0 && g.Sid != nil {
+					restrict = append(restrict, windows.SIDAndAttributes{Sid: g.Sid})
+				}
+			}
+		}
+		restrict = append(restrict, windows.SIDAndAttributes{Sid: jobSID})
+	}
+	var flags uintptr
+	if k.maxPriv {
+		flags = disableMaxPrivilege
+	}
+	var disablePtr, restrictPtr uintptr
+	if len(disable) > 0 {
+		disablePtr = uintptr(unsafe.Pointer(&disable[0]))
+	}
+	if len(restrict) > 0 {
+		restrictPtr = uintptr(unsafe.Pointer(&restrict[0]))
+	}
+	var out windows.Token
+	r, _, e := procCreateRestrictedToken.Call(uintptr(cur), flags, uintptr(len(disable)), disablePtr, 0, 0,
+		uintptr(len(restrict)), restrictPtr, uintptr(unsafe.Pointer(&out)))
+	if r == 0 {
+		return 0, e
+	}
+	if k.lowIL {
+		low, err := windows.StringToSid(lowIntegritySIDText)
+		if err != nil {
+			out.Close()
+			return 0, err
+		}
+		tml := windows.Tokenmandatorylabel{Label: windows.SIDAndAttributes{Sid: low, Attributes: windows.SE_GROUP_INTEGRITY}}
+		buf := make([]byte, uint32(unsafe.Sizeof(tml))+uint32(low.Len()))
+		*(*windows.Tokenmandatorylabel)(unsafe.Pointer(&buf[0])) = tml
+		if err := windows.SetTokenInformation(out, windows.TokenIntegrityLevel, &buf[0], uint32(len(buf))); err != nil {
+			out.Close()
+			return 0, err
+		}
+	}
+	return out, nil
+}
+
+func diagRun(t *testing.T, label string, token windows.Token, jobDir string) {
+	t.Helper()
+	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", diagProbe)
+	cmd.Dir = jobDir
+	cmd.Env = sandboxWindowsEnv(jobDir, scriptSpec{Shell: "powershell"})
+	cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(token), CreationFlags: windows.CREATE_NO_WINDOW}
+	out, err := cmd.CombinedOutput()
+	text := strings.ReplaceAll(strings.TrimSpace(string(out)), "\r", "")
+	var ee *exec.ExitError
+	switch {
+	case err == nil:
+		t.Logf("== %s: exit 0\n%s", label, text)
+	case errors.As(err, &ee):
+		t.Logf("== %s: exit %#x\n%s", label, uint32(ee.ExitCode()), text)
+	default:
+		t.Logf("== %s: did not start: %v", label, err)
+	}
+}
+
 func TestDiagnosticSandboxLanguageModeAsSystem(t *testing.T) {
 	if !runningAsLocalSystem() {
 		t.Skip("diagnostic for the agent running as SYSTEM")
 	}
-	const probe = `$ErrorActionPreference = 'Continue'
-"LANG=" + $ExecutionContext.SessionState.LanguageMode
-"USER=" + [System.Environment]::UserName
-"PSV=" + $PSVersionTable.PSVersion
-"PSLOCK_ENV=" + $env:__PSLockdownPolicy
-try { "PSLOCK_REG=" + (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -ErrorAction Stop).__PSLockdownPolicy } catch { "PSLOCK_REG=error " + $_.Exception.Message }
-try { $ExecutionContext.SessionState.LanguageMode = 'FullLanguage'; "RAISE=" + $ExecutionContext.SessionState.LanguageMode } catch { "RAISE=error " + $_.Exception.Message }
-try { "EXECPOL=" + ((Get-ExecutionPolicy -List | ForEach-Object { $_.Scope.ToString() + ':' + $_.ExecutionPolicy.ToString() }) -join ',') } catch { "EXECPOL=error " + $_.Exception.Message }
-try { "APPLOCKER=" + (Get-Service -Name AppIDSvc -ErrorAction Stop).Status } catch { "APPLOCKER=error " + $_.Exception.Message }
-try { "WLDP=" + (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\State' -ErrorAction Stop | Out-String).Trim() } catch { "WLDP=error " + $_.Exception.Message }`
-	for _, mode := range []string{protocol.ExecElevated, protocol.ExecSandboxed} {
-		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
-		code, stdout, stderr := runScriptSpec(ctx, scriptSpec{Shell: "powershell", Script: probe, Mode: mode})
-		cancel()
-		t.Logf("[%s] exit %d stderr=%q\n%s", mode, code, stderr, strings.ReplaceAll(strings.TrimSpace(stdout), "\r", ""))
+	if err := ensureSandboxDesktopAccess(); err != nil {
+		t.Fatal(err)
 	}
+	jobSID, err := newJobSandboxSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := windowsSandboxBase(user.User.Sid.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobDir, err := os.MkdirTemp(base, "diag-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(jobDir)
+	if err := lockWindowsSandboxDir(jobDir, user.User.Sid.String(), jobSID.String()); err != nil {
+		t.Fatal(err)
+	}
+
+	variants := []struct {
+		label string
+		knobs diagKnobs
+	}{
+		{"A plain duplicate-like (no restriction at all)", diagKnobs{}},
+		{"B max privilege stripped", diagKnobs{maxPriv: true}},
+		{"C B + admin groups disabled", diagKnobs{maxPriv: true, disableGroups: true}},
+		{"D B + restricting SIDs", diagKnobs{maxPriv: true, restrict: true}},
+		{"E B + Low integrity", diagKnobs{maxPriv: true, lowIL: true}},
+		{"F everything (production minus default DACL)", diagKnobs{maxPriv: true, disableGroups: true, restrict: true, lowIL: true}},
+	}
+	for _, v := range variants {
+		token, err := diagToken(v.knobs, jobSID)
+		if err != nil {
+			t.Logf("== %s: token: %v", v.label, err)
+			continue
+		}
+		diagRun(t, v.label, token, jobDir)
+		token.Close()
+	}
+	token, _, err := createWindowsSandboxToken(jobSID)
+	if err != nil {
+		t.Logf("== G production token: %v", err)
+		return
+	}
+	defer token.Close()
+	diagRun(t, "G production token", token, jobDir)
 }

@@ -194,6 +194,14 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
     each job directory below it keeps its own protected ACL. The agent refuses a
     base directory owned by anyone other than itself, `SYSTEM` or
     `Administrators`.
+  - Opens two things to the run that a `LocalSystem` service keeps to `SYSTEM`
+    and `Administrators`, and that a person's session opens through its logon
+    SID. The agent's own window station and desktop grant `RESTRICTED` the
+    rights a process needs to start (no hooks, clipboard, desktop switching or
+    writing to other windows); only a restricted token carries that SID. The
+    run's own token object grants the per-job SID the right to read, duplicate
+    and impersonate it, but not to adjust it. If either grant fails, the script
+    does not run.
 - **Opt-in PowerShell `ConstrainedLanguageMode` (`constrained_language: true`):**
   the agent puts `$ExecutionContext.SessionState.LanguageMode =
   'ConstrainedLanguage'` in front of the script, so the mode applies from its

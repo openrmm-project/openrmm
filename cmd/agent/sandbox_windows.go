@@ -418,5 +418,42 @@ func prepareSandboxedRun(ctx context.Context, spec scriptSpec) (*preparedScript,
 		rmStage()
 		cleanupAll()
 	}
-	return &preparedScript{cmd: cmd, cont: cont, cleanup: cleanup}, 0, nil
+	// Runs while the process is still suspended.
+	afterStart := func() error {
+		if err := grantRunItsOwnToken(cmd.Process.Pid, jobSID); err != nil {
+			return fmt.Errorf("sandboxed execution unavailable: %w", err)
+		}
+		return nil
+	}
+	return &preparedScript{cmd: cmd, cont: cont, afterStart: afterStart, cleanup: cleanup}, 0, nil
+}
+
+// sandboxTokenRights is what a sandboxed run may do with its own token: read
+// it, and duplicate and impersonate it. The copy is as restricted as the
+// original. It may not adjust it.
+const sandboxTokenRights = windows.READ_CONTROL | windows.TOKEN_QUERY | windows.TOKEN_QUERY_SOURCE |
+	windows.TOKEN_DUPLICATE | windows.TOKEN_IMPERSONATE
+
+// grantRunItsOwnToken lets a sandboxed process open its own token. The token is
+// an object with a DACL of its own, which names whoever the agent runs as: for
+// an administrator that includes the logon SID, one of the restricting SIDs;
+// for LocalSystem it is SYSTEM and Administrators only, and the run is refused
+// its own token. Windows PowerShell asks Windows for the script policy when it
+// starts and falls back to ConstrainedLanguage if it cannot get an answer. The
+// entry names the per-job SID, so no other run gains access.
+func grantRunItsOwnToken(pid int, jobSID *windows.SID) error {
+	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return fmt.Errorf("open the sandboxed process: %w", err)
+	}
+	defer windows.CloseHandle(process)
+	var token windows.Token
+	if err := windows.OpenProcessToken(process, windows.READ_CONTROL|windows.WRITE_DAC, &token); err != nil {
+		return fmt.Errorf("open the sandboxed process's token: %w", err)
+	}
+	defer token.Close()
+	if err := grantOnHandle(windows.Handle(token), windows.SE_KERNEL_OBJECT, jobSID, windows.TRUSTEE_IS_UNKNOWN, sandboxTokenRights); err != nil {
+		return fmt.Errorf("sandboxed process's token: %w", err)
+	}
+	return nil
 }

@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 	"unsafe"
 
@@ -149,7 +150,17 @@ func grantRestrictedOnOwnDesktop(winstaRights, desktopRights uint32) error {
 // grantRestricted merges an allow entry for RESTRICTED with the given rights
 // into the DACL of a window station or desktop.
 func grantRestricted(handle uintptr, rights uint32) error {
-	sd, err := windows.GetSecurityInfo(windows.Handle(handle), windows.SE_WINDOW_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	sid, err := windows.CreateWellKnownSid(windows.WinRestrictedCodeSid)
+	if err != nil {
+		return err
+	}
+	return grantOnHandle(windows.Handle(handle), windows.SE_WINDOW_OBJECT, sid, windows.TRUSTEE_IS_WELL_KNOWN_GROUP, rights)
+}
+
+// grantOnHandle merges an allow entry for sid into the DACL of an open object.
+// The handle needs READ_CONTROL and WRITE_DAC.
+func grantOnHandle(handle windows.Handle, kind windows.SE_OBJECT_TYPE, sid *windows.SID, trustee windows.TRUSTEE_TYPE, rights uint32) error {
+	sd, err := windows.GetSecurityInfo(handle, kind, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return fmt.Errorf("read the DACL: %w", err)
 	}
@@ -157,24 +168,22 @@ func grantRestricted(handle uintptr, rights uint32) error {
 	if err != nil {
 		return fmt.Errorf("read the DACL: %w", err)
 	}
-	sid, err := windows.CreateWellKnownSid(windows.WinRestrictedCodeSid)
-	if err != nil {
-		return err
-	}
 	next, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{{
 		AccessPermissions: windows.ACCESS_MASK(rights),
 		AccessMode:        windows.GRANT_ACCESS,
 		Inheritance:       windows.NO_INHERITANCE,
 		Trustee: windows.TRUSTEE{
 			TrusteeForm:  windows.TRUSTEE_IS_SID,
-			TrusteeType:  windows.TRUSTEE_IS_WELL_KNOWN_GROUP,
+			TrusteeType:  trustee,
 			TrusteeValue: windows.TrusteeValueFromSID(sid),
 		},
 	}}, dacl)
+	runtime.KeepAlive(sid)
+	runtime.KeepAlive(sd)
 	if err != nil {
 		return fmt.Errorf("build the DACL: %w", err)
 	}
-	if err := windows.SetSecurityInfo(windows.Handle(handle), windows.SE_WINDOW_OBJECT,
+	if err := windows.SetSecurityInfo(handle, kind,
 		windows.DACL_SECURITY_INFORMATION, nil, nil, next, nil); err != nil {
 		return fmt.Errorf("write the DACL: %w", err)
 	}

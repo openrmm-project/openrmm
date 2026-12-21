@@ -849,8 +849,9 @@ func TestRemoteApprovalAndBrandingE2EPostgres(t *testing.T) {
 		t.Fatalf("GET remote-logo = %d ct=%q nosniff=%q", getRec.Code, getRec.Header().Get("Content-Type"), getRec.Header().Get("X-Content-Type-Options"))
 	}
 
+	// Stored at up to twice the 200x48 header box: 420x96 becomes 400x91.
 	logo, err := png.DecodeConfig(getRec.Body)
-	if err != nil || logo.Width != 140 || logo.Height != 32 {
+	if err != nil || logo.Width != 400 || logo.Height != 91 {
 		t.Fatalf("remote logo after upload: %dx%d err=%v", logo.Width, logo.Height, err)
 	}
 

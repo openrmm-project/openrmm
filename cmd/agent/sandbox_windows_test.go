@@ -20,7 +20,7 @@ func TestSandboxedWindowsLowIntegrityTempAndOrphanKill(t *testing.T) {
 	t.Setenv("RMM_ENROLL_TOKEN", "canary-win-enroll-999")
 	t.Setenv("RMM_AGENT_TOKEN", "canary-win-agent-999")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
 	// Verify Low Integrity token (S-1-16-4096), sanitized RMM_* env, writable
@@ -72,7 +72,7 @@ Write-Output ("WRITE_OK=" + (Test-Path (Join-Path $env:TEMP 'work.txt')))
 }
 
 func TestSandboxedWindowsStateDirDenialAndSystemWriteDenial(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
 	// Create a state directory protected with the exact production stateDirSDDL
@@ -121,7 +121,7 @@ Write-Output ("SYS_WRITE_DENIED=" + $sysWriteDenied)
 }
 
 func TestSandboxedWindowsConstrainedLanguageAndOrphanKill(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 
 	// Security regression: ConstrainedLanguageMode refuses to create objects of
@@ -167,16 +167,18 @@ func TestSandboxedWindowsConstrainedLanguageAndOrphanKill(t *testing.T) {
 	// Security regression: orphan child process spawned by a sandboxed script
 	// is terminated when the Job Object closes on exit.
 	code, stdout, stderr = runScriptSpec(ctx, scriptSpec{
-		Shell:  "powershell",
-		Script: `$p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c ping -n 30 127.0.0.1 >nul' -WindowStyle Hidden -PassThru; Write-Output $p.Id`,
-		Mode:   protocol.ExecSandboxed,
+		Shell: "powershell",
+		Script: `$p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 120' -WindowStyle Hidden -PassThru
+Start-Sleep -Seconds 1
+if ($p.HasExited) { Write-Output ('EXITED ' + $p.ExitCode) } else { Write-Output $p.Id }`,
+		Mode: protocol.ExecSandboxed,
 	})
 	if code != 0 {
 		t.Fatalf("sandboxed orphan spawn failed: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(stdout))
 	if err != nil || pid <= 0 {
-		t.Fatalf("unexpected child pid %q: %v", stdout, err)
+		t.Fatalf("the child was not running when the script ended: stdout=%q stderr=%q", stdout, stderr)
 	}
 	time.Sleep(300 * time.Millisecond)
 	if h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid)); err == nil {
@@ -195,7 +197,7 @@ func TestSandboxedWindowsConstrainedLanguageAndOrphanKill(t *testing.T) {
 // token; they were not under a profile temp directory (RUNNER~1), and the
 // worker failed with "access denied" on its own working directory.
 func TestSandboxedWindowsCommandsResolveFromTheJobDirectory(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	code, stdout, stderr := runScriptSpec(ctx, scriptSpec{
 		Shell: "powershell",

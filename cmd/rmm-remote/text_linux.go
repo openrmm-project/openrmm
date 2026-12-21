@@ -5,6 +5,7 @@ package main
 import (
 	"image"
 	"image/color"
+	"os"
 	"strings"
 	"unicode/utf8"
 
@@ -39,15 +40,33 @@ func newWindowFonts(depth byte) windowFonts {
 	if err != nil {
 		return fonts
 	}
-	makeFace := func(tt *opentype.Font, size float64) chatFontX {
-		face, err := opentype.NewFace(tt, &opentype.FaceOptions{Size: size, DPI: 72, Hinting: font.HintingFull})
-		if err != nil {
-			return fallback
-		}
-		m := face.Metrics()
-		return chatFontX{face, m.Ascent.Ceil(), m.Descent.Ceil()}
+	return windowFonts{newChatFont(regular, 14), newChatFont(bold, 14), newChatFont(bold, 17), newChatFont(regular, 12)}
+}
+
+func newChatFont(tt *opentype.Font, size float64) chatFontX {
+	face, err := opentype.NewFace(tt, &opentype.FaceOptions{Size: size, DPI: 72, Hinting: font.HintingFull})
+	if err != nil {
+		return chatFontX{ascent: 10, descent: 3}
 	}
-	return windowFonts{makeFace(regular, 14), makeFace(bold, 14), makeFace(bold, 17), makeFace(regular, 12)}
+	m := face.Metrics()
+	return chatFontX{face, m.Ascent.Ceil(), m.Descent.Ceil()}
+}
+
+// ParseCollection accepts both individual fonts and TrueType collections.
+func systemApprovalFont(path string) chatFontX {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return chatFontX{}
+	}
+	fonts, err := opentype.ParseCollection(data)
+	if err != nil {
+		return chatFontX{}
+	}
+	tt, err := fonts.Font(0)
+	if err != nil {
+		return chatFontX{}
+	}
+	return newChatFont(tt, 13)
 }
 
 func (f chatFontX) width(s string) int {

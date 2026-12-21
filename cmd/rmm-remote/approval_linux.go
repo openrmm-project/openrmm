@@ -55,6 +55,7 @@ type approvalLinux struct {
 	wmDelete uint32
 	header   linuxBrand // the header (header_linux.go)
 	msgLines []string
+	msgFont  chatFontX
 	deadline time.Time
 
 	windowFonts
@@ -128,7 +129,7 @@ func runApprovalDialogLinux(conn net.Conn, name, data []byte, sess linuxGraphica
 	d.font = d.newXID()
 	d.openFont(d.font, "fixed")
 	d.windowFonts = newWindowFonts(d.rootDepth)
-	d.msgLines = d.bold.wrap(req.Message, linuxApprovalW-2*chatPad)
+	d.msgFont, d.msgLines = d.windowFonts.approvalText(req.Message)
 	d.win = d.newXID()
 	d.createWindow()
 	d.gc = d.newXID()
@@ -493,6 +494,52 @@ func (d *approvalLinux) strokeRect(r rectBox, color uint32) {
 	d.write(req)
 }
 
+// An approval prompt must not turn an unfamiliar name into question marks
+// or missing-glyph boxes. Keep the embedded font whenever it covers the full
+// message. Only try fixed system paths, never fonts from a user's home.
+func (fonts windowFonts) approvalText(message string) (chatFontX, []string) {
+	if lines := fonts.approvalLines(fonts.bold, message); lines != nil {
+		return fonts.bold, lines
+	}
+	if fonts.bold.face != nil {
+		for _, path := range []string{
+			"/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+			"/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+			"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+		} {
+			f := systemApprovalFont(path)
+			if f.face == nil {
+				continue
+			}
+			if lines := fonts.approvalLines(f, message); lines != nil {
+				return f, lines
+			}
+			f.face.Close()
+		}
+	}
+	warning := approvalMessage("") + "\nName unavailable. Verify the technician's identity before allowing access."
+	return fonts.bold, fonts.bold.wrap(warning, linuxApprovalW-2*chatPad)
+}
+
+// Reject a partial rendering, including text that would obscure the countdown.
+func (fonts windowFonts) approvalLines(f chatFontX, message string) []string {
+	for _, r := range message {
+		if f.face == nil {
+			if r > 255 {
+				return nil
+			}
+		} else if _, ok := f.face.GlyphAdvance(r); !ok {
+			return nil
+		}
+	}
+	lines := f.wrap(message, linuxApprovalW-2*chatPad)
+	bottom := chatHeaderH + 16 + f.ascent + len(lines)*(f.ascent+f.descent+3) + 4 + fonts.body.descent
+	if bottom > linuxApprovalH-linuxApprovalFooterH {
+		return nil
+	}
+	return lines
+}
+
 func (d *approvalLinux) redraw() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -507,10 +554,10 @@ func (d *approvalLinux) redraw() {
 	d.header.draw(d, d.windowFonts, linuxApprovalW, approvalHeaderTag)
 
 	// The request and the countdown.
-	lineH := d.body.ascent + d.body.descent + 3
-	y := chatHeaderH + 16 + d.bold.ascent
+	lineH := d.msgFont.ascent + d.msgFont.descent + 3
+	y := chatHeaderH + 16 + d.msgFont.ascent
 	for _, line := range d.msgLines {
-		d.textIn(d.bold, chatPad, y, line, chatTextRGB, chatBgRGB)
+		d.textIn(d.msgFont, chatPad, y, line, chatTextRGB, chatBgRGB)
 		y += lineH
 	}
 	d.textIn(d.body, chatPad, y+4, "Auto-denies in "+formatCountdown(time.Until(d.deadline)), chatNoticeRGB, chatBgRGB)

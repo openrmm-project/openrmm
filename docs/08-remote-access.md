@@ -1131,6 +1131,10 @@ injection start.
     the request times out automatically (`timeout`) and reports
     `"No response from the user. Remote access request timed out."` to the
     technician.
+  - On Linux, the prompt tries installed system fonts if the embedded font
+    cannot display the technician's name. If the full name cannot be shown,
+    the prompt says so and asks the user to verify the technician's identity
+    before allowing access.
   - Guest links (`remote_shares`) continue to require explicit approval from
     the sponsoring technician and cannot join while the technician's session is
     still awaiting end-user approval.

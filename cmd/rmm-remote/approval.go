@@ -23,12 +23,13 @@ const (
 )
 
 type approvalRequest struct {
-	Title   string
-	Message string
-	LogoPNG []byte
-	LogoImg *image.NRGBA
-	Timeout time.Duration
-	Cancel  <-chan struct{}
+	Title       string
+	Message     string
+	CompanyName string // shown next to the logo; "" for none
+	LogoPNG     []byte
+	LogoImg     *image.NRGBA
+	Timeout     time.Duration
+	Cancel      <-chan struct{}
 }
 
 // runApprovalPrompt is swapped in unit tests to verify the approval state
@@ -193,14 +194,14 @@ func awaitEndUserApproval(conn e2e.WSConn, opts sessionOptions) (e2e.WSConn, boo
 		}
 	}()
 
-	hasLogo := opts.chatLogoImg != nil
 	decision := runApprovalPrompt(approvalRequest{
-		Title:   approvalDialogTitle(hasLogo),
-		Message: approvalMessage(opts.requesterName),
-		LogoPNG: opts.chatLogoPNG,
-		LogoImg: opts.chatLogoImg,
-		Timeout: timeout,
-		Cancel:  gated.cancel,
+		Title:       approvalDialogTitle(opts.chatCompanyName, opts.chatLogoImg != nil),
+		Message:     approvalMessage(opts.requesterName),
+		CompanyName: opts.chatCompanyName,
+		LogoPNG:     opts.chatLogoPNG,
+		LogoImg:     opts.chatLogoImg,
+		Timeout:     timeout,
+		Cancel:      gated.cancel,
 	})
 
 	close(stopKeepalive)

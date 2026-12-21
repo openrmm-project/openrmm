@@ -283,6 +283,16 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 						}
 					}
 				}(lm.Enable)
+			case "guest_joined":
+				var gj struct {
+					Name string `json:"name"`
+				}
+				if json.Unmarshal(data, &gj) == nil {
+					select {
+					case chatInbox <- guestJoinedNotice(gj.Name):
+					default:
+					}
+				}
 			case "chat":
 				var cm struct {
 					From string `json:"from"`
@@ -319,9 +329,10 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 		var banner *bannerLinux       // subtle top-center "Remote session active" pill
 		var chatDisp, chatAuth string // active X display/auth, for reopening the chat
 		chatOpts := chatLinuxOpts{
-			TechLabel: opts.chatTechName,
-			LogoPNG:   opts.chatLogoPNG,
-			LogoImg:   opts.chatLogoImg,
+			TechLabel:   opts.chatTechName,
+			CompanyName: opts.chatCompanyName,
+			LogoPNG:     opts.chatLogoPNG,
+			LogoImg:     opts.chatLogoImg,
 		}
 		defer func() {
 			if x != nil {

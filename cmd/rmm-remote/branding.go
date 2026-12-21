@@ -35,10 +35,10 @@ func decodeCustomLogo(b64 string) ([]byte, *image.NRGBA) {
 	if err != nil || len(raw) == 0 || len(raw) > maxCustomLogoBytes {
 		return nil, nil
 	}
+	// Up to twice the header box (the server stores logos for high-DPI
+	// screens); logos saved by earlier builds are smaller.
 	cfg, err := png.DecodeConfig(bytes.NewReader(raw))
-	icon := cfg.Width <= models.RemoteLogoIconSize && cfg.Height <= models.RemoteLogoIconSize
-	header := cfg.Width <= chatLogoMaxW && cfg.Height <= chatLogoMaxH
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || !(icon || header) {
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > models.RemoteLogoMaxWidth || cfg.Height > models.RemoteLogoMaxHeight {
 		return nil, nil
 	}
 	img, err := png.Decode(bytes.NewReader(raw))
@@ -61,26 +61,43 @@ func chatTechLabel(techName string) string {
 	return clean
 }
 
-// chatWindowTitle builds the chat window title. When a custom company logo is
-// configured, the "OpenRMM — " prefix is omitted so customer branding stays clean.
-func chatWindowTitle(techName string, hasCustomLogo bool) string {
+// chatWindowTitle is the chat window's title (the taskbar's and Alt+Tab's
+// name for it). A company that set a logo or a name gets no OpenRMM prefix;
+// its name, when set, takes the prefix's place.
+func chatWindowTitle(techName, company string, hasCustomLogo bool) string {
 	clean := models.CleanRemoteDisplayName(techName)
 	target := "technician"
 	if clean != "" {
 		target = clean
 	}
-	if hasCustomLogo {
-		return "Chat with " + target
-	}
-	return "OpenRMM — Chat with " + target
+	return brandTitlePrefix(company, hasCustomLogo) + "Chat with " + target
 }
 
-func approvalDialogTitle(hasCustomLogo bool) string {
-	if hasCustomLogo {
-		return "Remote access request"
-	}
-	return "OpenRMM — Remote access request"
+func approvalDialogTitle(company string, hasCustomLogo bool) string {
+	return brandTitlePrefix(company, hasCustomLogo) + "Remote access request"
 }
+
+func brandTitlePrefix(company string, hasCustomLogo bool) string {
+	if company = models.CleanRemoteDisplayName(company); company != "" {
+		return company + " — "
+	}
+	if hasCustomLogo {
+		return ""
+	}
+	return chatFallbackName + " — "
+}
+
+// The chat and the approval window share one header. The company logo sits at
+// its left, up to chatLogoMaxW x chatLogoMaxH; the company name, when set, to
+// the logo's right, over a line saying what the window is (headerTag). With a
+// logo and no name, that line moves to the header's right edge, and with
+// neither, the OpenRMM mark and name take the logo's place.
+const (
+	brandHeaderH  = 64 // fits the logo with 8 px above and below
+	brandGap      = 12 // between the logo and the name
+	brandNameGap  = 2  // between the name and the line under it
+	brandMarkSize = 32 // the OpenRMM mark, at its native size
+)
 
 // approvalHeaderTag says what the approval window is, at the right of its
 // header, as the chat's says "Remote support" (chatHeaderTag).

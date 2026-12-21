@@ -3,6 +3,7 @@
 package main
 
 import (
+	"image"
 	"reflect"
 	"strings"
 	"testing"
@@ -129,7 +130,7 @@ func TestChatFontLayout(t *testing.T) {
 			t.Fatalf("line overflows at %d px: %+v", w, line)
 		}
 	}
-	if chatPad*2+chatLogoMaxW+fonts.body.width(approvalHeaderTag) >= linuxApprovalW {
+	if chatPad*2+chatLogoMaxW+brandGap+fonts.small.width(approvalHeaderTag) >= linuxApprovalW {
 		t.Error("logo overlaps request label")
 	}
 	lines := fonts.bold.wrap(approvalMessage(name), linuxApprovalW-2*chatPad)
@@ -150,5 +151,59 @@ func TestChatTextRequests(t *testing.T) {
 	})
 	if rows != f.ascent+f.descent {
 		t.Errorf("drew %d rows", rows)
+	}
+}
+
+// headerRecorder records what the shared header draws.
+type headerRecorder struct {
+	texts  []string
+	boxes  []rectBox // each text's extent
+	images []rectBox
+}
+
+func (r *headerRecorder) fillRect(rectBox, uint32) {}
+
+func (r *headerRecorder) textIn(f chatFontX, x, y int, s string, _, _ uint32) {
+	r.texts = append(r.texts, s)
+	r.boxes = append(r.boxes, rectBox{x, y - f.ascent, f.width(s), f.ascent + f.descent})
+}
+
+func (r *headerRecorder) putImage(x, y int, img *image.NRGBA) {
+	r.images = append(r.images, rectBox{x, y, img.Bounds().Dx(), img.Bounds().Dy()})
+}
+
+func TestLinuxBrandHeader(t *testing.T) {
+	fonts := newWindowFonts(24)
+	wide := image.NewNRGBA(image.Rect(0, 0, 400, 96))
+	long := strings.Repeat("Wide Company ", 6)
+	for _, tc := range []struct {
+		name      string
+		logo      *image.NRGBA
+		company   string
+		wantTexts int
+		wantImage bool
+	}{
+		{"default", nil, "", 2, true},      // OpenRMM mark and name, tag
+		{"logo", wide, "", 1, true},        // logo, tag
+		{"name", nil, "Acme IT", 2, false}, // name over tag, no OpenRMM mark
+		{"both", wide, long, 2, true},      // logo, name over tag
+	} {
+		var r headerRecorder
+		newLinuxBrand(tc.logo, tc.company).draw(&r, fonts, chatW, chatHeaderTag)
+		if len(r.texts) != tc.wantTexts || (len(r.images) == 1) != tc.wantImage {
+			t.Errorf("%s: drew %q and %d images", tc.name, r.texts, len(r.images))
+			continue
+		}
+		for _, b := range append(r.boxes, r.images...) {
+			if b.x < chatPad || b.x+b.w > chatW-chatPad || b.y < 0 || b.y+b.h > brandHeaderH {
+				t.Errorf("%s: %+v leaves the header (%q)", tc.name, b, r.texts)
+			}
+		}
+		if tc.company != "" && !strings.HasPrefix(long, strings.TrimSuffix(r.texts[0], "...")) && r.texts[0] != tc.company {
+			t.Errorf("%s: name drawn as %q", tc.name, r.texts[0])
+		}
+	}
+	if w, h := chatLogoSize(wide, chatLogoMaxW, chatLogoMaxH); w != 200 || h != 48 {
+		t.Errorf("a 2x logo is drawn at %dx%d, want 200x48", w, h)
 	}
 }

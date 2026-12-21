@@ -72,29 +72,34 @@ func NormalizeRemoteLogo(raw []byte) (pngBytes []byte, shaHex string, width, hei
 		return nil, "", 0, 0, ErrRemoteLogoInvalidDimensions
 	}
 
-	outW, outH := remoteLogoSize(srcW, srcH)
-	dst := resizeNRGBA(src, outW, outH)
-
-	var buf bytes.Buffer
-	enc := png.Encoder{CompressionLevel: png.BestCompression}
-	if err := enc.Encode(&buf, dst); err != nil {
-		return nil, "", 0, 0, fmt.Errorf("encode normalized logo png: %w", err)
+	// Twice the header box first, for high-DPI screens, then smaller until
+	// the PNG fits the budget (a photo-like logo). The last step always fits:
+	// 150x36 RGBA is 21,600 bytes even uncompressed.
+	for _, scale := range []float64{models.RemoteLogoStoreScale, 1.5, 1, 0.75} {
+		outW, outH := remoteLogoSize(srcW, srcH, scale)
+		var buf bytes.Buffer
+		enc := png.Encoder{CompressionLevel: png.BestCompression}
+		if err := enc.Encode(&buf, resizeNRGBA(src, outW, outH)); err != nil {
+			return nil, "", 0, 0, fmt.Errorf("encode normalized logo png: %w", err)
+		}
+		if buf.Len() <= MaxRemoteLogoOutputBytes {
+			pngBytes, width, height = buf.Bytes(), outW, outH
+			break
+		}
 	}
-	pngBytes = buf.Bytes()
-	if len(pngBytes) > MaxRemoteLogoOutputBytes {
+	if pngBytes == nil {
 		return nil, "", 0, 0, ErrRemoteLogoOutputTooLarge
 	}
 	sum := sha256.Sum256(pngBytes)
-	return pngBytes, hex.EncodeToString(sum[:]), outW, outH, nil
+	return pngBytes, hex.EncodeToString(sum[:]), width, height, nil
 }
 
-// Keep the larger of the two proportional fits without enlarging small uploads.
-// A wide logo would otherwise lose detail before being enlarged in the header.
-func remoteLogoSize(w, h int) (int, int) {
-	icon := float64(models.RemoteLogoIconSize) / float64(max(w, h))
-	header := min(float64(models.RemoteLogoHeaderWidth)/float64(w), float64(models.RemoteLogoHeaderHeight)/float64(h))
-	scale := min(1.0, max(icon, header))
-	return max(1, int(math.Round(float64(w)*scale))), max(1, int(math.Round(float64(h)*scale)))
+// remoteLogoSize fits (w, h) in scale times the header box, keeping the aspect
+// ratio and never enlarging a small upload.
+func remoteLogoSize(w, h int, scale float64) (int, int) {
+	fit := min(models.RemoteLogoHeaderWidth*scale/float64(w), models.RemoteLogoHeaderHeight*scale/float64(h))
+	fit = min(1.0, fit)
+	return max(1, int(math.Round(float64(w)*fit))), max(1, int(math.Round(float64(h)*fit)))
 }
 
 // resizeNRGBA copies or area-averages src into a clean NRGBA image of size

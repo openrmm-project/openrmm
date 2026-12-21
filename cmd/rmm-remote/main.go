@@ -42,6 +42,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/p1ngu/rmm/internal/e2e"
+	"github.com/p1ngu/rmm/internal/models"
 )
 
 func main() {
@@ -138,6 +139,7 @@ func main() {
 		approvalTimeoutSec: sp.ApprovalTimeoutSec,
 		requesterName:      sp.RequesterName,
 		chatTechName:       sp.ChatTechName,
+		chatCompanyName:    models.CleanRemoteDisplayName(sp.ChatCompanyName),
 		chatLogoPNG:        logoPNG,
 		chatLogoImg:        logoImg,
 		consentResultPath:  sp.ConsentResultPath,
@@ -185,6 +187,7 @@ type sessionOptions struct {
 	approvalTimeoutSec int
 	requesterName      string
 	chatTechName       string
+	chatCompanyName    string // shown next to the logo in the chat and the approval
 	chatLogoPNG        []byte
 	chatLogoImg        *image.NRGBA
 	consentResultPath  string

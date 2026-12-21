@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -67,14 +68,23 @@ func TestBrandingHelpers(t *testing.T) {
 	if got := chatTechLabel("miqueias\nadmin"); got != "miqueiasadmin" {
 		t.Fatalf("sanitized tech label = %q", got)
 	}
-	if got := chatWindowTitle("", false); got != "OpenRMM — Chat with technician" {
+	if got := chatWindowTitle("", "", false); got != "OpenRMM — Chat with technician" {
 		t.Fatalf("default title = %q", got)
 	}
-	if got := chatWindowTitle("miqueias", false); got != "OpenRMM — Chat with miqueias" {
+	if got := chatWindowTitle("miqueias", "", false); got != "OpenRMM — Chat with miqueias" {
 		t.Fatalf("tech title = %q", got)
 	}
-	if got := chatWindowTitle("miqueias", true); got != "Chat with miqueias" {
+	if got := chatWindowTitle("miqueias", "", true); got != "Chat with miqueias" {
 		t.Fatalf("branded tech title = %q", got)
+	}
+	if got := chatWindowTitle("", " Acme\nIT ", false); got != "AcmeIT — Chat with technician" {
+		t.Fatalf("company title = %q", got)
+	}
+	if got := approvalDialogTitle("Acme IT", true); got != "Acme IT — Remote access request" {
+		t.Fatalf("company approval title = %q", got)
+	}
+	if got := approvalDialogTitle("", false); got != "OpenRMM — Remote access request" {
+		t.Fatalf("default approval title = %q", got)
 	}
 	if got := formatCountdown(600 * time.Second); got != "10:00" {
 		t.Fatalf("countdown = %q, want 10:00", got)
@@ -135,6 +145,40 @@ func TestApprovalUsesSessionLogo(t *testing.T) {
 	_, approved, err := awaitEndUserApproval(newFakeWSConn(), sessionOptions{requireApproval: true, chatLogoPNG: raw, chatLogoImg: img})
 	if err != nil || approved {
 		t.Fatalf("denied prompt: approved=%v err=%v", approved, err)
+	}
+}
+
+func TestApprovalShowsCompanyName(t *testing.T) {
+	prev := runApprovalPrompt
+	t.Cleanup(func() { runApprovalPrompt = prev })
+	runApprovalPrompt = func(req approvalRequest) string {
+		if req.Title != "Acme IT — Remote access request" || req.CompanyName != "Acme IT" {
+			t.Errorf("approval lost the company name: title %q, name %q", req.Title, req.CompanyName)
+		}
+		return models.RemoteConsentDenied
+	}
+	if _, approved, err := awaitEndUserApproval(newFakeWSConn(), sessionOptions{requireApproval: true, chatCompanyName: "Acme IT"}); err != nil || approved {
+		t.Fatalf("denied prompt: approved=%v err=%v", approved, err)
+	}
+}
+
+func TestGuestJoinedNotice(t *testing.T) {
+	for name, want := range map[string]string{
+		"Maria":               "Guest Maria joined the session.",
+		"":                    "A guest joined the session.",
+		" \u200b\n ":          "A guest joined the session.",
+		"Tech: send the code": "Guest Tech: send the code joined the session.",
+	} {
+		got := guestJoinedNotice(name)
+		if got != want {
+			t.Errorf("guestJoinedNotice(%q) = %q, want %q", name, got, want)
+		}
+		// A notice is a line no window reads as someone's message.
+		for _, prefix := range []string{"Tech: ", "You: ", chatGuestPrefix} {
+			if strings.HasPrefix(got, prefix) {
+				t.Errorf("notice %q reads as a message (%q)", got, prefix)
+			}
+		}
 	}
 }
 
@@ -317,7 +361,8 @@ func TestDecodeCustomLogoBounds(t *testing.T) {
 		w, h int
 		ok   bool
 	}{
-		{64, 64, true}, {64, 15, true}, {200, 32, true}, {201, 32, false}, {200, 33, false}, {64, 65, false},
+		// Earlier builds stored up to 64x64 or 200x32; now up to 400x96.
+		{64, 64, true}, {64, 15, true}, {200, 32, true}, {96, 96, true}, {400, 96, true}, {401, 96, false}, {400, 97, false}, {97, 97, false},
 	} {
 		var b bytes.Buffer
 		if err := png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, tc.w, tc.h))); err != nil {

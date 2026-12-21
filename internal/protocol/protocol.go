@@ -284,6 +284,9 @@ type RemoteStartMsg struct {
 	// ChatTechName is the technician username shown in the endpoint chat window
 	// when remote.show_technician_name is enabled (empty = default "Technician").
 	ChatTechName string `json:"chat_tech_name,omitempty"`
+	// ChatCompanyName is the company name (remote.company_name) the endpoint's
+	// chat window and approval prompt show next to the logo (empty = none).
+	ChatCompanyName string `json:"chat_company_name,omitempty"`
 	// ChatLogoSHA256 identifies the custom normalized company PNG logo (empty = OpenRMM default).
 	ChatLogoSHA256 string `json:"chat_logo_sha256,omitempty"`
 	// ChatLogoPNG is the base64-encoded normalized PNG logo (<= 32 KiB), sent

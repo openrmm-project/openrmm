@@ -544,6 +544,14 @@ onto it:
 - what the technician writes, and what the person at the machine writes, reaches
   every guest of that technician on that device.
 
+When a guest the technician admitted connects, the technician's viewer sends
+`{t: "guest_joined", name}` to the session on the device, and its chat window
+shows "Guest <name> joined the session." The viewer sends it once per
+admission, when the server reports the guest connected, never for an
+invitation alone or a guest still waiting; a guest who rejoins is announced
+again. Guests cannot send it: neither filter lets a guest's `guest_joined`
+through.
+
 The guest's session opens no chat window of its own on the device (sidecar
 0.18 and later, through the agent's `-no-chat`). An older sidecar still opens a
 second window. What the person types there reaches the technician and the
@@ -1149,9 +1157,16 @@ In **Users & Settings → Configuration → Remote access → Native**:
 - **Remote session chat logo** (`PUT/GET/DELETE /api/config/remote-logo`):
   administrators can upload a PNG or JPEG company logo (up to 512 KB). The
   server validates image dimensions before pixel allocation, resizes the image
-  to fit within `64×64` or `200×32` for wide logos, preserves the aspect ratio,
-  and re-encodes it as
-  pure PNG (≤ 32 KB). Agents cache the logo by SHA-256 outside the signed macOS
-  `.app` bundle. Removing the logo restores the default OpenRMM icon.
-  Upload the original again to improve the detail of a wide logo previously
-  reduced to 64 pixels. Existing uploads remain valid.
+  to fit within `400×96`, preserves the aspect ratio, and re-encodes it as pure
+  PNG (≤ 32 KB). A logo that does not fit 32 KB at that size, such as a photo,
+  is stored smaller. The windows show it at up to `200×48`, so a logo uploaded
+  at `400×96` or larger (`96×96` for a square icon) stays sharp on high-DPI
+  screens. Agents cache the logo by SHA-256 outside the signed macOS `.app`
+  bundle. Removing the logo restores the default OpenRMM icon. Logos uploaded
+  before this version were stored at up to `64×64` or `200×32`: they still
+  work, and uploading the original again makes them sharper.
+- **Company name in remote session chat** (`remote.company_name`, up to 60
+  characters): shown next to the logo, above "Remote support" in the chat and
+  "Remote access request" in the approval window, and in their window titles
+  in place of "OpenRMM". With a name and no logo, the name stands alone,
+  without the OpenRMM mark. Leave it empty to show the logo alone.

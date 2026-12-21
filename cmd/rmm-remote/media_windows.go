@@ -483,8 +483,8 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 		banner = openSessionBanner()
 	}
 	if opts.chat {
-		title := chatWindowTitle(opts.chatTechName, opts.chatLogoImg != nil)
-		s.chat = newChatWindowWithBranding(title, opts.chatTechName, opts.chatLogoImg, func(text string) {
+		title := chatWindowTitle(opts.chatTechName, opts.chatCompanyName, opts.chatLogoImg != nil)
+		s.chat = newChatWindowWithBranding(title, opts.chatTechName, opts.chatCompanyName, opts.chatLogoImg, func(text string) {
 			s.sendJSON(map[string]any{"t": "chat", "from": "user", "text": text})
 		})
 	}
@@ -710,6 +710,10 @@ func (s *session) onMessage(mt int, data []byte) {
 	case "chat":
 		if s.chat != nil {
 			s.chat.append(chatLine(e.From, e.Name, e.Text))
+		}
+	case "guest_joined":
+		if s.chat != nil {
+			s.chat.append(guestJoinedNotice(e.Name))
 		}
 	case "uac":
 		go s.setUAC(e.Enable)

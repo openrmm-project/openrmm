@@ -52,7 +52,7 @@ const (
 	// with the logo, the messages, and a light composer band with a bordered
 	// input and a Send button.
 	chatW, chatH  = 380, 520
-	chatHeaderH   = 48
+	chatHeaderH   = brandHeaderH
 	chatComposerH = 68
 	chatPad       = 16
 	chatMarkSize  = 32 // the OpenRMM mark when no company logo is set (its native size)
@@ -84,9 +84,10 @@ var (
 )
 
 type chatLinuxOpts struct {
-	TechLabel string
-	LogoPNG   []byte
-	LogoImg   *image.NRGBA
+	TechLabel   string
+	CompanyName string // shown next to the logo; "" for none
+	LogoPNG     []byte
+	LogoImg     *image.NRGBA
 }
 
 // chatEntry is one message as the window shows it. An entry with no sender is
@@ -101,14 +102,13 @@ type chatEntry struct {
 }
 
 type chatLinux struct {
-	self       string // how the person here is named (selfLabel)
-	techLabel  string // technician label ("Technician" or username)
-	logoScaled *image.NRGBA
-	customLogo bool // logoScaled is the company's logo, not the OpenRMM mark
-	rootDepth  byte
-	maxReqLen  int
-	conn       net.Conn
-	r          *bufio.Reader
+	self      string     // how the person here is named (selfLabel)
+	techLabel string     // technician label ("Technician" or username)
+	header    linuxBrand // the header (header_linux.go)
+	rootDepth byte
+	maxReqLen int
+	conn      net.Conn
+	r         *bufio.Reader
 
 	white, black uint32
 	root, win    uint32
@@ -148,21 +148,12 @@ func newChatWindowLinux(display, authPath string, opts chatLinuxOpts, onSend fun
 		return nil
 	}
 	name, data := authFromFile(authPath, dnum)
-	logoSrc, maxW, maxH := opts.LogoImg, chatLogoMaxW, chatLogoMaxH
-	if logoSrc == nil {
-		logoSrc, maxW, maxH = embeddedLogoImage(), chatMarkSize, chatMarkSize
-	}
-	var logoScaled *image.NRGBA
-	if w, h := chatLogoSize(logoSrc, maxW, maxH); w > 0 {
-		logoScaled = scaleNRGBA(logoSrc, w, h)
-	}
 	c := &chatLinux{
-		conn:       conn,
-		onSend:     onSend,
-		self:       selfLabel(desktopAccount(authPath)),
-		techLabel:  chatTechLabel(opts.TechLabel),
-		logoScaled: logoScaled,
-		customLogo: opts.LogoImg != nil,
+		conn:      conn,
+		onSend:    onSend,
+		self:      selfLabel(desktopAccount(authPath)),
+		techLabel: chatTechLabel(opts.TechLabel),
+		header:    newLinuxBrand(opts.LogoImg, opts.CompanyName),
 	}
 	if !c.handshake(name, data) {
 		conn.Close()
@@ -484,6 +475,12 @@ func (c *chatLinux) write(b []byte) {
 
 // ---- drawing & events ----
 
+func (c *chatLinux) putImage(x, y int, img *image.NRGBA) {
+	if req := putImageNRGBA(c.win, c.gc, c.rootDepth, x, y, img, chatBgRGB); len(req) > 0 {
+		c.write(req)
+	}
+}
+
 func (c *chatLinux) fillRect(r rectBox, color uint32) {
 	c.foreground(color)
 	req := make([]byte, 20)
@@ -588,24 +585,8 @@ func (c *chatLinux) redraw() {
 	}
 	composerTop := chatH - chatComposerH
 
-	// Header: the company logo alone, or the OpenRMM mark and name.
 	c.fillRect(rectBox{0, 0, chatW, composerTop}, chatBgRGB)
-	c.fillRect(rectBox{0, chatHeaderH, chatW, 1}, chatDividerRGB)
-	if c.logoScaled != nil {
-		h := c.logoScaled.Bounds().Dy()
-		if req := putImageNRGBA(c.win, c.gc, c.rootDepth, chatPad, (chatHeaderH-h)/2, c.logoScaled, chatBgRGB); len(req) > 0 {
-			c.write(req)
-		}
-	}
-	if !c.customLogo {
-		x := chatPad
-		if c.logoScaled != nil {
-			x += c.logoScaled.Bounds().Dx() + 10
-		}
-		c.textIn(c.brand, x, chatHeaderH/2+(c.brand.ascent-c.brand.descent)/2, chatFallbackName, chatTextRGB, chatBgRGB)
-	}
-	// What the window is, for someone who did not open it.
-	c.text(chatW-chatPad-c.body.width(chatHeaderTag), chatHeaderH/2+(c.body.ascent-c.body.descent)/2, chatHeaderTag, chatMutedRGB, chatBgRGB)
+	c.header.draw(c, c.windowFonts, chatW, chatHeaderTag)
 
 	// Messages, newest at the bottom; the oldest scroll off the top.
 	box := chatHistoryBox

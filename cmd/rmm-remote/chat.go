@@ -3,6 +3,8 @@ package main
 import (
 	"os/user"
 	"strings"
+
+	"github.com/p1ngu/rmm/internal/models"
 )
 
 // Chat lines from the console side are queued for the chat window with a
@@ -39,6 +41,17 @@ func guestChatText(name, text string) string {
 		label = "?"
 	}
 	return label + " (guest): " + oneLine(text)
+}
+
+// guestJoinedNotice is the session notice the chat shows when a guest the
+// technician invited is connected (the console sends "guest_joined" once per
+// admission). It opens with a fixed word, so a guest's chosen name cannot make
+// it read as someone's message ("Tech: …").
+func guestJoinedNotice(name string) string {
+	if label := models.CleanRemoteDisplayName(name); label != "" {
+		return "Guest " + label + " joined the session."
+	}
+	return "A guest joined the session."
 }
 
 // guestSeparator skips colons in display names and keeps the guest label.

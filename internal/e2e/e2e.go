@@ -78,6 +78,7 @@ type SessionParams struct {
 	ApprovalTimeoutSec int    `json:"approval_timeout_sec,omitempty"`
 	RequesterName      string `json:"requester_name,omitempty"`
 	ChatTechName       string `json:"chat_tech_name,omitempty"`
+	ChatCompanyName    string `json:"chat_company_name,omitempty"`
 	ChatLogoPNG        string `json:"chat_logo_png,omitempty"`
 	ConsentResultPath  string `json:"consent_result_path,omitempty"`
 	ApprovalLockDir    string `json:"approval_lock_dir,omitempty"`

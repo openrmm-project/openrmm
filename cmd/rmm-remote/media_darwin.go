@@ -461,8 +461,8 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 		defer closeMacBanner()
 	}
 	if opts.chat {
-		title := chatWindowTitle(opts.chatTechName, opts.chatLogoImg != nil)
-		openMacChat(func(text string) { sendJSON(map[string]any{"t": "chat", "from": "user", "text": text}) }, sessionAccount(), opts.chatTechName, title, opts.chatLogoPNG)
+		title := chatWindowTitle(opts.chatTechName, opts.chatCompanyName, opts.chatLogoImg != nil)
+		openMacChat(func(text string) { sendJSON(map[string]any{"t": "chat", "from": "user", "text": text}) }, sessionAccount(), opts.chatTechName, title, opts.chatCompanyName, opts.chatLogoPNG)
 		defer closeMacChat()
 	}
 	// Asked before the first frame is captured: a grant given now applies to the
@@ -542,6 +542,13 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 					} else {
 						appendMacChat(message.Text, chatRoleTech)
 					}
+				}
+			case "guest_joined":
+				var gj struct {
+					Name string `json:"name"`
+				}
+				if opts.chat && json.Unmarshal(data, &gj) == nil {
+					appendMacChat(guestJoinedNotice(gj.Name), chatRoleNotice)
 				}
 			case "mon":
 				var mm struct {

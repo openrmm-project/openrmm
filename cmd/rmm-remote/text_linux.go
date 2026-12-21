@@ -23,11 +23,11 @@ type chatFontX struct {
 	ascent, descent int
 }
 
-type windowFonts struct{ body, bold, brand chatFontX }
+type windowFonts struct{ body, bold, brand, small chatFontX }
 
 func newWindowFonts(depth byte) windowFonts {
 	fallback := chatFontX{ascent: 10, descent: 3}
-	fonts := windowFonts{fallback, fallback, fallback}
+	fonts := windowFonts{fallback, fallback, fallback, fallback}
 	if depth != 24 && depth != 32 {
 		return fonts
 	}
@@ -47,7 +47,7 @@ func newWindowFonts(depth byte) windowFonts {
 		m := face.Metrics()
 		return chatFontX{face, m.Ascent.Ceil(), m.Descent.Ceil()}
 	}
-	return windowFonts{makeFace(regular, 14), makeFace(bold, 14), makeFace(bold, 17)}
+	return windowFonts{makeFace(regular, 14), makeFace(bold, 14), makeFace(bold, 17), makeFace(regular, 12)}
 }
 
 func (f chatFontX) width(s string) int {

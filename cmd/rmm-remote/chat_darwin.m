@@ -18,7 +18,7 @@ static NSImage *customBrandLogo;
 @property(assign) int lastRole;
 @property(copy) NSString *lastSender;
 @property(copy) NSString *lastMinute;
-- (instancetype)initWithTitle:(NSString *)title logo:(NSImage *)logo;
+- (instancetype)initWithTitle:(NSString *)title company:(NSString *)company logo:(NSImage *)logo;
 - (void)send:(id)sender;
 - (void)append:(NSString *)text role:(int)role;
 @end
@@ -27,7 +27,10 @@ static NSImage *customBrandLogo;
 // with the logo, the messages, and a composer band with the input and Send.
 // Like theirs, the window is always light: a company logo made for a white
 // background would vanish on a dark one. Its texts are those of chat.go.
-static const CGFloat kChatW = 380, kChatH = 520, kChatHeaderH = 48, kChatComposerH = 60, kChatPad = 16;
+static const CGFloat kChatW = 380, kChatH = 520, kChatHeaderH = 64, kChatComposerH = 60, kChatPad = 16;
+// The header the chat and the approval window share (branding.go): the logo in
+// a kLogoMaxW x kLogoMaxH box, then the company name over what the window is.
+static const CGFloat kLogoMaxW = 200, kLogoMaxH = 48, kBrandGap = 12, kBrandNameGap = 2, kMarkSize = 32;
 
 // rmmChatRoleColor is the sender-label color for a chat role: green for the
 // person here (0), purple for the technician (1), orange for a guest (2).
@@ -54,8 +57,70 @@ static NSBox *rmmChatSeparator(NSRect frame, NSAutoresizingMaskOptions mask) {
     return line;
 }
 
+static NSTextField *rmmHeaderLabel(NSString *text, CGFloat size, NSFontWeight weight, NSColor *color) {
+    NSTextField *label = [NSTextField labelWithString:text];
+    label.font = [NSFont systemFontOfSize:size weight:weight];
+    label.textColor = color;
+    label.lineBreakMode = NSLineBreakByTruncatingTail;
+    [label sizeToFit];
+    return label;
+}
+
+// rmmBrandHeader lays out the header across a window W wide whose header's
+// bottom edge is y: the company logo (its aspect ratio kept), then the company
+// name over tag; tag at the right edge when there is no name; the OpenRMM mark
+// and name when there is neither. A name without a logo stands alone: the
+// OpenRMM mark next to it would read as the company's. pin keeps the views at
+// the top of a resizable window.
+static void rmmBrandHeader(NSView *content, CGFloat W, CGFloat y, NSImage *logo, NSString *company, NSString *tagText, NSAutoresizingMaskOptions pin) {
+    CGFloat x = kChatPad;
+    BOOL named = company.length > 0;
+    if (logo && logo.size.width > 0 && logo.size.height > 0) {
+        CGFloat scale = MIN(kLogoMaxW / logo.size.width, kLogoMaxH / logo.size.height);
+        CGFloat w = round(logo.size.width * scale), h = round(logo.size.height * scale);
+        NSImageView *logoView = [[[NSImageView alloc] initWithFrame:NSMakeRect(x, y + (kChatHeaderH - h) / 2, w, h)] autorelease];
+        logoView.image = logo;
+        logoView.imageScaling = NSImageScaleProportionallyUpOrDown;
+        logoView.autoresizingMask = pin;
+        [content addSubview:logoView];
+        x += w + kBrandGap;
+    } else if (!named) {
+        NSImage *mark = [NSApp applicationIconImage];
+        if (mark) {
+            NSImageView *markView = [[[NSImageView alloc] initWithFrame:NSMakeRect(x, y + (kChatHeaderH - kMarkSize) / 2, kMarkSize, kMarkSize)] autorelease];
+            markView.image = mark;
+            markView.imageScaling = NSImageScaleProportionallyUpOrDown;
+            markView.autoresizingMask = pin;
+            [content addSubview:markView];
+            x += kMarkSize + 8;
+        }
+        NSTextField *name = rmmHeaderLabel(@"OpenRMM", 15, NSFontWeightSemibold, [NSColor labelColor]);
+        [name setFrameOrigin:NSMakePoint(x, y + (kChatHeaderH - name.frame.size.height) / 2)];
+        name.autoresizingMask = pin;
+        [content addSubview:name];
+    }
+    // What the window is, for someone who did not open it.
+    NSTextField *tag = rmmHeaderLabel(tagText, 11, NSFontWeightRegular, [NSColor secondaryLabelColor]);
+    if (named) {
+        NSTextField *name = rmmHeaderLabel(company, 15, NSFontWeightSemibold, [NSColor labelColor]);
+        CGFloat avail = W - kChatPad - x;
+        CGFloat nameH = name.frame.size.height, tagH = tag.frame.size.height;
+        CGFloat top = y + (kChatHeaderH + nameH + kBrandNameGap + tagH) / 2;
+        name.frame = NSMakeRect(x, top - nameH, avail, nameH);
+        tag.frame = NSMakeRect(x, top - nameH - kBrandNameGap - tagH, avail, tagH);
+        name.autoresizingMask = pin | NSViewWidthSizable;
+        tag.autoresizingMask = pin | NSViewWidthSizable;
+        [content addSubview:name];
+    } else {
+        [tag setFrameOrigin:NSMakePoint(W - kChatPad - tag.frame.size.width, y + (kChatHeaderH - tag.frame.size.height) / 2)];
+        tag.autoresizingMask = pin | NSViewMinXMargin;
+    }
+    [content addSubview:tag];
+    [content addSubview:rmmChatSeparator(NSMakeRect(0, y, W, 1), pin | NSViewWidthSizable)];
+}
+
 @implementation RMMChatController
-- (instancetype)initWithTitle:(NSString *)title logo:(NSImage *)logo {
+- (instancetype)initWithTitle:(NSString *)title company:(NSString *)company logo:(NSImage *)logo {
     self = [super init];
     if (!self) return nil;
     NSString *winTitle = (title && title.length) ? title : @"OpenRMM — Chat with technician";
@@ -78,44 +143,8 @@ static NSBox *rmmChatSeparator(NSRect frame, NSAutoresizingMaskOptions mask) {
     self.window.releasedWhenClosed = NO;
     NSView *content = self.window.contentView;
 
-    // Header: the company logo alone (wide logos keep their aspect ratio), or
-    // the OpenRMM icon and name when no logo is set.
     CGFloat headerY = kChatH - kChatHeaderH;
-    if (logo) {
-        NSImageView *logoView = [[[NSImageView alloc] initWithFrame:NSMakeRect(kChatPad, headerY + (kChatHeaderH - 32) / 2, 200, 32)] autorelease];
-        logoView.image = logo;
-        logoView.imageScaling = NSImageScaleProportionallyUpOrDown;
-        logoView.imageAlignment = NSImageAlignLeft;
-        logoView.autoresizingMask = NSViewMinYMargin;
-        [content addSubview:logoView];
-    } else {
-        CGFloat markX = kChatPad;
-        NSImage *mark = [NSApp applicationIconImage];
-        if (mark) {
-            NSImageView *markView = [[[NSImageView alloc] initWithFrame:NSMakeRect(kChatPad, headerY + (kChatHeaderH - 32) / 2, 32, 32)] autorelease];
-            markView.image = mark;
-            markView.imageScaling = NSImageScaleProportionallyUpOrDown;
-            markView.autoresizingMask = NSViewMinYMargin;
-            [content addSubview:markView];
-            markX += 32 + 8;
-        }
-        NSTextField *name = [NSTextField labelWithString:@"OpenRMM"];
-        name.font = [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold];
-        name.textColor = [NSColor labelColor];
-        [name sizeToFit];
-        [name setFrameOrigin:NSMakePoint(markX, headerY + (kChatHeaderH - name.frame.size.height) / 2)];
-        name.autoresizingMask = NSViewMinYMargin;
-        [content addSubview:name];
-    }
-    // What the window is, for someone who did not open it.
-    NSTextField *tag = [NSTextField labelWithString:@"Remote support"];
-    tag.font = [NSFont systemFontOfSize:11];
-    tag.textColor = [NSColor secondaryLabelColor];
-    [tag sizeToFit];
-    [tag setFrameOrigin:NSMakePoint(kChatW - kChatPad - tag.frame.size.width, headerY + (kChatHeaderH - tag.frame.size.height) / 2)];
-    tag.autoresizingMask = NSViewMinXMargin | NSViewMinYMargin;
-    [content addSubview:tag];
-    [content addSubview:rmmChatSeparator(NSMakeRect(0, headerY, kChatW, 1), NSViewWidthSizable | NSViewMinYMargin)];
+    rmmBrandHeader(content, kChatW, headerY, logo, company, @"Remote support", NSViewMinYMargin);
 
     // Messages, between the header and the composer.
     NSScrollView *scroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(0, kChatComposerH, kChatW, headerY - kChatComposerH)] autorelease];
@@ -217,11 +246,32 @@ static NSBox *rmmChatSeparator(NSRect frame, NSAutoresizingMaskOptions mask) {
     [self append:text role:0];
     self.input.stringValue = @"";
 }
+// A notice from the session itself (guestJoinedNotice in chat.go): centered
+// and muted, as on Windows and Linux. The next message starts a new group.
+- (void)appendNotice:(NSString *)text {
+    BOOL first = self.history.textStorage.length == 0;
+    NSMutableParagraphStyle *style = [[[NSMutableParagraphStyle alloc] init] autorelease];
+    style.alignment = NSTextAlignmentCenter;
+    style.paragraphSpacingBefore = first ? 0 : 12;
+    [self.history.textStorage appendAttributedString:[[[NSAttributedString alloc] initWithString:(first ? text : [@"\n" stringByAppendingString:text]) attributes:@{
+        NSForegroundColorAttributeName:[NSColor secondaryLabelColor],
+        NSFontAttributeName:[NSFont systemFontOfSize:12],
+        NSParagraphStyleAttributeName:style}] autorelease]];
+    self.lastRole = 3;
+    self.lastSender = @"";
+    self.emptyHint.hidden = YES;
+    [self.history scrollRangeToVisible:NSMakeRange(self.history.string.length, 0)];
+    [self.window orderFront:nil];
+}
 // role: 0 the person here (selfLabel), 1 the technician (techLabel), 2 a guest,
-// whose text reads "<name> (guest): <text>" (chatLine in chat.go). Each message
+// whose text reads "<name> (guest): <text>" (chatLine in chat.go), 3 a notice. Each message
 // shows the sender and the time, then the text; a burst from the same sender in
 // the same minute reads as one message.
 - (void)append:(NSString *)text role:(int)role {
+    if (role == 3) {
+        [self appendNotice:text];
+        return;
+    }
     NSString *sender = role == 1 ? (techLabel ? techLabel : @"Technician") : (selfLabel ? selfLabel : @"You");
     NSString *body = text;
     if (role == 2) {
@@ -273,14 +323,14 @@ static NSBox *rmmChatSeparator(NSRect frame, NSAutoresizingMaskOptions mask) {
 @property(strong) NSTimer *timer;
 @property(strong) NSDate *deadline;
 @property(assign) BOOL finished;
-- (instancetype)initWithTitle:(NSString *)title message:(NSString *)message logo:(NSImage *)logo timeoutSec:(int)timeoutSec;
+- (instancetype)initWithTitle:(NSString *)title message:(NSString *)message company:(NSString *)company logo:(NSImage *)logo timeoutSec:(int)timeoutSec;
 - (void)finishWithCode:(int)code;
 @end
 
 static RMMApprovalController *approvalController;
 
 @implementation RMMApprovalController
-- (instancetype)initWithTitle:(NSString *)title message:(NSString *)message logo:(NSImage *)logo timeoutSec:(int)timeoutSec {
+- (instancetype)initWithTitle:(NSString *)title message:(NSString *)message company:(NSString *)company logo:(NSImage *)logo timeoutSec:(int)timeoutSec {
     self = [super init];
     if (!self) return nil;
     NSInteger sec = timeoutSec > 0 ? timeoutSec : 600;
@@ -288,7 +338,7 @@ static RMMApprovalController *approvalController;
     // The same look as the chat (RMMChatController): a light window, the
     // header with the logo and what the window is at the right, the request,
     // and a footer band with the buttons.
-    const CGFloat W = 420, H = 200, footerH = 56, headerY = H - kChatHeaderH;
+    const CGFloat W = 420, H = 216, footerH = 56, headerY = H - kChatHeaderH;
     self.window = [[[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, W, H)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
         backing:NSBackingStoreBuffered defer:NO] autorelease];
@@ -303,36 +353,7 @@ static RMMApprovalController *approvalController;
     self.window.releasedWhenClosed = NO;
     NSView *content = self.window.contentView;
 
-    if (logo) {
-        NSImageView *logoView = [[[NSImageView alloc] initWithFrame:NSMakeRect(kChatPad, headerY + (kChatHeaderH - 32) / 2, 200, 32)] autorelease];
-        logoView.image = logo;
-        logoView.imageScaling = NSImageScaleProportionallyUpOrDown;
-        logoView.imageAlignment = NSImageAlignLeft;
-        [content addSubview:logoView];
-    } else {
-        CGFloat markX = kChatPad;
-        NSImage *mark = [NSApp applicationIconImage];
-        if (mark) {
-            NSImageView *markView = [[[NSImageView alloc] initWithFrame:NSMakeRect(kChatPad, headerY + (kChatHeaderH - 32) / 2, 32, 32)] autorelease];
-            markView.image = mark;
-            markView.imageScaling = NSImageScaleProportionallyUpOrDown;
-            [content addSubview:markView];
-            markX += 32 + 8;
-        }
-        NSTextField *name = [NSTextField labelWithString:@"OpenRMM"];
-        name.font = [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold];
-        name.textColor = [NSColor labelColor];
-        [name sizeToFit];
-        [name setFrameOrigin:NSMakePoint(markX, headerY + (kChatHeaderH - name.frame.size.height) / 2)];
-        [content addSubview:name];
-    }
-    NSTextField *tag = [NSTextField labelWithString:@"Remote access request"];
-    tag.font = [NSFont systemFontOfSize:11];
-    tag.textColor = [NSColor secondaryLabelColor];
-    [tag sizeToFit];
-    [tag setFrameOrigin:NSMakePoint(W - kChatPad - tag.frame.size.width, headerY + (kChatHeaderH - tag.frame.size.height) / 2)];
-    [content addSubview:tag];
-    [content addSubview:rmmChatSeparator(NSMakeRect(0, headerY, W, 1), 0)];
+    rmmBrandHeader(content, W, headerY, logo, company, @"Remote access request", 0);
 
     NSTextField *msgLabel = [NSTextField wrappingLabelWithString:message ? message : @"A technician is requesting remote desktop access to this computer."];
     msgLabel.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
@@ -549,12 +570,13 @@ void rmmUIStop(void) {
             modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:YES];
     });
 }
-void rmmChatOpen(const char *selfName, const char *techName, const char *title, const void *logoData, int logoLen) {
+void rmmChatOpen(const char *selfName, const char *techName, const char *title, const char *company, const void *logoData, int logoLen) {
     NSString *label = [[NSString alloc] initWithUTF8String:selfName ? selfName : ""];
     if (!label.length) { [label release]; label = [@"You" copy]; }
     NSString *tLabel = [[NSString alloc] initWithUTF8String:techName ? techName : ""];
     if (!tLabel.length) { [tLabel release]; tLabel = [@"Technician" copy]; }
     NSString *wTitle = [[NSString alloc] initWithUTF8String:title ? title : ""];
+    NSString *wCompany = [[NSString alloc] initWithUTF8String:company ? company : ""];
     NSData *pngCopy = (logoData && logoLen > 0) ? [[NSData alloc] initWithBytes:logoData length:(NSUInteger)logoLen] : nil;
     dispatch_sync(dispatch_get_main_queue(), ^{
         [selfLabel release];
@@ -569,9 +591,10 @@ void rmmChatOpen(const char *selfName, const char *techName, const char *title, 
                 [NSApp setApplicationIconImage:customBrandLogo];
             }
         }
-        chat = [[RMMChatController alloc] initWithTitle:wTitle logo:customBrandLogo];
+        chat = [[RMMChatController alloc] initWithTitle:wTitle company:wCompany logo:customBrandLogo];
     });
     [wTitle release];
+    [wCompany release];
     [pngCopy release];
 }
 void rmmBannerOpen(const char *text) {
@@ -634,7 +657,7 @@ void rmmBannerClose(void) {
         }
     });
 }
-void rmmApprovalPrompt(const char *title, const char *message, const void *logoData, int logoLen, int timeoutSec) {
+void rmmApprovalPrompt(const char *title, const char *message, const char *company, const void *logoData, int logoLen, int timeoutSec) {
     NSString *wTitle = [[NSString alloc] initWithUTF8String:title ? title : "Remote access request"];
     if (!wTitle || !wTitle.length) {
         [wTitle release];
@@ -645,6 +668,7 @@ void rmmApprovalPrompt(const char *title, const char *message, const void *logoD
         [wMsg release];
         wMsg = [@"A technician is requesting remote desktop access to this computer." copy];
     }
+    NSString *wCompany = [[NSString alloc] initWithUTF8String:company ? company : ""];
     NSData *pngCopy = (logoData && logoLen > 0) ? [[NSData alloc] initWithBytes:logoData length:(NSUInteger)logoLen] : nil;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (approvalController) {
@@ -660,10 +684,11 @@ void rmmApprovalPrompt(const char *title, const char *message, const void *logoD
         if (img) {
             [NSApp setApplicationIconImage:img];
         }
-        approvalController = [[RMMApprovalController alloc] initWithTitle:wTitle message:wMsg logo:img timeoutSec:timeoutSec];
+        approvalController = [[RMMApprovalController alloc] initWithTitle:wTitle message:wMsg company:wCompany logo:img timeoutSec:timeoutSec];
     });
     [wTitle release];
     [wMsg release];
+    [wCompany release];
     [pngCopy release];
 }
 void rmmApprovalCancel(void) {

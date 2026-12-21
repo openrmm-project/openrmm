@@ -78,6 +78,8 @@ type StartOptions struct {
 	// ChatTechName is the technician username shown in the endpoint chat window
 	// when remote.show_technician_name is enabled (empty = default "Technician").
 	ChatTechName string
+	// ChatCompanyName is remote.company_name, shown next to the logo.
+	ChatCompanyName string
 	// ChatLogoSHA256 / ChatLogoPNG carry the normalized custom company chat logo.
 	ChatLogoSHA256 string
 	ChatLogoPNG    string
@@ -391,6 +393,7 @@ func (m *Manager) brokerRelay(ctx context.Context, agent *models.Agent, createdB
 			start.RequesterName = models.CleanRemoteDisplayName(opts.RequesterName)
 		}
 		start.ChatTechName = models.CleanRemoteDisplayName(opts.ChatTechName)
+		start.ChatCompanyName = models.CleanRemoteDisplayName(opts.ChatCompanyName)
 		if opts.ChatLogoSHA256 != "" {
 			start.ChatLogoSHA256 = opts.ChatLogoSHA256
 			if cachedLogoSHA != opts.ChatLogoSHA256 {

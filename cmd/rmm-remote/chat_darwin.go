@@ -7,12 +7,12 @@ package main
 #include <stdlib.h>
 void rmmUIRun(void);
 void rmmUIStop(void);
-void rmmChatOpen(const char *selfName, const char *techName, const char *title, const void *logoData, int logoLen);
+void rmmChatOpen(const char *selfName, const char *techName, const char *title, const char *company, const void *logoData, int logoLen);
 void rmmChatAppend(const char *text, int role);
 void rmmChatClose(void);
 void rmmBannerOpen(const char *text);
 void rmmBannerClose(void);
-void rmmApprovalPrompt(const char *title, const char *message, const void *logoData, int logoLen, int timeoutSec);
+void rmmApprovalPrompt(const char *title, const char *message, const char *company, const void *logoData, int logoLen, int timeoutSec);
 void rmmApprovalCancel(void);
 int rmmSetClipboard(const char *text);
 char *rmmReadClipboard(void);
@@ -49,21 +49,23 @@ var macChat struct {
 }
 
 // openMacChat opens the window. account names the person here (selfLabel).
-func openMacChat(send func(string), account, techName, title string, logoPNG []byte) {
+func openMacChat(send func(string), account, techName, title, company string, logoPNG []byte) {
 	macChat.Lock()
 	macChat.send = send
 	macChat.Unlock()
 	cSelf := C.CString(account)
 	cTech := C.CString(chatTechLabel(techName))
 	cTitle := C.CString(title)
+	cCompany := C.CString(company)
 	defer C.free(unsafe.Pointer(cSelf))
 	defer C.free(unsafe.Pointer(cTech))
 	defer C.free(unsafe.Pointer(cTitle))
+	defer C.free(unsafe.Pointer(cCompany))
 	var logoPtr unsafe.Pointer
 	if len(logoPNG) > 0 {
 		logoPtr = unsafe.Pointer(&logoPNG[0])
 	}
-	C.rmmChatOpen(cSelf, cTech, cTitle, logoPtr, C.int(len(logoPNG)))
+	C.rmmChatOpen(cSelf, cTech, cTitle, cCompany, logoPtr, C.int(len(logoPNG)))
 }
 
 func openMacBanner(text string) {
@@ -96,8 +98,10 @@ func promptEndUserApproval(req approvalRequest) string {
 
 	cTitle := C.CString(req.Title)
 	cMsg := C.CString(req.Message)
+	cCompany := C.CString(req.CompanyName)
 	defer C.free(unsafe.Pointer(cTitle))
 	defer C.free(unsafe.Pointer(cMsg))
+	defer C.free(unsafe.Pointer(cCompany))
 	var logoPtr unsafe.Pointer
 	if len(req.LogoPNG) > 0 {
 		logoPtr = unsafe.Pointer(&req.LogoPNG[0])
@@ -106,7 +110,7 @@ func promptEndUserApproval(req approvalRequest) string {
 	if timeoutSec <= 0 {
 		timeoutSec = models.DefaultRemoteApprovalTimeoutSec
 	}
-	C.rmmApprovalPrompt(cTitle, cMsg, logoPtr, C.int(len(req.LogoPNG)), C.int(timeoutSec))
+	C.rmmApprovalPrompt(cTitle, cMsg, cCompany, logoPtr, C.int(len(req.LogoPNG)), C.int(timeoutSec))
 
 	select {
 	case dec := <-ch:
@@ -143,9 +147,10 @@ func rmmApprovalDecided(code C.int) {
 
 // Who a line in the macOS chat window is from (rmmChatAppend's role).
 const (
-	chatRoleYou   = 0
-	chatRoleTech  = 1
-	chatRoleGuest = 2 // the text carries the guest's label (chatLine)
+	chatRoleYou    = 0
+	chatRoleTech   = 1
+	chatRoleGuest  = 2 // the text carries the guest's label (chatLine)
+	chatRoleNotice = 3 // from the session itself (guestJoinedNotice), centered
 )
 
 func appendMacChat(text string, role int) {

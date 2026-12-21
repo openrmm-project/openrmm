@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"math/rand/v2"
 	"testing"
 )
 
@@ -33,8 +34,8 @@ func TestNormalizeRemoteLogoPNGAndResize(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NormalizeRemoteLogo: %v", err)
 	}
-	if w != 64 || h != 32 {
-		t.Fatalf("resized dimensions = %dx%d, want 64x32", w, h)
+	if w != 192 || h != 96 {
+		t.Fatalf("resized dimensions = %dx%d, want 192x96", w, h)
 	}
 	sum := sha256.Sum256(out)
 	if sha != hex.EncodeToString(sum[:]) {
@@ -44,10 +45,10 @@ func TestNormalizeRemoteLogoPNGAndResize(t *testing.T) {
 	if err != nil || format != "png" {
 		t.Fatalf("re-decoded format=%q err=%v", format, err)
 	}
-	if dec.Bounds().Dx() != 64 || dec.Bounds().Dy() != 32 {
+	if dec.Bounds().Dx() != 192 || dec.Bounds().Dy() != 96 {
 		t.Fatalf("decoded bounds = %v", dec.Bounds())
 	}
-	px := color.NRGBAModel.Convert(dec.At(32, 16)).(color.NRGBA)
+	px := color.NRGBAModel.Convert(dec.At(96, 48)).(color.NRGBA)
 	if px.R < 28 || px.R > 32 || px.G < 118 || px.G > 122 || px.B < 218 || px.B > 222 || px.A < 198 || px.A > 202 {
 		t.Fatalf("unexpected pixel after premultiplied downscale: %+v", px)
 	}
@@ -68,8 +69,8 @@ func TestNormalizeRemoteLogoJPEGReencodedToPNG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NormalizeRemoteLogo JPEG: %v", err)
 	}
-	if w != 64 || h != 64 {
-		t.Fatalf("got %dx%d, want 64x64", w, h)
+	if w != 96 || h != 96 {
+		t.Fatalf("got %dx%d, want 96x96", w, h)
 	}
 	_, format, err := image.DecodeConfig(bytes.NewReader(out))
 	if err != nil || format != "png" {
@@ -114,12 +115,36 @@ func TestNormalizeRemoteLogoStripsTrailingPolyglotBytes(t *testing.T) {
 
 func TestNormalizeWideRemoteLogo(t *testing.T) {
 	for _, tc := range []struct{ w, h, wantW, wantH int }{
-		{420, 96, 140, 32}, {1600, 80, 200, 10}, {120, 20, 120, 20}, {64, 16, 64, 16}, {64, 256, 16, 64},
+		{420, 96, 400, 91}, {1600, 80, 400, 20}, {120, 20, 120, 20}, {64, 16, 64, 16}, {64, 256, 24, 96}, {1024, 1024, 96, 96},
 	} {
 		raw := makeTestPNG(t, tc.w, tc.h, color.NRGBA{A: 255})
 		_, _, w, h, err := NormalizeRemoteLogo(raw)
 		if err != nil || w != tc.wantW || h != tc.wantH {
 			t.Errorf("%dx%d got %dx%d, %v, want %dx%d", tc.w, tc.h, w, h, err, tc.wantW, tc.wantH)
 		}
+	}
+}
+
+// A logo that does not compress (photo-like noise) is stored smaller rather
+// than refused, down to a size that always fits the PNG budget.
+func TestNormalizeRemoteLogoStepsDownToFit(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 400, 96))
+	rng := rand.New(rand.NewPCG(1, 2))
+	for i := range img.Pix {
+		img.Pix[i] = byte(rng.Uint32())
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	if buf.Len() > MaxRemoteLogoUploadBytes {
+		t.Fatalf("test image is %d bytes, over the upload limit", buf.Len())
+	}
+	out, _, w, h, err := NormalizeRemoteLogo(buf.Bytes())
+	if err != nil {
+		t.Fatalf("NormalizeRemoteLogo: %v", err)
+	}
+	if len(out) > MaxRemoteLogoOutputBytes || w >= 400 || w*h == 0 || w*96 != h*400 {
+		t.Fatalf("got %dx%d in %d bytes", w, h, len(out))
 	}
 }

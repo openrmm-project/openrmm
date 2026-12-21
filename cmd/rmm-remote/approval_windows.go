@@ -36,9 +36,9 @@ const (
 	// Layout in 96-DPI units, scaled like the chat's (chatLayout): the same
 	// header as the chat, the request, and a footer band with the buttons.
 	approvalClientW = 420
-	approvalHeaderH = 48
+	approvalHeaderH = brandHeaderH
 	approvalFooterH = 56
-	approvalClientH = 200
+	approvalClientH = 216
 	approvalBtnW    = 88
 	approvalBtnH    = 32
 )
@@ -71,14 +71,10 @@ func newApprovalLayout(dpi int) approvalLayout {
 }
 
 type approvalDialogState struct {
-	hwnd       uintptr
-	countdown  uintptr
-	denyBtn    uintptr
-	logoBmp    uintptr
-	logoW      int
-	logoH      int
-	fallbackI  uintptr
-	customI    uintptr
+	hwnd      uintptr
+	countdown uintptr
+	denyBtn   uintptr
+	brandHeader
 	layout     approvalLayout
 	fontBody   uintptr
 	fontStrong uintptr
@@ -147,31 +143,17 @@ func promptEndUserApproval(req approvalRequest) string {
 		st.fontBrand = chatFont(L.dpi, 13, 600)
 		st.fontSmall = chatFont(L.dpi, 9, 400)
 
-		// The header shows the company logo, or the OpenRMM mark and name; the
-		// title bar shows neither (no small icon, WS_EX_DLGMODALFRAME). The big
-		// icon is for the taskbar and Alt+Tab.
-		var hIcon uintptr
-		if req.LogoImg != nil {
-			st.customI = createIconFromNRGBA(req.LogoImg, 32)
-			hIcon = st.customI
-			st.logoW, st.logoH = chatLogoSize(req.LogoImg, L.px(chatLogoMaxW), L.px(chatLogoMaxH))
-			st.logoBmp = createBlendedDIB(req.LogoImg, st.logoW, st.logoH, clrChatBg)
-		}
-		if hIcon == 0 {
-			hIcon = appIcon(hInst, smCxIcon)
-		}
-		if st.logoBmp == 0 {
-			st.fallbackI = appIcon(hInst, smCxIcon)
-		}
+		// The header shows the company logo and name, or the OpenRMM mark and
+		// name; the title bar shows neither (no small icon,
+		// WS_EX_DLGMODALFRAME). The big icon is for the taskbar and Alt+Tab.
+		hIcon := st.loadBrand(hInst, &L.chatLayout, req.LogoImg, req.CompanyName)
 		defer func() {
-			for _, obj := range []uintptr{st.logoBmp, st.fontBody, st.fontStrong, st.fontBrand, st.fontSmall} {
+			for _, obj := range []uintptr{st.fontBody, st.fontStrong, st.fontBrand, st.fontSmall} {
 				if obj != 0 {
 					procDeleteObject.Call(obj)
 				}
 			}
-			if st.customI != 0 {
-				procDestroyIcon.Call(st.customI)
-			}
+			st.freeBrand()
 		}()
 
 		className := u16("RMMApprovalDialog")
@@ -356,25 +338,13 @@ func approvalWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 	return r
 }
 
-// paint draws the header (as the chat's, with what the window is for at the
-// right) and the footer band behind the buttons.
+// paint draws the header (the chat's, saying what the window is for) and the
+// footer band behind the buttons.
 func (st *approvalDialogState) paint(hdc uintptr) {
 	L := &st.layout
 	px := L.px
 	fillChatRect(hdc, winRect{0, 0, int32(L.w), int32(L.footerTop)}, clrChatBg)
-	fillChatRect(hdc, winRect{0, int32(L.headerH), int32(L.w), int32(L.headerH + max(1, px(1)))}, clrChatDivider)
-	if st.logoBmp != 0 {
-		blitBitmap(hdc, st.logoBmp, L.logoX, (L.headerH-st.logoH)/2, st.logoW, st.logoH)
-	} else {
-		size := L.markSize
-		if st.fallbackI != 0 {
-			procDrawIconEx.Call(hdc, uintptr(L.logoX), uintptr((L.headerH-size)/2), st.fallbackI, uintptr(size), uintptr(size), 0, 0, diNormal)
-		}
-		name := winRect{int32(L.logoX + size + px(10)), 0, int32(L.w - px(chatPadX)), int32(L.headerH)}
-		drawChatText(hdc, st.fontBrand, clrChatText, chatFallbackName, name, dtLeft|dtVCenter|dtSingleLine|dtNoPrefix)
-	}
-	tag := winRect{0, 0, int32(L.w - px(chatPadX)), int32(L.headerH)}
-	drawChatText(hdc, st.fontSmall, clrChatMuted, approvalHeaderTag, tag, dtRight|dtVCenter|dtSingleLine|dtNoPrefix)
+	st.paintBrand(hdc, &L.chatLayout, st.fontBrand, st.fontSmall, approvalHeaderTag)
 
 	fillChatRect(hdc, winRect{0, int32(L.footerTop), int32(L.w), int32(L.h)}, clrChatComposer)
 	fillChatRect(hdc, winRect{0, int32(L.footerTop), int32(L.w), int32(L.footerTop + max(1, px(1)))}, clrChatDivider)

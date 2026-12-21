@@ -1524,6 +1524,21 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
     await rotateChatRoom(ws, shares.guests, guestShare);
   };
 
+  // The person at the endpoint is told in its chat window when a guest comes
+  // in: once per admission, when the server reports the guest connected (an
+  // invitation alone, or a guest still waiting, says nothing). A guest who
+  // rejoins is admitted again, so is announced again.
+  const announcedGuestsRef = useRef(new Set());
+  const announceGuests = (guests) => {
+    if (wsRef.current?.readyState !== 1) return;
+    for (const entry of guests) {
+      const key = entry.id + ':' + entry.redeem_count;
+      if (!entry.connected || announcedGuestsRef.current.has(key)) continue;
+      announcedGuestsRef.current.add(key);
+      sendJSON({ t: 'guest_joined', name: entry.guest_name });
+    }
+  };
+
   const syncGuestRooms = (guests) => {
     const ws = wsRef.current;
     if (!ws?.encrypted || ws.readyState !== 1 || ws.rotatingChat) return;
@@ -2238,7 +2253,7 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
               emits nothing for an opacity modifier on one (bg-panel/95), which
               left these see-through over the black viewer. */}
           <div className="absolute top-3 left-1/2 -translate-x-1/2 z-[2] w-[min(92%,640px)] flex flex-col items-center gap-2 pointer-events-none">
-            {!isGuest && !approval && status === 'streaming' && can('devices.remote.share') && <GuestRequests deviceId={deviceId} accept={acceptGuest} sync={syncGuestRooms} />}
+            {!isGuest && !approval && status === 'streaming' && can('devices.remote.share') && <GuestRequests deviceId={deviceId} accept={acceptGuest} sync={(guests) => { syncGuestRooms(guests); announceGuests(guests); }} />}
             {notice && (
               <div className="pointer-events-auto max-w-full rounded-lg border border-warn bg-card px-3.5 py-2 text-[12px] text-ink flex items-start gap-2 shadow-lg">
                 <Icon name="info" size={14} className="text-warn shrink-0 mt-0.5" />

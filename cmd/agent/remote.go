@@ -85,7 +85,7 @@ func (a *agent) startRemoteSession(rs protocol.RemoteStartMsg) {
 		a.reportRemoteFailure(rs, msg)
 		return
 	}
-	var chatLogoPNG, chatTechName, lockDir string
+	var chatLogoPNG, chatTechName, companyName, lockDir string
 	baseDir := os.TempDir()
 	if a.statePath != "" {
 		baseDir = filepath.Dir(a.statePath)
@@ -97,6 +97,7 @@ func (a *agent) startRemoteSession(rs protocol.RemoteStartMsg) {
 		if rs.GuestMode == "" {
 			chatLogoPNG = a.syncChatLogoCache(rs.ChatLogoSHA256, rs.ChatLogoPNG)
 			chatTechName = rs.ChatTechName
+			companyName = rs.ChatCompanyName
 		}
 	}
 	needsSessionFile := rs.E2E || requireApproval || (supportsApproval && rs.Kind != protocol.RemoteKindFiles)
@@ -117,7 +118,7 @@ func (a *agent) startRemoteSession(rs protocol.RemoteStartMsg) {
 				prevCleanup()
 			}
 		}
-		sessionFile, err := a.writeSessionParamsFile(rs, relay, ticket, allowFiles, requireApproval, chatTechName, chatLogoPNG, consentPath, lockDir)
+		sessionFile, err := a.writeSessionParamsFile(rs, relay, ticket, allowFiles, requireApproval, chatTechName, companyName, chatLogoPNG, consentPath, lockDir)
 		if err != nil {
 			consentCleanup()
 			log.Printf("remote: could not stage session parameters: %v", err)
@@ -290,10 +291,10 @@ func sidecarSupportsRemoteApproval(path string) bool {
 }
 
 func (a *agent) writeE2ESessionFile(rs protocol.RemoteStartMsg, relay, ticket string, allowFiles bool) (string, error) {
-	return a.writeSessionParamsFile(rs, relay, ticket, allowFiles, false, "", "", "", "")
+	return a.writeSessionParamsFile(rs, relay, ticket, allowFiles, false, "", "", "", "", "")
 }
 
-func (a *agent) writeSessionParamsFile(rs protocol.RemoteStartMsg, relay, ticket string, allowFiles, requireApproval bool, chatTechName, chatLogoPNG, consentResultPath, lockDir string) (string, error) {
+func (a *agent) writeSessionParamsFile(rs protocol.RemoteStartMsg, relay, ticket string, allowFiles, requireApproval bool, chatTechName, companyName, chatLogoPNG, consentResultPath, lockDir string) (string, error) {
 	timeoutSec := rs.ApprovalTimeoutSec
 	if requireApproval && timeoutSec <= 0 {
 		timeoutSec = models.DefaultRemoteApprovalTimeoutSec
@@ -311,6 +312,7 @@ func (a *agent) writeSessionParamsFile(rs protocol.RemoteStartMsg, relay, ticket
 		ApprovalTimeoutSec: timeoutSec,
 		RequesterName:      models.CleanRemoteDisplayName(rs.RequesterName),
 		ChatTechName:       models.CleanRemoteDisplayName(chatTechName),
+		ChatCompanyName:    models.CleanRemoteDisplayName(companyName),
 		ChatLogoPNG:        chatLogoPNG,
 		ConsentResultPath:  consentResultPath,
 		ApprovalLockDir:    lockDir,

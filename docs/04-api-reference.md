@@ -366,9 +366,9 @@ Present only when SSO is configured (`RMM_OIDC_*`); see
 | Method | Path | Permission | Description |
 |--------|------|------------|-------------|
 | GET | `/api/config` | any | Effective non-secret config for UI display; `server.version` is the release the binary was built from (`dev` when unstamped) |
-| PUT | `/api/config` | `settings.manage` | Update editable runtime settings (including `remote.show_technician_name`) |
+| PUT | `/api/config` | `settings.manage` | Update editable runtime settings (including `remote.show_technician_name` and `remote.company_name`; an omitted `company_name` is kept, an empty one clears it) |
 | GET | `/api/config/remote-logo` | any | Fetch the normalized custom PNG logo for remote session chat (`404` when using the OpenRMM default) |
-| PUT | `/api/config/remote-logo` | `settings.manage` | Upload a PNG or JPEG company logo (≤ 512 KB; resized to fit 64×64 or 200×32 for wide logos and re-encoded as pure PNG) |
+| PUT | `/api/config/remote-logo` | `settings.manage` | Upload a PNG or JPEG company logo (≤ 512 KB; resized to fit 400×96, smaller only when the PNG would exceed 32 KB, and re-encoded as pure PNG) |
 | DELETE | `/api/config/remote-logo` | `settings.manage` | Reset the remote session chat logo to the default OpenRMM icon |
 | PUT | `/api/clients/{id}/remote-approval` | `devices.remote.approval` | Set tri-state `{"required": true \| false \| null}` remote desktop approval override on a client |
 | PUT | `/api/sites/{id}/remote-approval` | `devices.remote.approval` | Set tri-state `{"required": true \| false \| null}` remote desktop approval override on a site |

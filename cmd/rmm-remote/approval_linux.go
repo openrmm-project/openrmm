@@ -18,7 +18,7 @@ import (
 // the request, and a footer band with the buttons.
 const (
 	linuxApprovalW       = 420
-	linuxApprovalH       = 236
+	linuxApprovalH       = 252
 	linuxApprovalFooterH = 56
 
 	evtClientMessage = 33
@@ -52,11 +52,10 @@ type approvalLinux struct {
 	perCode   int
 	keysyms   []uint32
 
-	wmDelete   uint32
-	logoScaled *image.NRGBA
-	customLogo bool
-	msgLines   []string
-	deadline   time.Time
+	wmDelete uint32
+	header   linuxBrand // the header (header_linux.go)
+	msgLines []string
+	deadline time.Time
 
 	windowFonts
 
@@ -118,14 +117,7 @@ func runApprovalDialogLinux(conn net.Conn, name, data []byte, sess linuxGraphica
 	}
 	d.loadKeymap()
 
-	logoSrc, maxW, maxH := req.LogoImg, chatLogoMaxW, chatLogoMaxH
-	if logoSrc == nil {
-		logoSrc, maxW, maxH = embeddedLogoImage(), chatMarkSize, chatMarkSize
-	}
-	if w, h := chatLogoSize(logoSrc, maxW, maxH); w > 0 {
-		d.logoScaled = scaleNRGBA(logoSrc, w, h)
-	}
-	d.customLogo = req.LogoImg != nil
+	d.header = newLinuxBrand(req.LogoImg, req.CompanyName)
 
 	wmIcon := d.internAtom("_NET_WM_ICON")
 	wmState := d.internAtom("_NET_WM_STATE")
@@ -510,23 +502,9 @@ func (d *approvalLinux) redraw() {
 	footerTop := linuxApprovalH - linuxApprovalFooterH
 	mid := func(f chatFontX, top, h int) int { return top + h/2 + (f.ascent-f.descent)/2 }
 
-	// Header, as the chat's: the company logo, or the OpenRMM mark and name,
-	// and what the window is at the right.
+	// Header, as the chat's, saying what the window is.
 	d.fillRect(rectBox{0, 0, linuxApprovalW, footerTop}, chatBgRGB)
-	d.fillRect(rectBox{0, chatHeaderH, linuxApprovalW, 1}, chatDividerRGB)
-	x := chatPad
-	if d.logoScaled != nil {
-		h := d.logoScaled.Bounds().Dy()
-		if req := putImageNRGBA(d.win, d.gc, d.rootDepth, x, (chatHeaderH-h)/2, d.logoScaled, chatBgRGB); len(req) > 0 {
-			d.write(req)
-		}
-		x += d.logoScaled.Bounds().Dx() + 10
-	}
-	if !d.customLogo {
-		d.textIn(d.brand, x, mid(d.brand, 0, chatHeaderH), chatFallbackName, chatTextRGB, chatBgRGB)
-	}
-	tagW := d.body.width(approvalHeaderTag)
-	d.textIn(d.body, linuxApprovalW-chatPad-tagW, mid(d.body, 0, chatHeaderH), approvalHeaderTag, chatMutedRGB, chatBgRGB)
+	d.header.draw(d, d.windowFonts, linuxApprovalW, approvalHeaderTag)
 
 	// The request and the countdown.
 	lineH := d.body.ascent + d.body.descent + 3
@@ -545,6 +523,12 @@ func (d *approvalLinux) redraw() {
 	d.fillRect(linuxDenyBtn, chatBgRGB)
 	d.strokeRect(linuxDenyBtn, chatBorderRGB)
 	d.textIn(d.bold, linuxDenyBtn.x+(linuxDenyBtn.w-d.bold.width("Deny"))/2, mid(d.bold, linuxDenyBtn.y, linuxDenyBtn.h), "Deny", chatTextRGB, chatBgRGB)
+}
+
+func (d *approvalLinux) putImage(x, y int, img *image.NRGBA) {
+	if req := putImageNRGBA(d.win, d.gc, d.rootDepth, x, y, img, chatBgRGB); len(req) > 0 {
+		d.write(req)
+	}
 }
 
 func (d *approvalLinux) textIn(f chatFontX, x, y int, s string, fg, bg uint32) {

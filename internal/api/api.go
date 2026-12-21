@@ -830,6 +830,7 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 			"guest_access":               eff.RemoteGuestAccess,
 			"e2e_policy":                 eff.RemoteE2EPolicy,
 			"show_technician_name":       eff.RemoteShowTechnicianName,
+			"company_name":               eff.RemoteCompanyName,
 			"chat_logo_set":              eff.RemoteChatLogoSHA256 != "",
 			"chat_logo_sha256":           eff.RemoteChatLogoSHA256,
 		},
@@ -987,6 +988,7 @@ func changedSettings(before, after settings.Editable, in settings.SaveRequest) [
 	add("remote.guest_access", before.RemoteGuestAccess != after.RemoteGuestAccess)
 	add("remote.e2e_policy", before.RemoteE2EPolicy != after.RemoteE2EPolicy)
 	add("remote.show_technician_name", before.RemoteShowTechnicianName != after.RemoteShowTechnicianName)
+	add("remote.company_name", before.RemoteCompanyName != after.RemoteCompanyName)
 	add("ai.autonomy_paused", before.AIAutonomyPaused != after.AIAutonomyPaused)
 	add("jobs.allow_unapproved", before.JobsAllowUnapproved != after.JobsAllowUnapproved)
 	add("devices.macos_name", before.MacOSNameSource != after.MacOSNameSource)
@@ -1642,6 +1644,9 @@ func (s *Server) startRemote(w http.ResponseWriter, r *http.Request) {
 			if effErr == nil && eff.RemoteShowTechnicianName {
 				opts.ChatTechName = techName
 			}
+		}
+		if effErr == nil {
+			opts.ChatCompanyName = eff.RemoteCompanyName
 		}
 		if effErr == nil && eff.RemoteChatLogoSHA256 != "" && eff.RemoteChatLogoPNG != "" {
 			opts.ChatLogoSHA256 = eff.RemoteChatLogoSHA256

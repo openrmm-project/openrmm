@@ -3144,6 +3144,7 @@ function RemoteProviderSettings({ form, onChange, remote, canManage }) {
           <Field label={t('cfg.guestAccess')} hint={t('cfg.guestAccessHint')}><Select value={form.guest_access ? 'on' : 'off'} disabled={!canManage} onChange={(e) => onChange('guest_access', e.target.value === 'on')}><option value="off">{t('cfg.disabled')}</option><option value="on">{t('cfg.enabled')}</option></Select></Field>
           <Field label={t('cfg.showTechnicianName')} hint={t('cfg.showTechnicianNameHint')}><Select value={form.show_technician_name ? 'on' : 'off'} disabled={!canManage} onChange={(e) => onChange('show_technician_name', e.target.value === 'on')}><option value="off">{t('cfg.disabled')}</option><option value="on">{t('cfg.enabled')}</option></Select></Field>
           <RemoteChatLogoControl remote={remote} canManage={canManage} />
+          <Field label={t('cfg.remoteCompanyName')} hint={t('cfg.remoteCompanyNameHint')}><Input value={form.company_name} disabled={!canManage} maxLength={60} onChange={(e) => onChange('company_name', e.target.value)} placeholder={t('cfg.remoteCompanyNamePlaceholder')} /></Field>
         </>}
         {item.key === 'meshcentral' && <div className="grid sm:grid-cols-2 gap-4">
           <Field label="MeshCentral" hint={t('cfg.meshHint')}><Select value={form.meshcentral_enabled ? 'on' : 'off'} disabled={!canManage} onChange={(e) => onChange('meshcentral_enabled', e.target.value === 'on')}><option value="on">{t('cfg.enabled')}</option><option value="off">{t('cfg.disabled')}</option></Select></Field>
@@ -3192,6 +3193,7 @@ function ConfigPanel() {
       guest_access: !!c.remote.guest_access,
       e2e_policy: c.remote.e2e_policy || 'preferred',
       show_technician_name: !!c.remote.show_technician_name,
+      company_name: c.remote.company_name || '',
       autonomy_paused: !!c.ai.autonomy_paused,
       // An older server sends only server.allow_unapproved_jobs.
       allow_unapproved: !!(c.jobs ? c.jobs.allow_unapproved : c.server?.allow_unapproved_jobs),
@@ -3206,7 +3208,7 @@ function ConfigPanel() {
     try {
       await api.updateConfig({
         ai: { provider: form.ai_provider, base_url: form.ai_base_url, model: form.ai_model, api_key: form.ai_api_key, autonomy_paused: form.autonomy_paused },
-        remote: { default: form.remote_default, meshcentral_url: form.meshcentral_url, meshcentral_user: form.meshcentral_user, meshcentral_token_key: form.meshcentral_token_key, meshcentral_enabled: form.meshcentral_enabled, meshcentral_match_hostname: form.meshcentral_match_hostname, meshcentral_shared_account: form.meshcentral_shared_account, rustdesk_enabled: form.rustdesk_enabled, guest_access: form.guest_access, e2e_policy: form.e2e_policy, show_technician_name: form.show_technician_name },
+        remote: { default: form.remote_default, meshcentral_url: form.meshcentral_url, meshcentral_user: form.meshcentral_user, meshcentral_token_key: form.meshcentral_token_key, meshcentral_enabled: form.meshcentral_enabled, meshcentral_match_hostname: form.meshcentral_match_hostname, meshcentral_shared_account: form.meshcentral_shared_account, rustdesk_enabled: form.rustdesk_enabled, guest_access: form.guest_access, e2e_policy: form.e2e_policy, show_technician_name: form.show_technician_name, company_name: form.company_name.trim() },
         jobs: { allow_unapproved: form.allow_unapproved },
         ...(c.devices ? { devices: { macos_name: form.macos_name } } : {}),
       });

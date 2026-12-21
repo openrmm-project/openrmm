@@ -91,7 +91,7 @@ const (
 const (
 	chatClientW   = 380
 	chatClientH   = 520
-	chatHeaderH   = 48
+	chatHeaderH   = brandHeaderH
 	chatComposerH = 68
 	chatPadX      = 16
 	chatMarkSize  = 32 // the OpenRMM mark when no company logo is set (SM_CXICON, so not resampled)
@@ -282,14 +282,10 @@ func systemDPI() int {
 }
 
 type chatWindow struct {
-	self       string // how the person here is named (selfLabel)
-	techLabel  string // technician label ("Technician" or account username)
-	logoImg    *image.NRGBA
-	logoBmp    uintptr
-	logoW      int
-	logoH      int
-	fallbackI  uintptr
-	customI    uintptr
+	self      string // how the person here is named (selfLabel)
+	techLabel string // technician label ("Technician" or account username)
+	logoImg   *image.NRGBA
+	brandHeader
 	hwnd       uintptr
 	history    uintptr
 	input      uintptr
@@ -318,15 +314,17 @@ var activeChat *chatWindow
 func u16(s string) *uint16 { p, _ := syscall.UTF16PtrFromString(s); return p }
 
 func newChatWindow(title string, onSend func(string)) *chatWindow {
-	return newChatWindowWithBranding(title, "", nil, onSend)
+	return newChatWindowWithBranding(title, "", "", nil, onSend)
 }
 
-func newChatWindowWithBranding(title, techName string, logoImg *image.NRGBA, onSend func(string)) *chatWindow {
+func newChatWindowWithBranding(title, techName, company string, logoImg *image.NRGBA, onSend func(string)) *chatWindow {
 	cw := &chatWindow{
 		onSend:    onSend,
 		self:      selfLabel(sessionAccount()),
 		techLabel: chatTechLabel(techName),
 		logoImg:   logoImg,
+		// The header's company name; loadBrand prepares the rest.
+		brandHeader: brandHeader{company: company},
 	}
 	activeChat = cw
 	ready := make(chan struct{})
@@ -391,21 +389,7 @@ func (cw *chatWindow) create(title string) {
 
 	// The taskbar and Alt+Tab show the big icon; the title bar shows none
 	// (WS_EX_DLGMODALFRAME without a small icon).
-	var hIcon uintptr
-	if cw.logoImg != nil {
-		if ic := createIconFromNRGBA(cw.logoImg, 32); ic != 0 {
-			cw.customI = ic
-			hIcon = ic
-		}
-		cw.logoW, cw.logoH = chatLogoSize(cw.logoImg, L.px(chatLogoMaxW), L.px(chatLogoMaxH))
-		cw.logoBmp = createBlendedDIB(cw.logoImg, cw.logoW, cw.logoH, clrChatBg)
-	}
-	if hIcon == 0 {
-		hIcon = appIcon(hInst, smCxIcon)
-	}
-	if cw.logoBmp == 0 {
-		cw.fallbackI = appIcon(hInst, smCxIcon)
-	}
+	hIcon := cw.loadBrand(hInst, L, cw.logoImg, cw.company)
 	className := u16("RMMChatWindow")
 	wc := wndClassExW{
 		style:         0,
@@ -765,22 +749,7 @@ func (cw *chatWindow) paint(hdc uintptr) {
 	L := &cw.layout
 	px := L.px
 	fillChatRect(hdc, winRect{0, 0, int32(L.w), int32(L.composerTop)}, clrChatBg)
-	fillChatRect(hdc, winRect{0, int32(L.headerH), int32(L.w), int32(L.headerH + max(1, px(1)))}, clrChatDivider)
-
-	// Header: the company logo alone, or the OpenRMM mark and name.
-	if cw.logoBmp != 0 {
-		blitBitmap(hdc, cw.logoBmp, L.logoX, (L.headerH-cw.logoH)/2, cw.logoW, cw.logoH)
-	} else {
-		size := L.markSize
-		if cw.fallbackI != 0 {
-			procDrawIconEx.Call(hdc, uintptr(L.logoX), uintptr((L.headerH-size)/2), cw.fallbackI, uintptr(size), uintptr(size), 0, 0, diNormal)
-		}
-		name := winRect{int32(L.logoX + size + px(10)), 0, int32(L.w - px(chatPadX)), int32(L.headerH)}
-		drawChatText(hdc, cw.fontBrand, clrChatText, chatFallbackName, name, dtLeft|dtVCenter|dtSingleLine|dtNoPrefix)
-	}
-	// What the window is, for someone who did not open it.
-	tag := winRect{0, 0, int32(L.w - px(chatPadX)), int32(L.headerH)}
-	drawChatText(hdc, cw.fontSmall, clrChatMuted, chatHeaderTag, tag, dtRight|dtVCenter|dtSingleLine|dtNoPrefix)
+	cw.paintBrand(hdc, L, cw.fontBrand, cw.fontSmall, chatHeaderTag)
 
 	// Until the first message: what this window is for.
 	if cw.paras == 0 {
@@ -889,14 +858,12 @@ func wndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		return 0
 	case wmDestroy:
 		if cw != nil {
-			for _, obj := range []uintptr{cw.logoBmp, cw.fontBody, cw.fontStrong, cw.fontBrand, cw.fontSmall} {
+			for _, obj := range []uintptr{cw.fontBody, cw.fontStrong, cw.fontBrand, cw.fontSmall} {
 				if obj != 0 {
 					procDeleteObject.Call(obj)
 				}
 			}
-			if cw.customI != 0 {
-				procDestroyIcon.Call(cw.customI)
-			}
+			cw.freeBrand()
 		}
 		procPostQuit.Call(0)
 		return 0

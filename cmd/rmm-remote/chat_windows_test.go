@@ -3,10 +3,11 @@
 package main
 
 import (
-	"github.com/gorilla/websocket"
 	"testing"
 	"time"
 	"unsafe"
+
+	"github.com/gorilla/websocket"
 )
 
 // The RichEdit and owner-draw structures must match their Win32 layouts.
@@ -42,8 +43,11 @@ func TestChatLayoutFits(t *testing.T) {
 func TestChatUnicodeReply(t *testing.T) {
 	replies := make(chan string, 2)
 	cw := newChatWindow("OpenRMM chat regression test", func(text string) { replies <- text })
-	defer cw.close()
-	if cw.hwnd == 0 || cw.input == 0 || cw.history == 0 {
+	defer stopTestChat(t, cw)
+	cw.mu.Lock()
+	ready := cw.target != 0 && cw.input != 0 && cw.history != 0
+	cw.mu.Unlock()
+	if !ready {
 		t.Fatal("native chat controls failed to initialize")
 	}
 	for _, want := range []string{"Olá, técnico! Ação e resolução — 日本語", "Segunda resposta"} {
@@ -67,5 +71,75 @@ func TestFilesOnlyRejectsDesktopControls(t *testing.T) {
 	}
 	if len(s.out) != 0 {
 		t.Fatal("files-only session processed a desktop command")
+	}
+}
+
+func stopTestChat(t *testing.T, cw *chatWindow) {
+	t.Helper()
+	cw.close()
+	select {
+	case <-cw.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("chat thread did not stop")
+	}
+}
+
+func TestChatPendingWhileUnavailable(t *testing.T) {
+	cw := &chatWindow{}
+	cw.start(func() bool { return false })
+	for range 300 {
+		cw.append("pending")
+	}
+	cw.append("latest")
+	stopTestChat(t, cw)
+	cw.close()
+	cw.append("after disconnect")
+	if len(cw.pending) != 256 || cw.pending[len(cw.pending)-1] != "latest" {
+		t.Fatal("backlog did not retain the newest 256 messages up to disconnect")
+	}
+}
+
+func TestChatParseLines(t *testing.T) {
+	cw := &chatWindow{self: "Local", techLabel: "Operator"}
+	for _, c := range []struct{ line, sender, body string }{
+		{chatLine("tech", "", "one"), "Operator", "one"},
+		{"You: two", "Local", "two"},
+		{chatLine("guest", "Team: Ana", "three"), "Team: Ana (guest)", "three"},
+		{chatGuestPrefix + "no label", "", "no label"},
+		{guestJoinedNotice("João"), "", "Guest João joined the session."},
+	} {
+		if got := cw.parseLine(c.line); got.sender != c.sender || got.body != c.body {
+			t.Errorf("parse %q = %+v", c.line, got)
+		}
+	}
+}
+
+func TestChatDisabled(t *testing.T) {
+	s := &session{inputCh: make(chan []byte)}
+	s.openChat(sessionOptions{chat: false})
+	s.onMessage(websocket.TextMessage, []byte(`{"t":"chat","text":"hello"}`))
+	s.onMessage(websocket.TextMessage, []byte(`{"t":"guest_joined","name":"Ana"}`))
+	if s.chat != nil {
+		stopTestChat(t, s.chat)
+		t.Fatal("disabled chat was opened")
+	}
+}
+
+func TestChatRetriesBeforeFirstMessage(t *testing.T) {
+	cw := &chatWindow{}
+	retried := make(chan struct{})
+	attempts := 0
+	cw.start(func() bool {
+		attempts++
+		if attempts == 2 {
+			close(retried)
+		}
+		return false
+	})
+	defer stopTestChat(t, cw)
+	select {
+	case <-retried:
+	case <-time.After(5 * time.Second):
+		t.Fatal("chat did not retry automatically")
 	}
 }

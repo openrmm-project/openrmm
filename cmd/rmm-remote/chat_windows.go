@@ -49,6 +49,11 @@ var (
 	procCallWindowProc   = user32.NewProc("CallWindowProcW")
 	procLoadImage        = user32.NewProc("LoadImageW")
 
+	procIsIconic            = user32.NewProc("IsIconic")
+	procIsWindowVisible     = user32.NewProc("IsWindowVisible")
+	procMonitorFromWindow   = user32.NewProc("MonitorFromWindow")
+	procSetWindowPos        = user32.NewProc("SetWindowPos")
+	chatRichEdit            = syscall.NewLazyDLL("Msftedit.dll")
 	procAdjustWindowRectEx  = user32.NewProc("AdjustWindowRectEx")
 	procSystemParametersInf = user32.NewProc("SystemParametersInfoW")
 	procGetDpiForSystem     = user32.NewProc("GetDpiForSystem")
@@ -297,8 +302,13 @@ type chatWindow struct {
 	fontSmall  uintptr
 	focused    bool // the input box has the keyboard focus
 	onSend     func(string)
+	// Only publish a handle to relay goroutines once every control exists.
 	mu         sync.Mutex
+	target     uintptr
 	pending    []string
+	retry      chan struct{}
+	stop       chan struct{}
+	done       chan struct{}
 	textBuffer [4096]uint16 // heap-owned: Win32 callbacks can grow the Go stack
 
 	// Message history state (window thread only).
@@ -326,23 +336,75 @@ func newChatWindowWithBranding(title, techName, company string, logoImg *image.N
 		// The header's company name; loadBrand prepares the rest.
 		brandHeader: brandHeader{company: company},
 	}
-	activeChat = cw
+	cw.start(func() bool { return cw.create(title) })
+	return cw
+}
+
+// A transient failure must not disable chat for the rest of the session.
+// Return after the first attempt so retries never stall the media stream.
+func (cw *chatWindow) start(create func() bool) {
+	cw.retry = make(chan struct{}, 1)
+	cw.stop = make(chan struct{})
+	cw.done = make(chan struct{})
 	ready := make(chan struct{})
+	signalReady := sync.OnceFunc(func() { close(ready) })
 	go func() {
-		var readyOnce sync.Once
-		defer readyOnce.Do(func() { close(ready) })
+		runtime.LockOSThread()
+		defer close(cw.done)
+		activeChat = cw
 		defer func() {
+			activeChat = nil
 			if r := recover(); r != nil {
 				log.Printf("chat: window crashed: %v", r)
 			}
+			signalReady()
 		}()
-		runtime.LockOSThread()
-		cw.create(title)
-		readyOnce.Do(func() { close(ready) })
-		cw.loop()
+		for attempt := 0; ; attempt++ {
+			if create() {
+				defer cw.release()
+				cw.mu.Lock()
+				cw.target = cw.hwnd
+				cw.mu.Unlock()
+				select {
+				case <-cw.stop:
+					procDestroyWindow.Call(cw.hwnd)
+					return
+				default:
+				}
+				// The first ShowWindow can inherit a hidden startup state.
+				procShowWindow.Call(cw.hwnd, swShowNoActivate)
+				cw.reveal()
+				signalReady()
+				cw.flushMessages()
+				cw.loop()
+				return
+			}
+			cw.release()
+			signalReady()
+			// Two automatic retries, then sleep until the next incoming line.
+			var delay <-chan time.Time
+			if attempt < 2 {
+				delay = time.After(time.Duration(attempt+1) * 500 * time.Millisecond)
+			}
+			select {
+			case <-cw.stop:
+				return
+			case <-delay:
+			case <-cw.retry:
+			}
+		}
 	}()
 	<-ready
-	return cw
+}
+
+func (cw *chatWindow) release() {
+	for _, obj := range []uintptr{cw.fontBody, cw.fontStrong, cw.fontBrand, cw.fontSmall} {
+		if obj != 0 {
+			procDeleteObject.Call(obj)
+		}
+	}
+	cw.fontBody, cw.fontStrong, cw.fontBrand, cw.fontSmall = 0, 0, 0, 0
+	cw.freeBrand()
 }
 
 const (
@@ -371,7 +433,7 @@ func chatFont(dpi, pt, weight int) uintptr {
 	return f
 }
 
-func (cw *chatWindow) create(title string) {
+func (cw *chatWindow) create(title string) (ok bool) {
 	// The window opens before the first capture, which is where the process
 	// otherwise becomes DPI aware (newCapturer). Created unaware, Windows would
 	// stretch it as a bitmap at 125% and up, blurring the text and the logo.
@@ -395,14 +457,14 @@ func (cw *chatWindow) create(title string) {
 		style:         0,
 		lpfnWndProc:   syscall.NewCallback(wndProc),
 		hInstance:     hInst,
-		hIcon:         hIcon,
+		hIcon:         appIcon(hInst, smCxIcon), // the class outlives a failed attempt
 		hbrBackground: chatBgBrush,
 		lpszClassName: className,
 	}
 	wc.cbSize = uint32(unsafe.Sizeof(wc))
 	if atom, _, err := procRegisterClass.Call(uintptr(unsafe.Pointer(&wc))); atom == 0 && err != syscall.Errno(1410) {
-		log.Printf("chat: RegisterClassEx failed; chat display disabled")
-		return
+		log.Printf("chat: RegisterClassEx failed: %v", err)
+		return false
 	}
 
 	// Size the frame around the client area, and open at the bottom right of
@@ -423,14 +485,20 @@ func (cw *chatWindow) create(title string) {
 			y = work.Top
 		}
 	}
-	hwnd, _, _ := procCreateWindow.Call(
+	hwnd, _, err := procCreateWindow.Call(
 		exStyle, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(u16(title))),
 		wsChatStyle, uintptr(x), uintptr(y), uintptr(outerW), uintptr(outerH), 0, 0, hInst, 0)
 	if hwnd == 0 {
-		log.Printf("chat: CreateWindowEx failed; chat display disabled")
-		return
+		log.Printf("chat: CreateWindowEx failed: %v", err)
+		return false
 	}
 	cw.hwnd = hwnd
+	defer func() {
+		if !ok {
+			procDestroyWindow.Call(hwnd)
+			cw.hwnd, cw.history, cw.input, cw.send = 0, 0, 0, 0
+		}
+	}()
 	// Ensure the icon applies even if the class was already registered. Only
 	// the big one: a small icon would put it back in the title bar.
 	if hIcon != 0 {
@@ -449,30 +517,44 @@ func (cw *chatWindow) create(title string) {
 		opts := wtaOptions{Flags: wtncaNoDrawCaption | wtncaNoDrawIcon, Mask: wtncaNoDrawCaption | wtncaNoDrawIcon}
 		procSetWindowThemeAttribute.Call(hwnd, wtaNonClient, uintptr(unsafe.Pointer(&opts)), unsafe.Sizeof(opts))
 	}
-	if err := syscall.NewLazyDLL("Msftedit.dll").Load(); err != nil {
+	if err := chatRichEdit.Load(); err != nil {
 		log.Printf("chat: RichEdit unavailable: %v", err)
-		procDestroyWindow.Call(hwnd)
-		cw.hwnd = 0
-		return
+		return false
 	}
 	// The history starts hidden: the window shows a hint until the first
 	// message arrives.
 	m := L.msgs
-	cw.history, _, _ = procCreateWindow.Call(0, uintptr(unsafe.Pointer(u16("RICHEDIT50W"))), 0,
+	cw.history, _, err = procCreateWindow.Call(0, uintptr(unsafe.Pointer(u16("RICHEDIT50W"))), 0,
 		wsChild|wsVScroll|esMultiline|esAutoVScroll|esReadonly,
 		uintptr(m.Left), uintptr(m.Top), uintptr(m.Right-m.Left), uintptr(m.Bottom-m.Top), hwnd, idHistory, hInst, 0)
+	if cw.history == 0 {
+		log.Printf("chat: creating history failed: %v", err)
+		return false
+	}
 	e := L.inputEdit
-	cw.input, _, _ = procCreateWindow.Call(0, uintptr(unsafe.Pointer(u16("EDIT"))), 0,
+	cw.input, _, err = procCreateWindow.Call(0, uintptr(unsafe.Pointer(u16("EDIT"))), 0,
 		wsChild|wsVisible|esAutoHScroll|wsTabStop,
 		uintptr(e.Left), uintptr(e.Top), uintptr(e.Right-e.Left), uintptr(e.Bottom-e.Top), hwnd, idInput, hInst, 0)
+	if cw.input == 0 {
+		log.Printf("chat: creating input failed: %v", err)
+		return false
+	}
 	s := L.send
-	cw.send, _, _ = procCreateWindow.Call(0, uintptr(unsafe.Pointer(u16("BUTTON"))), uintptr(unsafe.Pointer(u16("Send"))),
+	cw.send, _, err = procCreateWindow.Call(0, uintptr(unsafe.Pointer(u16("BUTTON"))), uintptr(unsafe.Pointer(u16("Send"))),
 		wsChild|wsVisible|wsTabStop|bsOwnerDraw,
 		uintptr(s.Left), uintptr(s.Top), uintptr(s.Right-s.Left), uintptr(s.Bottom-s.Top), hwnd, idSend, hInst, 0)
+	if cw.send == 0 {
+		log.Printf("chat: creating send failed: %v", err)
+		return false
+	}
 	// Subclass the input box so Enter submits (a single-line EDIT ignores it by
 	// default) and so it can show a placeholder while empty.
 	newEditProc := syscall.NewCallback(editSubclassProc)
-	op, _, _ := procSetWindowLongPtr.Call(cw.input, gwlpWndProc, newEditProc)
+	op, _, err := procSetWindowLongPtr.Call(cw.input, gwlpWndProc, newEditProc)
+	if op == 0 {
+		log.Printf("chat: subclassing input failed: %v", err)
+		return false
+	}
 	origEditProc = op
 
 	procSendMessage.Call(cw.input, wmSetFont, cw.fontBody, 1)
@@ -481,9 +563,24 @@ func (cw *chatWindow) create(title string) {
 	base := chatCharFormat{Mask: cfmBold | cfmItalic | cfmColor | cfmSize | cfmFace, Color: clrChatText, Height: 200}
 	base.setFace()
 	procSendMessage.Call(cw.history, emSetCharFormat, scfAll, uintptr(unsafe.Pointer(&base)))
-	// Show without taking the focus: the technician may be typing into the
-	// remote desktop.
-	procShowWindow.Call(hwnd, swShowNoActivate)
+	return true
+}
+
+// SW_SHOWNA preserves a minimized window. Restore it without stealing focus,
+// and recover a window stranded on a disconnected display.
+func (cw *chatWindow) reveal() {
+	visible, _, _ := procIsWindowVisible.Call(cw.hwnd)
+	iconic, _, _ := procIsIconic.Call(cw.hwnd)
+	if visible == 0 || iconic != 0 {
+		procShowWindow.Call(cw.hwnd, swShowNoActivate)
+	}
+	if monitor, _, _ := procMonitorFromWindow.Call(cw.hwnd, 0); monitor == 0 {
+		var work winRect
+		if ok, _, _ := procSystemParametersInf.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&work)), 0); ok != 0 {
+			const swpNoSize, swpNoActivate, swpNoZOrder = 1, 0x10, 4
+			procSetWindowPos.Call(cw.hwnd, 0, uintptr(work.Left), uintptr(work.Top), 0, 0, swpNoSize|swpNoActivate|swpNoZOrder)
+		}
+	}
 }
 
 // origEditProc holds the input EDIT's original window procedure so the subclass
@@ -532,13 +629,10 @@ func (cw *chatWindow) paintPlaceholder(edit uintptr) {
 }
 
 func (cw *chatWindow) loop() {
-	if cw.hwnd == 0 {
-		return
-	}
 	var m msgStruct
 	for {
 		r, _, _ := procGetMessage.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
-		if r == 0 || r == ^uintptr(0) { // WM_QUIT or error
+		if int32(r) <= 0 { // WM_QUIT or error
 			return
 		}
 		procTranslateMsg.Call(uintptr(unsafe.Pointer(&m)))
@@ -546,18 +640,33 @@ func (cw *chatWindow) loop() {
 	}
 }
 
-// append shows a line in the history box. Safe to call from any goroutine
-// (SendMessage marshals to the window thread). It also re-reveals the window
-// (without stealing focus) so a new message brings back a chat the user closed
-// (X just hides it).
+// append never waits on the UI thread. Keep a bounded backlog while a
+// desktop is unavailable and coalesce wake-ups during a burst.
 func (cw *chatWindow) append(line string) {
-	if cw == nil || cw.history == 0 {
+	if cw == nil {
 		return
 	}
 	cw.mu.Lock()
+	defer cw.mu.Unlock()
+	select {
+	case <-cw.stop:
+		return
+	default:
+	}
+	const maxPending = 256
+	if len(cw.pending) == maxPending {
+		cw.pending[0] = ""
+		cw.pending = cw.pending[1:]
+	}
 	cw.pending = append(cw.pending, line)
-	cw.mu.Unlock()
-	procPostMessage.Call(cw.hwnd, wmApp+2, 0, 0)
+	if cw.target == 0 {
+		select {
+		case cw.retry <- struct{}{}:
+		default:
+		}
+		return
+	}
+	procPostMessage.Call(cw.target, wmApp+2, 0, 0)
 }
 
 // CHARFORMATW, not CHARFORMAT2: explicit layout is identical on amd64/arm64.
@@ -698,14 +807,24 @@ func (cw *chatWindow) flushMessages() {
 	// A read-only history without focus does not follow its own caret: scroll
 	// it to the newest line, or the person has to scroll down to see it.
 	procSendMessage.Call(cw.history, wmVScroll, sbBottom, 0)
-	procShowWindow.Call(cw.hwnd, swShowNA)
+	cw.reveal()
 }
 
 func (cw *chatWindow) close() {
-	if cw == nil || cw.hwnd == 0 {
+	if cw == nil {
 		return
 	}
-	procPostMessage.Call(cw.hwnd, wmApp+1, 0, 0)
+	cw.mu.Lock()
+	defer cw.mu.Unlock()
+	select {
+	case <-cw.stop:
+		return
+	default:
+		close(cw.stop)
+	}
+	if cw.target != 0 {
+		procPostMessage.Call(cw.target, wmApp+1, 0, 0)
+	}
 }
 
 // ---- painting ----
@@ -857,15 +976,17 @@ func wndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		procDestroyWindow.Call(hwnd)
 		return 0
 	case wmDestroy:
+		// Partial creation also destroys the frame. A WM_QUIT left in the
+		// queue would immediately stop the next successful attempt.
 		if cw != nil {
-			for _, obj := range []uintptr{cw.fontBody, cw.fontStrong, cw.fontBrand, cw.fontSmall} {
-				if obj != 0 {
-					procDeleteObject.Call(obj)
-				}
+			cw.mu.Lock()
+			published := cw.target == hwnd
+			cw.target = 0
+			cw.mu.Unlock()
+			if published {
+				procPostQuit.Call(0)
 			}
-			cw.freeBrand()
 		}
-		procPostQuit.Call(0)
 		return 0
 	}
 	r, _, _ := procDefWindowProc.Call(hwnd, msg, wparam, lparam)

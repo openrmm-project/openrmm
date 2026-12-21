@@ -464,6 +464,40 @@ func (s *session) sendJSON(v any) {
 	s.send(websocket.TextMessage, b)
 }
 
+func (s *session) writeMessages(errc chan<- error) {
+	for {
+		select {
+		case <-s.done:
+			return
+		case m := <-s.out:
+			if err := s.conn.WriteMessage(m.mt, m.data); err != nil {
+				errc <- err
+				return
+			}
+		}
+	}
+}
+
+func (s *session) readMessages(errc chan<- error) {
+	for {
+		mt, data, err := s.conn.ReadMessage()
+		if err != nil {
+			errc <- err
+			return
+		}
+		s.onMessage(mt, data)
+	}
+}
+
+func (s *session) openChat(opts sessionOptions) {
+	if opts.chat {
+		title := chatWindowTitle(opts.chatTechName, opts.chatCompanyName, opts.chatLogoImg != nil)
+		s.chat = newChatWindowWithBranding(title, opts.chatTechName, opts.chatCompanyName, opts.chatLogoImg, func(text string) {
+			s.sendJSON(map[string]any{"t": "chat", "from": "user", "text": text})
+		})
+	}
+}
+
 func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 	allowFiles := opts.allowFiles
 	s := &session{conn: conn, out: make(chan wsMsg, 32), done: make(chan struct{}),
@@ -482,12 +516,7 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 	if opts.banner {
 		banner = openSessionBanner()
 	}
-	if opts.chat {
-		title := chatWindowTitle(opts.chatTechName, opts.chatCompanyName, opts.chatLogoImg != nil)
-		s.chat = newChatWindowWithBranding(title, opts.chatTechName, opts.chatCompanyName, opts.chatLogoImg, func(text string) {
-			s.sendJSON(map[string]any{"t": "chat", "from": "user", "text": text})
-		})
-	}
+	s.openChat(opts)
 	defer func() {
 		if banner != nil {
 			banner.close()
@@ -502,23 +531,11 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 
 	errc := make(chan error, 3)
 	// single writer
-	go func() {
-		for {
-			select {
-			case <-s.done:
-				return
-			case m := <-s.out:
-				if err := conn.WriteMessage(m.mt, m.data); err != nil {
-					errc <- err
-					return
-				}
-			}
-		}
-	}()
+	go s.writeMessages(errc)
 	// Announce optional capabilities as well as the version. Ctrl+Alt+Delete is
 	// a Windows Secure Attention Sequence, not an injectable keyboard chord, so
 	// the viewer only enables its button when SendSAS and the local policy allow it.
-	hello := map[string]any{"t": "hello", "v": remoteVersion, "allow_files": allowFiles, "chat": s.chat != nil && s.chat.hwnd != 0, "guest_chat": true, "user": sessionAccount()}
+	hello := map[string]any{"t": "hello", "v": remoteVersion, "allow_files": allowFiles, "chat": s.chat != nil, "guest_chat": true, "user": sessionAccount()}
 	if err := secureAttentionAvailable(); err != nil {
 		// Announced once per session and never revised, so when the button comes
 		// up greyed this line is the only record of why.
@@ -534,16 +551,7 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 	// toggle can still turn it back off mid-session.
 	go s.setUAC(true)
 	// reader / dispatcher
-	go func() {
-		for {
-			mt, data, err := conn.ReadMessage()
-			if err != nil {
-				errc <- err
-				return
-			}
-			s.onMessage(mt, data)
-		}
-	}()
+	go s.readMessages(errc)
 	// Input lock follows the active input desktop on its own thread (idle until a
 	// viewer enables it); released automatically when the session ends.
 	go s.inputLockWorker()

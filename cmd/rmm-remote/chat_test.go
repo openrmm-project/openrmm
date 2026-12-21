@@ -37,3 +37,32 @@ func TestChatLine(t *testing.T) {
 		}
 	}
 }
+
+func TestChatBranding(t *testing.T) {
+	for _, c := range []struct {
+		tech, company string
+		logo          bool
+		title, label  string
+	}{
+		{"", "", false, "OpenRMM — Chat with technician", "Technician"},
+		{"João", "", true, "Chat with João", "João"},
+		{" Mary ", " Empresa  A ", true, "Empresa A — Chat with Mary", "Mary"},
+		{"\t", "Empresa", false, "Empresa — Chat with technician", "Technician"},
+	} {
+		if got := chatWindowTitle(c.tech, c.company, c.logo); got != c.title {
+			t.Errorf("title = %q, want %q", got, c.title)
+		}
+		if got := chatTechLabel(c.tech); got != c.label {
+			t.Errorf("label = %q, want %q", got, c.label)
+		}
+	}
+}
+
+func TestGuestSeparator(t *testing.T) {
+	if guestSeparator("No guest label: message") != -1 {
+		t.Error("accepted missing guest label")
+	}
+	if got := guestSeparator(guestChatText("Team: Ana", "oi")); got != len("Team: Ana (guest)") {
+		t.Errorf("separator inside guest name: %d", got)
+	}
+}

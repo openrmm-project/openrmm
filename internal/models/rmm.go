@@ -594,6 +594,9 @@ const (
 	PatchClassModerate  = "moderate"
 	PatchClassOptional  = "optional"
 	PatchClassOther     = "other"
+	// PatchClassUpgrade is a Windows feature update (a new Windows version). It
+	// is never approved automatically: only a recorded approval installs it.
+	PatchClassUpgrade = "upgrade"
 
 	PatchStatusMissing    = "missing"
 	PatchStatusApproved   = "approved"

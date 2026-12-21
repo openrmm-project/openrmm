@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -66,13 +67,14 @@ $r = $s.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0")
 $out = @()
 foreach ($u in $r.Updates) {
   $kbs = @(); foreach ($k in $u.KBArticleIDs) { $kbs += "KB$k" }
-  $cats = @(); foreach ($c in $u.Categories) { $cats += $c.Name }
+  $cats = @(); $cids = @(); foreach ($c in $u.Categories) { $cats += $c.Name; $cids += $c.CategoryID }
   $id = if ($kbs.Count) { $kbs[0] } else { $u.Identity.UpdateID }
   $out += [pscustomobject]@{
     identifier = $id
     title      = $u.Title
     severity   = $u.MsrcSeverity
     categories = ($cats -join ',')
+    categoryIds = ($cids -join ',')
     kb         = ($kbs -join ',')
     reboot     = ($u.InstallationBehavior.RebootBehavior -eq 1)
   }
@@ -101,6 +103,7 @@ func parseWindowsPatchOutput(out string) ([]protocol.PatchItem, error) {
 	}
 	var arr []struct {
 		Identifier, Title, Severity, Categories, KB string
+		CategoryIDs                                 string `json:"categoryIds"`
 		Reboot                                      bool
 	}
 	if json.Unmarshal([]byte(trimmed), &arr) != nil {
@@ -114,7 +117,7 @@ func parseWindowsPatchOutput(out string) ([]protocol.PatchItem, error) {
 		items = append(items, protocol.PatchItem{
 			Identifier:     u.Identifier,
 			Title:          u.Title,
-			Classification: classifyWindows(u.Severity, u.Categories),
+			Classification: classifyWindows(u.Severity, u.Categories, u.CategoryIDs),
 			KB:             u.KB,
 			RebootRequired: u.Reboot,
 		})
@@ -122,8 +125,26 @@ func parseWindowsPatchOutput(out string) ([]protocol.PatchItem, error) {
 	return items, nil
 }
 
-func classifyWindows(severity, categories string) string {
-	if strings.Contains(strings.ToLower(categories), "security") {
+// Windows Update classification category IDs. They are the same on every
+// endpoint, while a category's name comes back in the endpoint's display
+// language: on a Portuguese Windows "Security Updates" reads "Atualizações de
+// Segurança", so matching the English name missed it.
+const (
+	wuSecurityUpdatesID = "0fa1201d-4330-4fa8-8ae9-b877473b6441"
+	wuUpgradesID        = "3689bdc8-b205-4af4-8d4a-a63924c5e9d5"
+)
+
+// classifyWindows maps an update to a classification. A feature update (the
+// Upgrades classification, such as a new Windows 11 version) has no MSRC
+// severity and used to fall through to "other", where a patch policy that
+// auto-approves "other" would pick it up. It gets its own classification,
+// which nothing approves automatically.
+func classifyWindows(severity, categories, categoryIDs string) string {
+	ids := strings.ToLower(categoryIDs)
+	if strings.Contains(ids, wuUpgradesID) {
+		return protocol.PatchUpgrade
+	}
+	if strings.Contains(ids, wuSecurityUpdatesID) || strings.Contains(strings.ToLower(categories), "security") {
 		return protocol.PatchSecurity
 	}
 	switch strings.ToLower(severity) {
@@ -273,10 +294,35 @@ func parseSoftwareUpdateList(out string) []protocol.PatchItem {
 
 // ---------- install ----------
 
+const (
+	// patchInstallTimeout bounds one install request.
+	patchInstallTimeout = 45 * time.Minute
+	// featureUpdateInstallTimeout bounds a request that carries only Windows
+	// feature updates: 5 to 7 GB to download, then an install before the restart
+	// that finishes it. Windows Update runs that install at low priority, and
+	// Microsoft allows up to 4 hours for it alone (the maximum run time it
+	// suggests for feature updates in Configuration Manager); the download comes
+	// on top. Within 45 minutes one often did not finish.
+	featureUpdateInstallTimeout = 6 * time.Hour
+)
+
+// installTimeout is how long the agent lets a request's install run.
+func installTimeout(m protocol.PatchInstallMsg) time.Duration {
+	if m.FeatureUpdates {
+		return featureUpdateInstallTimeout
+	}
+	return patchInstallTimeout
+}
+
 // installPatches installs explicit server-approved patch identifiers and returns
 // per-patch results plus whether a reboot is now required. Empty identifiers are
 // rejected so no OS package manager can interpret them as "install everything".
 func installPatches(identifiers []string) ([]protocol.PatchResultItem, bool) {
+	return installPatchesWithin(identifiers, patchInstallTimeout)
+}
+
+// installPatchesWithin is installPatches with the time the install may take.
+func installPatchesWithin(identifiers []string, timeout time.Duration) ([]protocol.PatchResultItem, bool) {
 	if len(identifiers) == 0 {
 		return nil, false
 	}
@@ -286,7 +332,7 @@ func installPatches(identifiers []string) ([]protocol.PatchResultItem, bool) {
 	if len(ids) == 0 {
 		return refused, false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	var results []protocol.PatchResultItem
 	var reboot bool
@@ -298,7 +344,31 @@ func installPatches(identifiers []string) ([]protocol.PatchResultItem, bool) {
 	case "darwin":
 		results, reboot = installDarwinPatches(ctx, ids)
 	}
+	markTimedOut(results, ctx.Err(), timeout)
 	return append(results, refused...), reboot
+}
+
+// markTimedOut says so on the failed results of an install that ran out of
+// time. The package manager is stopped then, and what it reports ("exit
+// status 1") does not tell an operator that the limit was reached.
+func markTimedOut(results []protocol.PatchResultItem, ctxErr error, timeout time.Duration) {
+	if !errors.Is(ctxErr, context.DeadlineExceeded) {
+		return
+	}
+	limit := fmt.Sprintf("%d minutes", int(timeout.Minutes()))
+	if timeout >= 2*time.Hour && timeout%time.Hour == 0 {
+		limit = fmt.Sprintf("%d hours", int(timeout.Hours()))
+	}
+	for i := range results {
+		if results[i].Success {
+			continue
+		}
+		msg := "the install did not finish within " + limit
+		if results[i].Error != "" {
+			msg += ": " + results[i].Error
+		}
+		results[i].Error = msg
+	}
 }
 
 var (
@@ -479,7 +549,7 @@ func (a *agent) handlePatchInstall(m protocol.PatchInstallMsg) {
 		log.Printf("patch install %s rejected: explicit approved identifiers are required", m.RequestID)
 		return
 	}
-	results, reboot := installPatches(m.Identifiers)
+	results, reboot := installPatchesWithin(m.Identifiers, installTimeout(m))
 	a.queue(protocol.MsgPatchResult, protocol.PatchResultMsg{
 		RequestID: m.RequestID, Results: results, RebootRequired: reboot,
 	})

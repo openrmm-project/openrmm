@@ -18,9 +18,13 @@
    decision replaces the narrower ones inside its scope, so a fleet-wide
    approval is not undone by a site's older decline on that site's next scan.
    Approving again moves failed installs back to approved, which retries them.
+   A Windows feature update is never approved by a policy (see "Windows
+   feature updates" below).
 5. Manual or in-window policy installation claims only identifiers currently
    approved for that device, marks them installing, and sends an explicit
    `patch_install` list. An empty list never means "install everything".
+   Windows feature updates go in a `patch_install` of their own, sent after
+   the other patches and marked `feature_updates`.
 6. `patch_result` records each outcome and sets `reboot_pending` when needed.
 7. A manual reboot is delayed 60 seconds. It refuses an active native/files/
    terminal session unless `force:true`; automatic policy reboot always waits
@@ -149,10 +153,55 @@ The agent remains CGO-free and invokes native tools:
 Metadata quality differs by OS: CVEs and classification are as complete as
 what each update mechanism reports.
 
+On Windows the classification comes from the update's categories, matched by
+their Windows Update category IDs: a category's name is in the endpoint's
+display language, so a Portuguese Windows reports "Atualizações de Segurança"
+instead of "Security Updates". An update in the Security Updates category is
+`security`; one in the Upgrades category is `upgrade`; any other takes its MSRC
+severity (`critical`, `important`, `moderate`, `low` as `optional`), or `other`
+when it has none.
+
+### Windows feature updates
+
+A feature update (the Upgrades category, such as a new Windows 11 version or
+the move from Windows 10 to 11) is a new version of Windows, not a fix for the
+installed one. It downloads several gigabytes, installs for a long time, and
+needs a restart to finish. It has no MSRC severity, so it used to be classified
+`other`, where a patch policy that auto-approves `other` would pick it up. It
+has a classification of its own, `upgrade`:
+
+- No patch policy approves it. A policy cannot list `upgrade` among its
+  auto-approve classes (the API, the console and AI Chat/MCP refuse it), and
+  automatic approval skips it even for a policy saved before that check.
+- It installs only once a person approves it, at any scope, in Patches. The
+  install claims a feature update only when the most specific recorded decision
+  for the device is an approval; automatic approval records no decision. A
+  feature update a policy approved while it was still `other` goes back to
+  pending at the scheduler's next pass (`ResetAutomaticFeatureUpdateApprovals`),
+  so the maintenance window no longer waits on it.
+- Once one agent reports an update as `upgrade`, the catalog keeps that
+  classification against a report of `other`, which is what an older agent
+  sends for a feature update. A report with a severity or the security
+  category still replaces it.
+- The server sends approved feature updates in a `patch_install` of their own,
+  after the other patches and marked `feature_updates`. The agent runs one
+  install request at a time and gives this one 6 hours instead of 45 minutes:
+  the time covers the download (5 to 7 GB for a full upgrade) as well as the
+  install before the restart, which Windows Update runs at low priority and
+  for which Microsoft allows up to 4 hours. An agent from before the field
+  applies 45 minutes. An install that reaches its limit is reported as failed,
+  saying it did not finish in time; the next scan shows whether the update is
+  still missing. Scans requested meanwhile are declined as `busy`, and a
+  restart waits for the install to end.
+- The restart that completes the upgrade follows the policy's reboot setting,
+  or is requested by hand.
+
 ## Data model
 
 - `patches`: catalog deduplicated by `(os, identifier)`, with title,
-  classification, KB, CVEs, reboot flag and first/last seen.
+  classification (`security`, `critical`, `important`, `moderate`,
+  `optional`, `other`, or `upgrade` for a Windows feature update), KB, CVEs,
+  reboot flag and first/last seen.
 - `agent_patches`: device state (`missing`, `approved`, `installing`, `installed`,
   `failed`, `excluded`), available version, timestamps and error.
 - `patch_approvals`: latest manual/policy `approve` or `decline` decision at
@@ -256,8 +305,9 @@ settings and scopes in a review sealed with a fingerprint, and
 `POST /api/patch-policies/{id}/activate` refuses (409) a review that no longer
 matches. Audited as `patch.policy.activate`. The REST API ignores `proposed_by`
 and `approved_by` in a request — provenance is recorded by the server — and
-rejects an unknown classification or reboot mode, a weekday outside 0–6, a
-window minute outside 0–1439 or an empty exclusion.
+rejects an unknown classification or reboot mode, `upgrade` among the
+auto-approve classes, a weekday outside 0–6, a window minute outside 0–1439 or
+an empty exclusion.
 
 ## Policy behavior
 

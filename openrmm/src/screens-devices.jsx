@@ -2771,7 +2771,7 @@ function DevicePatches({ id, hostname }) {
   const q = useQuery([id, 'dpatches'], () => api.devicePatches(id), { invalidateOn: ['patches'], poll: 5000 });
   const patches = q.data?.patches || [];
   const approved = patches.filter((p) => p.status === 'approved').length;
-  const classColor = (c) => (c === 'security' || c === 'critical') ? 'text-bad' : (c === 'important' || c === 'moderate') ? 'text-warn' : 'text-faint';
+  const classColor = (c) => (c === 'security' || c === 'critical') ? 'text-bad' : (c === 'important' || c === 'moderate') ? 'text-warn' : c === 'upgrade' ? 'text-brandhi' : 'text-faint';
   const act = async (fn, msg) => { try { await fn(); toast.info(msg); window.dataBus.emit('patches'); } catch (e) { toast.error(t('common.failed'), e.message); } };
   return (
     <div>

@@ -66,15 +66,43 @@ func (s *Service) DispatchScan(ctx context.Context, agentID string, refresh bool
 
 // DispatchInstall claims approved patches before delivery and always sends their
 // explicit identifiers. This prevents unapproved patches and duplicate requests
-// from reaching an endpoint package manager.
+// from reaching an endpoint package manager. Windows feature updates go in a
+// request of their own, sent after the other patches, so the agent can give
+// them the longer time they need without giving it to every patch. The agent
+// runs one install request at a time.
 func (s *Service) DispatchInstall(ctx context.Context, agentID string, identifiers []string) error {
-	claimed, err := s.store.ClaimApprovedPatches(ctx, agentID, identifiers)
+	patches, featureUpdates, err := s.store.ClaimApprovedPatchSets(ctx, agentID, identifiers)
 	if err != nil {
 		return err
 	}
-	if len(claimed) == 0 {
+	if len(patches) == 0 && len(featureUpdates) == 0 {
 		return ErrNoApproved
 	}
+	if len(patches) > 0 {
+		if err := s.sendInstall(ctx, agentID, patches, false); err != nil {
+			s.requeue(ctx, agentID, featureUpdates)
+			return err
+		}
+	}
+	if len(featureUpdates) > 0 {
+		return s.sendInstall(ctx, agentID, featureUpdates, true)
+	}
+	return nil
+}
+
+// requeue returns claimed identifiers to approved after a failed delivery.
+func (s *Service) requeue(ctx context.Context, agentID string, claimed []string) {
+	if len(claimed) == 0 {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_ = s.store.RequeueClaimedPatches(cleanupCtx, agentID, claimed)
+}
+
+// sendInstall records and sends one install request for already claimed
+// identifiers, returning them to approved when the request cannot be queued.
+func (s *Service) sendInstall(ctx context.Context, agentID string, claimed []string, featureUpdates bool) error {
 	requestID := uuid.NewString()
 	if err := s.store.RecordPatchInstallRequest(ctx, agentID, requestID); err != nil {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -83,7 +111,7 @@ func (s *Service) DispatchInstall(ctx context.Context, agentID string, identifie
 		return err
 	}
 	if err := s.send(agentID, protocol.MsgPatchInstall, protocol.PatchInstallMsg{
-		RequestID: requestID, Identifiers: claimed,
+		RequestID: requestID, Identifiers: claimed, FeatureUpdates: featureUpdates,
 	}); err != nil {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()

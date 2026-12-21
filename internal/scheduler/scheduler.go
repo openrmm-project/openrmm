@@ -298,6 +298,9 @@ func (s *Scheduler) patchTick(ctx context.Context, agents []models.Agent, now ti
 		if err != nil || len(pols) == 0 {
 			continue
 		}
+		if _, err := s.store.ResetAutomaticFeatureUpdateApprovals(ctx, a.ID); err != nil {
+			log.Printf("patch feature update approvals %s: %v", a.ID, err)
+		}
 		for j := range pols {
 			if _, err := s.store.AutoApproveForAgent(ctx, a.ID, &pols[j]); err != nil {
 				log.Printf("patch auto-approve %s: %v", a.ID, err)

@@ -147,7 +147,7 @@ jobs:
       # and exit code next to the binary, and this step waits for them and fails
       # when the tests do.
       - name: Sandbox tests as SYSTEM
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && !cancelled()
         shell: pwsh
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'openrmm-system'

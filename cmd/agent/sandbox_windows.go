@@ -184,8 +184,8 @@ func lockWindowsSandboxDir(dir, currentUserSID, jobSID string) error {
 //     system-directory writes even when the agent runs as LocalSystem;
 //   - lowers TokenIntegrityLevel to Low Integrity (S-1-16-4096) for OS-wide
 //     No-Write-Up enforcement;
-//   - sets TokenDefaultDacl so the child can create its own synchronization
-//     objects cleanly.
+//   - sets TokenDefaultDacl so the child can open what it creates, its own
+//     process included, and another sandboxed run cannot.
 func createWindowsSandboxToken(jobSID *windows.SID) (windows.Token, string, error) {
 	var cur windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(),
@@ -282,8 +282,11 @@ func createWindowsSandboxToken(jobSID *windows.SID) (windows.Token, string, erro
 	}
 	runtime.KeepAlive(lowSID)
 
+	// What the run creates (its process, its threads, their tokens) is opened
+	// to the per-job SID, not to RESTRICTED: every sandboxed run carries
+	// RESTRICTED, and one run could then open another's process.
 	var daclText strings.Builder
-	daclText.WriteString("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;RC)")
+	daclText.WriteString("D:(A;;GA;;;SY)(A;;GA;;;BA)")
 	if !strings.EqualFold(currentUserSID, "S-1-5-18") && !strings.EqualFold(currentUserSID, "S-1-5-32-544") {
 		daclText.WriteString("(A;;GA;;;")
 		daclText.WriteString(currentUserSID)
@@ -336,6 +339,13 @@ func sandboxWindowsEnv(jobDir string, spec scriptSpec) []string {
 	env = append(env,
 		"TEMP="+jobDir,
 		"TMP="+jobDir,
+		// A process whose user is SYSTEM gets its temporary folder from here,
+		// not from TEMP (GetTempPath2, which .NET uses). Unset, it is
+		// C:\Windows\SystemTemp, which the restricted token cannot open.
+		// Windows PowerShell writes a test script there when it starts, to see
+		// whether a policy blocks scripts, and stays in ConstrainedLanguage if
+		// it cannot.
+		"SystemTemp="+jobDir,
 		"USERPROFILE="+jobDir,
 		"LOCALAPPDATA="+jobDir,
 		"APPDATA="+jobDir,
@@ -418,42 +428,5 @@ func prepareSandboxedRun(ctx context.Context, spec scriptSpec) (*preparedScript,
 		rmStage()
 		cleanupAll()
 	}
-	// Runs while the process is still suspended.
-	afterStart := func() error {
-		if err := grantRunItsOwnToken(cmd.Process.Pid, jobSID); err != nil {
-			return fmt.Errorf("sandboxed execution unavailable: %w", err)
-		}
-		return nil
-	}
-	return &preparedScript{cmd: cmd, cont: cont, afterStart: afterStart, cleanup: cleanup}, 0, nil
-}
-
-// sandboxTokenRights is what a sandboxed run may do with its own token: read
-// it, and duplicate and impersonate it. The copy is as restricted as the
-// original. It may not adjust it.
-const sandboxTokenRights = windows.READ_CONTROL | windows.TOKEN_QUERY | windows.TOKEN_QUERY_SOURCE |
-	windows.TOKEN_DUPLICATE | windows.TOKEN_IMPERSONATE
-
-// grantRunItsOwnToken lets a sandboxed process open its own token. The token is
-// an object with a DACL of its own, which names whoever the agent runs as: for
-// an administrator that includes the logon SID, one of the restricting SIDs;
-// for LocalSystem it is SYSTEM and Administrators only, and the run is refused
-// its own token. Windows PowerShell asks Windows for the script policy when it
-// starts and falls back to ConstrainedLanguage if it cannot get an answer. The
-// entry names the per-job SID, so no other run gains access.
-func grantRunItsOwnToken(pid int, jobSID *windows.SID) error {
-	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
-	if err != nil {
-		return fmt.Errorf("open the sandboxed process: %w", err)
-	}
-	defer windows.CloseHandle(process)
-	var token windows.Token
-	if err := windows.OpenProcessToken(process, windows.READ_CONTROL|windows.WRITE_DAC, &token); err != nil {
-		return fmt.Errorf("open the sandboxed process's token: %w", err)
-	}
-	defer token.Close()
-	if err := grantOnHandle(windows.Handle(token), windows.SE_KERNEL_OBJECT, jobSID, windows.TRUSTEE_IS_UNKNOWN, sandboxTokenRights); err != nil {
-		return fmt.Errorf("sandboxed process's token: %w", err)
-	}
-	return nil
+	return &preparedScript{cmd: cmd, cont: cont, cleanup: cleanup}, 0, nil
 }

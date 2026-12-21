@@ -121,7 +121,7 @@ func TestNamesThatControlProgramLoadingAreReserved(t *testing.T) {
 		"cor_profiler_path", "CORECLR_PROFILER", "ComPlus_ETWEnabled", "DOTNET_STARTUP_HOOKS", "APPDOMAIN_MANAGER_ASM",
 		"LD_AUDIT", "DYLD_LIBRARY_PATH", "PYTHONWARNINGS", "PythonHome", "PERL5LIB", "PERLLIB", "RUBYOPT",
 		"NODE_EXTRA_CA_CERTS", "GLIBC_TUNABLES", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "GIT_CONFIG_GLOBAL",
-		"JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "PS4", "SHELLOPTS", "TMPDIR", "ProgramFiles", "APPDATA", "LocalAppData", "USERPROFILE",
+		"JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "PS4", "SHELLOPTS", "SystemTemp", "TMPDIR", "ProgramFiles", "APPDATA", "LocalAppData", "USERPROFILE",
 	} {
 		if err := ValidUserName(name); err == nil {
 			t.Errorf("reserved name accepted: %s", name)

@@ -132,7 +132,7 @@ var userName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // reserved are process controls a script variable must not replace.
 var reserved = map[string]struct{}{
 	"PATH": {}, "PATHEXT": {}, "COMSPEC": {}, "SYSTEMROOT": {}, "WINDIR": {},
-	"TMP": {}, "TEMP": {}, "HOME": {}, "SHELL": {}, "IFS": {}, "USER": {},
+	"TMP": {}, "TEMP": {}, "SYSTEMTEMP": {}, "HOME": {}, "SHELL": {}, "IFS": {}, "USER": {},
 	"LOGNAME": {}, "PWD": {}, "OLDPWD": {}, "SHLVL": {},
 	"LD_PRELOAD": {}, "LD_LIBRARY_PATH": {}, "DYLD_INSERT_LIBRARIES": {},
 	"PYTHONPATH": {}, "PYTHONSTARTUP": {}, "NODE_OPTIONS": {}, "PERL5OPT": {},

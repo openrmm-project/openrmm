@@ -3,9 +3,46 @@ package main
 import (
 	"os/user"
 	"strings"
+	"time"
 
 	"github.com/p1ngu/rmm/internal/models"
 )
+
+const (
+	chatRetryMin = 500 * time.Millisecond
+	chatRetryMax = 30 * time.Second
+	chatStable   = 10 * time.Second // a window that lasted this long was fine
+)
+
+// keepChatOpen opens the chat window and opens it again whenever it ends, until
+// stop: a desktop may take longer than a few retries to become available, and a
+// lost window must not cost the session its chat. open reports whether there is
+// a window, and serve runs it until it is gone. The delay between attempts
+// doubles, except after a window that lasted; an incoming message (retry) skips it.
+func keepChatOpen(stop, retry <-chan struct{}, open func() bool, serve func()) {
+	delay := chatRetryMin
+	for {
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		if open() {
+			opened := time.Now()
+			serve()
+			if time.Since(opened) >= chatStable {
+				delay = chatRetryMin
+			}
+		}
+		select {
+		case <-stop:
+			return
+		case <-time.After(delay):
+		case <-retry:
+		}
+		delay = min(2*delay, chatRetryMax)
+	}
+}
 
 // Chat lines from the console side are queued for the chat window with a
 // prefix that says whose they are, and each window labels and colours a line

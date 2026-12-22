@@ -69,6 +69,11 @@ var (
 	activeBanner   *sessionBanner
 	bannerWndProcP = syscall.NewCallback(bannerWndProc)
 	procLoadCursor = user32.NewProc("LoadCursorW")
+	// The registered class keeps its brush across banner windows.
+	bannerBackground = sync.OnceValue(func() uintptr {
+		brush, _, _ := procCreateSolidBrush.Call(clrBannerBg)
+		return brush
+	})
 )
 
 func openSessionBanner(end func()) *sessionBanner {
@@ -117,7 +122,7 @@ func primaryMonitorOrigin() (x, y, w int32) {
 
 func (b *sessionBanner) create() {
 	hInst, _, _ := procGetModuleH.Call(0)
-	b.brush, _, _ = procCreateSolidBrush.Call(clrBannerBg)
+	b.brush = bannerBackground()
 	b.pen, _, _ = procCreatePen.Call(psSolid, 1, clrBannerBorder)
 	b.font, _, _ = procCreateFont.Call(
 		uintptr(-b.px(12)), 0, 0, 0, 500, 0, 0, 0, 1, 0, 0, 5, 0, // ~12px medium ClearType
@@ -166,10 +171,6 @@ func (b *sessionBanner) create() {
 }
 
 func (b *sessionBanner) cleanupGDI() {
-	if b.brush != 0 {
-		procDeleteObject.Call(b.brush)
-		b.brush = 0
-	}
 	if b.pen != 0 {
 		procDeleteObject.Call(b.pen)
 		b.pen = 0
@@ -251,15 +252,7 @@ func bannerWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		return 0
 	case wmDestroy:
 		if b != nil {
-			if b.font != 0 {
-				procDeleteObject.Call(b.font)
-			}
-			if b.pen != 0 {
-				procDeleteObject.Call(b.pen)
-			}
-			if b.brush != 0 {
-				procDeleteObject.Call(b.brush)
-			}
+			b.cleanupGDI()
 		}
 		procPostQuit.Call(0)
 		return 0

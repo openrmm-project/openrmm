@@ -110,14 +110,14 @@ func showApprovalPrompt(req approvalRequest) string {
 	done := make(chan string, 1)
 	go func() {
 		runtime.LockOSThread()
+		result := models.RemoteConsentDenied
 		defer func() {
 			if r := recover(); r != nil {
 				log.Printf("approval: dialog crashed: %v", r)
-				select {
-				case done <- models.RemoteConsentDenied:
-				default:
-				}
+				result = models.RemoteConsentDenied
 			}
+			// Finish cleanup before another dialog can use activeApproval.
+			done <- result
 		}()
 
 		st := &approvalDialogState{
@@ -160,14 +160,13 @@ func showApprovalPrompt(req approvalRequest) string {
 		wc := wndClassExW{
 			lpfnWndProc:   approvalWndProcP,
 			hInstance:     hInst,
-			hIcon:         hIcon,
+			hIcon:         appIcon(hInst, smCxIcon), // the class outlives the custom icon
 			hbrBackground: chatBgBrush,
 			lpszClassName: className,
 		}
 		wc.cbSize = uint32(unsafe.Sizeof(wc))
 		if atom, _, err := procRegisterClass.Call(uintptr(unsafe.Pointer(&wc))); atom == 0 && err != syscall.Errno(1410) {
 			log.Printf("approval: RegisterClassEx failed: %v", err)
-			done <- models.RemoteConsentDenied
 			return
 		}
 
@@ -189,7 +188,6 @@ func showApprovalPrompt(req approvalRequest) string {
 			style, uintptr(x), uintptr(y), uintptr(outerW), uintptr(outerH), 0, 0, hInst, 0)
 		if hwnd == 0 {
 			log.Printf("approval: CreateWindowEx failed")
-			done <- models.RemoteConsentDenied
 			return
 		}
 		st.hwnd = hwnd
@@ -264,7 +262,7 @@ func showApprovalPrompt(req approvalRequest) string {
 			procDispatchMsg.Call(uintptr(unsafe.Pointer(&m)))
 		}
 		close(cancelStop)
-		done <- st.result
+		result = st.result
 	}()
 
 	return <-done

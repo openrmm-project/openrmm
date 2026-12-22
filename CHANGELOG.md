@@ -83,6 +83,14 @@ tag.
     says what to do with Group Policy Preferences (action *Update*, not
     *Replace*), why a file must be copied rather than moved, and how to read the
     effective policy from the device's inventory.
+  - **The endpoint can turn the native remote desktop off.** With
+    `allow_remote_desktop: false` in `policy.json` (or
+    `set-local-policy.ps1 -DisallowRemoteDesktop`) the device refuses sessions
+    that show and control the desktop and tells the technician why. The default
+    stays on, under every execution policy.
+  - **Reinstalling the agent keeps the endpoint's own policy options.** Both
+    installers carry `-policy-file` and `-script-signing-public-key` over from the
+    existing service.
 
 - **The macOS agents are signed as `io.openrmm.agent`, so an MDM can grant them
   Full Disk Access.** Go's linker left the Intel agent unsigned and signed the
@@ -112,6 +120,16 @@ tag.
 
 ### Changed
 
+- **`sh` and `bash` scripts are passed to the shell as a file, not on its command
+  line ([#349](https://github.com/openrmm-project/openrmm/issues/349)).** Every
+  local user can read a command line. The file is readable by the script's own
+  account only and is removed when the script ends. In such a script `$0` is now
+  the path of that file.
+- **Cancelling a job that was approved but not sent yet is final.** The job ends
+  as failed with "canceled before it was sent to the device" and is not sent when
+  the device connects later.
+- **Activating a policy that runs library scripts also takes `scripts.view`**, as
+  the review shows their code.
 - **Tasks and script checks run library scripts only
   ([#349](https://github.com/openrmm-project/openrmm/issues/349)).** A task
   names its script with `script_id` and a script check with

@@ -6,13 +6,16 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -63,6 +66,10 @@ func newJobSandboxSID() (*windows.SID, error) {
 	return windows.StringToSid(text)
 }
 
+// runSandboxReap is a Unix entrypoint too: on Windows the Job Object ends the
+// whole run.
+func runSandboxReap(string) { runSandboxExec() }
+
 // windowsSandboxBase returns the directory the per-job directories are created
 // in, preparing it first.
 //
@@ -76,7 +83,8 @@ func newJobSandboxSID() (*windows.SID, error) {
 // read and list on itself, which is what the walk needs; each job directory
 // below it carries its own protected ACL, so nothing here exposes a job.
 //
-// A directory somebody else created first is refused rather than trusted.
+// Every user may add folders to ProgramData, so both levels are created and
+// checked one at a time (prepareSandboxFolder).
 func windowsSandboxBase(currentUserSID string) (string, error) {
 	root, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
 	if err != nil || root == "" {
@@ -85,32 +93,10 @@ func windowsSandboxBase(currentUserSID string) (string, error) {
 	if root == "" {
 		return "", fmt.Errorf("cannot locate the ProgramData folder")
 	}
-	base := filepath.Join(root, "OpenRMM", "sandbox")
-	if err := os.MkdirAll(base, 0o700); err != nil {
-		return "", fmt.Errorf("cannot create %s: %w", base, err)
-	}
+	return sandboxBaseIn(root, currentUserSID)
+}
 
-	owner, err := windows.GetNamedSecurityInfo(base, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
-	if err != nil {
-		return "", fmt.Errorf("cannot read the owner of %s: %w", base, err)
-	}
-	ownerSID, _, err := owner.Owner()
-	if err != nil || ownerSID == nil {
-		return "", fmt.Errorf("cannot read the owner of %s: %v", base, err)
-	}
-	trusted := false
-	for _, wk := range []windows.WELL_KNOWN_SID_TYPE{windows.WinLocalSystemSid, windows.WinBuiltinAdministratorsSid} {
-		if sid, err := windows.CreateWellKnownSid(wk); err == nil && ownerSID.Equals(sid) {
-			trusted = true
-		}
-	}
-	if sid, err := windows.StringToSid(currentUserSID); err == nil && ownerSID.Equals(sid) {
-		trusted = true
-	}
-	if !trusted {
-		return "", fmt.Errorf("%s is owned by %s, not by this agent, SYSTEM or Administrators; refusing to use it", base, ownerSID)
-	}
-
+func sandboxBaseIn(root, currentUserSID string) (string, error) {
 	var sddl strings.Builder
 	sddl.WriteString("D:P(A;;FA;;;SY)(A;;FA;;;BA)")
 	if !strings.EqualFold(currentUserSID, "S-1-5-18") && !strings.EqualFold(currentUserSID, "S-1-5-32-544") {
@@ -125,16 +111,95 @@ func windowsSandboxBase(currentUserSID string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("build sandbox base descriptor: %w", err)
 	}
+	dir := root
+	for _, name := range []string{"OpenRMM", "sandbox"} {
+		dir = filepath.Join(dir, name)
+		if err := prepareSandboxFolder(dir, sd, currentUserSID); err != nil {
+			return "", err
+		}
+	}
+	return dir, nil
+}
+
+// errUntrustedFolder is a folder on the way to the job directories that somebody
+// else created, or that is not a folder.
+var errUntrustedFolder = errors.New("not created by this agent, SYSTEM or Administrators")
+
+// prepareSandboxFolder makes dir a real folder of ours with the permissions of
+// sd. The folder is created with them, never opened to others for a moment.
+//
+// One that is already there may have been planted by any local user before the
+// first sandboxed run: a folder of theirs, or a junction that leads the agent,
+// which is SYSTEM, somewhere else. It is moved aside, contents and all, and a
+// new one takes its place, so nobody can turn sandboxed scripts off by creating
+// a folder first. It is refused when it cannot be moved, or when somebody keeps
+// putting it back.
+func prepareSandboxFolder(dir string, sd *windows.SECURITY_DESCRIPTOR, currentUserSID string) error {
+	name, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return err
+	}
+	attributes := windows.SecurityAttributes{SecurityDescriptor: sd}
+	attributes.Length = uint32(unsafe.Sizeof(attributes))
+	for attempt := 0; ; attempt++ {
+		if err := windows.CreateDirectory(name, &attributes); err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			return fmt.Errorf("cannot create %s: %w", dir, err)
+		}
+		runtime.KeepAlive(sd)
+		err := claimSandboxFolder(dir, sd, currentUserSID)
+		if err == nil || !errors.Is(err, errUntrustedFolder) {
+			return err
+		}
+		if attempt == 3 {
+			return err
+		}
+		aside := fmt.Sprintf("%s.refused-%d-%d", dir, time.Now().UnixNano(), attempt)
+		if moveErr := os.Rename(dir, aside); moveErr != nil {
+			return fmt.Errorf("%w; it could not be moved aside: %v", err, moveErr)
+		}
+		log.Printf("security: %v; it was moved to %s", err, aside)
+	}
+}
+
+// claimSandboxFolder checks the folder and sets its permissions through one
+// handle, opened without following a link, so the folder that was checked is
+// the one that is changed.
+func claimSandboxFolder(dir string, sd *windows.SECURITY_DESCRIPTOR, currentUserSID string) error {
+	h, attrs, err := openNoFollow(dir, windows.READ_CONTROL|windows.WRITE_DAC|windows.FILE_READ_ATTRIBUTES)
+	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		// Our own folder never refuses us: somebody closed this one to the agent.
+		return fmt.Errorf("%s refuses this agent: %w", dir, errUntrustedFolder)
+	}
+	if err != nil {
+		return fmt.Errorf("cannot open %s: %w", dir, err)
+	}
+	defer windows.CloseHandle(h)
+	if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || attrs&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+		return fmt.Errorf("%s is a link or a file: %w", dir, errUntrustedFolder)
+	}
+	current, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return fmt.Errorf("cannot read the owner of %s: %w", dir, err)
+	}
+	owner, _, err := current.Owner()
+	if err != nil || owner == nil {
+		return fmt.Errorf("cannot read the owner of %s: %v", dir, err)
+	}
+	if !isPrivilegedWindowsSID(owner) && !strings.EqualFold(owner.String(), currentUserSID) {
+		return fmt.Errorf("%s is owned by %s: %w", dir, owner, errUntrustedFolder)
+	}
+	runtime.KeepAlive(current)
 	dacl, _, err := sd.DACL()
 	if err != nil {
-		return "", fmt.Errorf("read sandbox base DACL: %w", err)
+		return fmt.Errorf("read sandbox base DACL: %w", err)
 	}
-	if err := windows.SetNamedSecurityInfo(base, windows.SE_FILE_OBJECT,
+	if err := windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT,
 		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
 		nil, nil, dacl, nil); err != nil {
-		return "", fmt.Errorf("apply sandbox base ACL: %w", err)
+		return fmt.Errorf("apply sandbox base ACL to %s: %w", dir, err)
 	}
-	return base, nil
+	runtime.KeepAlive(sd)
+	return nil
 }
 
 // lockWindowsSandboxDir sets a protected DACL granting full control only to
@@ -194,7 +259,11 @@ func createWindowsSandboxToken(jobSID *windows.SID) (windows.Token, string, erro
 		return 0, "", fmt.Errorf("OpenProcessToken: %w", err)
 	}
 	defer cur.Close()
+	return restrictSandboxToken(cur, jobSID)
+}
 
+// restrictSandboxToken derives the sandbox token from cur.
+func restrictSandboxToken(cur windows.Token, jobSID *windows.SID) (windows.Token, string, error) {
 	tu, err := cur.GetTokenUser()
 	if err != nil {
 		return 0, "", fmt.Errorf("GetTokenUser: %w", err)

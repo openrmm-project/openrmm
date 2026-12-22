@@ -123,6 +123,10 @@ func main() {
 		runSandboxExec()
 		return
 	}
+	if len(os.Args) == 3 && os.Args[1] == sandboxReapArg {
+		runSandboxReap(os.Args[2])
+		return
+	}
 	wsURL := flag.String("server", envOr("RMM_SERVER_WS", "ws://localhost:8080/ws/agent"), "server agent WebSocket URL")
 	enroll := flag.String("enroll-token", os.Getenv("RMM_ENROLL_TOKEN"), "one-time enrollment token (used only with -enroll-only)")
 	statePath := flag.String("state", envOr("RMM_AGENT_STATE", "agent-state.json"), "path to the agent identity file")
@@ -1447,10 +1451,10 @@ func runScriptSpec(ctx context.Context, spec scriptSpec) (int, string, string) {
 				return 2, "", "cmd scripts cannot receive variables; use powershell"
 			}
 			cmd = exec.CommandContext(ctx, "cmd", "/C", script)
-		case "sh":
-			cmd = exec.CommandContext(ctx, "sh", "-c", script)
-		case "bash":
-			cmd = exec.CommandContext(ctx, "bash", "-c", script)
+		case "sh", "bash":
+			argv, rmStage := elevatedShellArgs(shell, script)
+			cleanup = rmStage
+			cmd = exec.CommandContext(ctx, shell, argv...)
 		case "python":
 			interpreter, args, err := pythonInterpreter()
 			if err != nil {

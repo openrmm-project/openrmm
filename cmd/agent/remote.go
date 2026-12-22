@@ -42,7 +42,7 @@ func (a *agent) startRemoteSession(rs protocol.RemoteStartMsg) {
 	}
 	allowFiles, refusal := a.sessionFileTransfer(rs)
 	if refusal != nil {
-		log.Printf("remote: file session %s refused: %v", rs.SessionID, refusal)
+		log.Printf("remote: session %s refused: %v", rs.SessionID, refusal)
 		a.reportRemoteFailure(rs, refusal.Error())
 		return
 	}
@@ -117,11 +117,15 @@ func (a *agent) startRemoteSession(rs protocol.RemoteStartMsg) {
 //     technician is told as the terminal user is;
 //   - a desktop session goes on, without the file transfer inside it.
 //
-// Watching and controlling the desktop stay outside the policy.
+// A desktop session itself is refused only by allow_remote_desktop=false.
 func (a *agent) sessionFileTransfer(rs protocol.RemoteStartMsg) (allow bool, refusal error) {
-	err := a.effectiveLocalPolicy().allowFileTransfer()
+	pol := a.effectiveLocalPolicy()
+	err := pol.allowFileTransfer()
 	if rs.Kind == protocol.RemoteKindFiles {
 		return err == nil, err
+	}
+	if refusal := pol.allowRemoteDesktop(); refusal != nil {
+		return false, refusal
 	}
 	if err != nil {
 		log.Printf("remote: session %s goes without file transfer: %v", rs.SessionID, err)

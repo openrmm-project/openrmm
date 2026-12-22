@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/p1ngu/rmm/internal/scriptvars"
 )
@@ -213,7 +214,8 @@ func VerifyScriptSignature(p ScriptSignaturePayload, sigText string, keys []ed25
 // ValidateSignedRunInputs checks runtime job parameters and variables against
 // the cryptographically verified declarations in p, so a compromised server
 // cannot smuggle undeclared variables or out-of-policy parameter values into a
-// signed script.
+// signed script, nor leave one out: a script that runs with a variable its
+// author counted on missing can do something else than what was signed.
 func ValidateSignedRunInputs(p ScriptSignaturePayload, params map[string]string, vars map[string]string) error {
 	declaredParams := make(map[string]ScriptParamDef, len(p.Params))
 	for _, def := range p.Params {
@@ -237,12 +239,22 @@ func ValidateSignedRunInputs(p ScriptSignaturePayload, params map[string]string,
 	for _, name := range p.Variables {
 		declaredVars[name] = true
 	}
-	for name := range vars {
+	for name, value := range vars {
 		if scriptvars.IsBuiltin(name) {
+			// The author did not declare these, so nothing signed says what they
+			// may hold: they stay what the server documents, one short line.
+			if utf8.RuneCountInString(value) > scriptvars.MaxCheckOutputVar || strings.ContainsAny(value, "\x00\r\n") {
+				return fmt.Errorf("variable %q is not one line of at most %d characters", name, scriptvars.MaxCheckOutputVar)
+			}
 			continue
 		}
 		if !declaredVars[name] {
 			return fmt.Errorf("undeclared script variable %q for signed script", name)
+		}
+	}
+	for _, name := range p.Variables {
+		if _, ok := vars[name]; !ok {
+			return fmt.Errorf("missing variable %q for signed script", name)
 		}
 	}
 	return nil

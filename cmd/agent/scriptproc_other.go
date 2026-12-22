@@ -35,6 +35,8 @@ func (g *groupContainment) release() {
 
 func (*groupContainment) resourceBounded() bool { return false }
 
+func (*groupContainment) endsWholeTree() bool { return false }
+
 // containScriptWith puts the script in its own process group and kills the
 // group when the run's context ends (a timeout or an operator's cancel).
 func containScriptWith(cmd *exec.Cmd, _ scriptLimits, strict bool) (containment, error) {

@@ -212,6 +212,26 @@ function Get-PreviousServer($Service) {
     return $null
 }
 
+# The local policy and the script signing keys are the endpoint administrator's
+# (docs/26), not this command's. When they are given as options of the service
+# they live only in its command line, which this installer replaces: it reads
+# them first and writes them back. Dropping them without a word would leave the
+# endpoint accepting what its administrator had refused.
+function Get-KeptServiceOptions([string]$PathName) {
+    $kept = @()
+    foreach ($option in @('-policy-file', '-script-signing-public-key')) {
+        if (-not $PathName -or -not $PathName.Contains($option)) { continue }
+        $pattern = '(?:^|\s)"?-?' + [regex]::Escape($option) + '(?:"?\s+|=)(?:"([^"]+)"|([^"\s]+))'
+        $m = [regex]::Match($PathName, $pattern)
+        $value = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
+        if (-not $m.Success -or -not $value -or $value.StartsWith('-')) {
+            throw "The rmm-agent service sets $option in a form this installer cannot read. Nothing was changed. Correct or remove it (sc.exe qc rmm-agent shows it), then run this command again."
+        }
+        $kept += @($option, $value)
+    }
+    return $kept
+}
+
 # What the agent wrote to agent.log while this installer waited, so a failed
 # install names its reason. The agent holds the file open, hence the sharing.
 function Show-AgentLog {
@@ -306,7 +326,9 @@ function Get-AgentPolicyFileProblem {
     if (-not (Test-Path -LiteralPath $Path)) { return $null }
     $trusted = @('S-1-5-18', 'S-1-5-32-544',
         'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
-    $write = [Security.AccessControl.FileSystemRights](
+    # As numbers: an entry may carry the generic rights (GENERIC_ALL 0x10000000,
+    # GENERIC_WRITE 0x40000000), which FileSystemRights has no names for.
+    $write = 0x10000000 -bor 0x40000000 -bor [int](
         [Security.AccessControl.FileSystemRights]::WriteData -bor
         [Security.AccessControl.FileSystemRights]::AppendData -bor
         [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
@@ -315,12 +337,15 @@ function Get-AgentPolicyFileProblem {
         [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
         [Security.AccessControl.FileSystemRights]::TakeOwnership)
     try {
+        if ((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            return 'a link'
+        }
         $acl = Get-Acl -LiteralPath $Path
         $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
         if ($trusted -notcontains $owner) { return "owned by $owner" }
         foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
             if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
-            if (($rule.FileSystemRights -band $write) -eq 0) { continue }
+            if (([int]$rule.FileSystemRights -band $write) -eq 0) { continue }
             if ($trusted -notcontains $rule.IdentityReference.Value) {
                 return "writable by $($rule.IdentityReference.Value)"
             }
@@ -551,6 +576,10 @@ try {
         }
     }
 
+    $keptOptions = @()
+    if ($existingService) { $keptOptions = @(Get-KeptServiceOptions $existingService.PathName) }
+    if ($keptOptions.Count) { Write-Host "Keeping this computer's own local policy options." }
+
     Write-Host 'Installing agent transactionally...'
     $transactionStarted = $true
     if ($existingService) {
@@ -605,7 +634,7 @@ try {
 
     Remove-Item -Force -ErrorAction SilentlyContinue $Health
     if (Test-Path $AgentLog) { $agentLogStart = (Get-Item $AgentLog).Length }
-    $installArgs = @('-server', "$Ws/ws/agent", '-state', $State, '-health-file', $Health) + $securityArgs
+    $installArgs = @('-server', "$Ws/ws/agent", '-state', $State, '-health-file', $Health) + $securityArgs + $keptOptions
     if ($serviceExisted) {
         $newServicePath = ConvertTo-ServiceCommand -Executable $Exe -Arguments $installArgs
         & sc.exe config rmm-agent binPath= $newServicePath | Out-Null

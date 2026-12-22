@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"runtime"
@@ -15,6 +16,10 @@ const (
 	// child-only kernel restrictions (PR_SET_NO_NEW_PRIVS, setrlimit) right
 	// before replacing itself with the target shell via execve.
 	sandboxExecArg = "-sandbox-exec"
+	// sandboxReapArg is the internal self-exec entrypoint of the helper that ends
+	// what a finished sandboxed run left behind on Unix (sandbox_reap_unix.go).
+	// The run's user id follows it.
+	sandboxReapArg = "-sandbox-reap"
 
 	// envSandboxUser makes every sandboxed run on a Unix device use one named
 	// unprivileged account. Unset, each run gets an identity of its own, so
@@ -57,8 +62,31 @@ func writeTempScriptInDir(dir, script, extension string) (string, func(), error)
 	return f.Name(), cleanup, nil
 }
 
+// stagesShellScripts reports whether sh and bash get their script as a file. On
+// Unix every user can read the command line of every process, so a script passed
+// with -c is readable, with whatever is written in it, by any other script or
+// user while it runs. On Windows a command line is not public, and bash there
+// may be one that does not understand a Windows path.
+func stagesShellScripts() bool { return runtime.GOOS != "windows" }
+
+// elevatedShellArgs is how an elevated sh or bash script is passed: as a file
+// only the agent's own account can read. The script still runs when the file
+// cannot be written, because a full disk is one of the things such scripts are
+// sent to fix; the log says that its text was visible to other local users.
+func elevatedShellArgs(shell, script string) ([]string, func()) {
+	if !stagesShellScripts() {
+		return []string{"-c", script}, func() {}
+	}
+	path, cleanup, err := writeTempScript(script, ".sh")
+	if err != nil {
+		log.Printf("cannot write the %s script to a temporary file, passing it on the command line, where local users can read it: %v", shell, err)
+		return []string{"-c", script}, func() {}
+	}
+	return []string{path}, cleanup
+}
+
 // resolveShellCommand resolves the executable path and argv for a script shell,
-// staging Python scripts inside tempDir.
+// staging Python scripts, and on Unix sh and bash scripts, inside tempDir.
 func resolveShellCommand(shell, script, tempDir string, extraEnvLen int) (binPath string, argv []string, stagedPath string, cleanup func(), exitCode int, err error) {
 	cleanup = func() {}
 	switch shell {
@@ -77,18 +105,19 @@ func resolveShellCommand(shell, script, tempDir string, extraEnvLen int) (binPat
 			return "", nil, "", cleanup, exitNoInterpreter, err
 		}
 		return p, []string{"cmd", "/C", script}, "", cleanup, 0, nil
-	case "sh":
-		p, err := exec.LookPath("sh")
+	case "sh", "bash":
+		p, err := exec.LookPath(shell)
 		if err != nil {
 			return "", nil, "", cleanup, exitNoInterpreter, err
 		}
-		return p, []string{"sh", "-c", script}, "", cleanup, 0, nil
-	case "bash":
-		p, err := exec.LookPath("bash")
-		if err != nil {
-			return "", nil, "", cleanup, exitNoInterpreter, err
+		if !stagesShellScripts() {
+			return p, []string{shell, "-c", script}, "", cleanup, 0, nil
 		}
-		return p, []string{"bash", "-c", script}, "", cleanup, 0, nil
+		path, rm, err := writeTempScriptInDir(tempDir, script, ".sh")
+		if err != nil {
+			return "", nil, "", cleanup, 2, fmt.Errorf("cannot stage the script: %w", err)
+		}
+		return p, []string{shell, path}, path, rm, 0, nil
 	case "python":
 		interpreter, args, err := pythonInterpreter()
 		if err != nil {

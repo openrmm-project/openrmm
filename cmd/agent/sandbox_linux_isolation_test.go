@@ -67,6 +67,18 @@ func TestNonEmptyCapabilitySetNamesTheOffender(t *testing.T) {
 			t.Errorf("%s with a capability: got (%q, %v)", line, name, bad)
 		}
 	}
+	// A set that is missing or blank was not read, so it is not known to be
+	// empty. Only the ambient one may be absent, on an old kernel.
+	for _, line := range []string{"CapInh", "CapPrm", "CapEff"} {
+		for _, status := range []string{strings.Replace(empty, line+":\t0000000000000000\n", "", 1), strings.Replace(empty, line+":\t0000000000000000", line+":\t", 1)} {
+			if name, bad := nonEmptyCapabilitySet(status); !bad || name != line {
+				t.Errorf("%s unreadable: got (%q, %v)", line, name, bad)
+			}
+		}
+	}
+	if name, bad := nonEmptyCapabilitySet(strings.Replace(empty, "CapAmb:\t0000000000000000\n", "", 1)); bad {
+		t.Errorf("a kernel without ambient capabilities was reported as %s", name)
+	}
 }
 
 func TestCPUMaxValueIsAShareOfThePeriod(t *testing.T) {

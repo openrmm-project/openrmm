@@ -46,8 +46,11 @@ type localPolicy struct {
 	// SandboxReadOnlyRoot makes every sandboxed run's filesystem read-only
 	// except for its own directory (Linux only).
 	SandboxReadOnlyRoot bool
-	Source              string
-	LoadError           string
+	// RemoteDesktopOff refuses sessions that show and control the desktop
+	// (allow_remote_desktop=false).
+	RemoteDesktopOff bool
+	Source           string
+	LoadError        string
 }
 
 type localPolicyFile struct {
@@ -58,6 +61,7 @@ type localPolicyFile struct {
 	SandboxNetwork             string   `json:"sandbox_network"`
 	SandboxConstrainedLanguage bool     `json:"sandbox_constrained_language"`
 	SandboxReadOnlyRoot        bool     `json:"sandbox_readonly_root"`
+	AllowRemoteDesktop         *bool    `json:"allow_remote_desktop"`
 }
 
 func defaultLocalPolicy() localPolicy {
@@ -124,7 +128,7 @@ func loadLocalPolicy(path string, explicit bool, extraKeysRaw string) localPolic
 		return pol
 	}
 
-	_, err := os.Lstat(path)
+	f, err := openPolicyFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) && !explicit {
 			pol := defaultLocalPolicy()
@@ -135,16 +139,7 @@ func loadLocalPolicy(path string, explicit bool, extraKeysRaw string) localPolic
 			pol.ScriptSigningKeys = keys
 			return pol
 		}
-		return failClosedLocalPolicy(path, fmt.Sprintf("cannot inspect policy file: %v", err))
-	}
-
-	if err := verifyPolicyFileSafety(path); err != nil {
-		return failClosedLocalPolicy(path, fmt.Sprintf("unsafe policy file permissions/ownership: %v", err))
-	}
-
-	f, err := os.Open(path)
-	if err != nil {
-		return failClosedLocalPolicy(path, fmt.Sprintf("cannot read policy file: %v", err))
+		return failClosedLocalPolicy(path, fmt.Sprintf("cannot use policy file: %v", err))
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxPolicyFileBytes+1))
 	_ = f.Close()
@@ -155,6 +150,9 @@ func loadLocalPolicy(path string, explicit bool, extraKeysRaw string) localPolic
 		return failClosedLocalPolicy(path, "policy file exceeds maximum size (64 KiB)")
 	}
 
+	if err := policyFieldsHaveValues(raw); err != nil {
+		return failClosedLocalPolicy(path, fmt.Sprintf("invalid policy JSON: %v", err))
+	}
 	var parsed localPolicyFile
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -202,8 +200,29 @@ func loadLocalPolicy(path string, explicit bool, extraKeysRaw string) localPolic
 		SandboxNetwork:             sandboxNet,
 		SandboxConstrainedLanguage: parsed.SandboxConstrainedLanguage,
 		SandboxReadOnlyRoot:        parsed.SandboxReadOnlyRoot,
+		RemoteDesktopOff:           parsed.AllowRemoteDesktop != nil && !*parsed.AllowRemoteDesktop,
 		Source:                     path,
 	}
+}
+
+// policyFieldsHaveValues refuses a policy that is not an object, and a field
+// that is there without a value. The JSON decoder reads null, and an empty
+// string, as if the field had been left out, and a field left out has the
+// permissive default: a template nobody filled in would turn the policy off.
+func policyFieldsHaveValues(raw []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&fields); err != nil {
+		return err
+	}
+	if fields == nil {
+		return errors.New("the policy must be an object")
+	}
+	for name, value := range fields {
+		if text := string(value); text == "null" || text == `""` {
+			return fmt.Errorf("%s has no value", name)
+		}
+	}
+	return nil
 }
 
 // readOnlyRootFor reports whether a run in this mode gets a read-only
@@ -311,13 +330,26 @@ func (p localPolicy) allowTerminal() error {
 // desktop session, may open on this endpoint. The sidecar reads and writes as
 // SYSTEM or root, so putting a file in a system folder is running elevated code
 // by another name; it follows the terminal: only PolicyFull allows it. Viewing
-// and controlling the desktop stay outside this policy.
+// and controlling the desktop have a field of their own (allowRemoteDesktop).
 func (p localPolicy) allowFileTransfer() error {
 	if p.LoadError != "" {
 		return fmt.Errorf("refused by local endpoint policy (fail-closed): %s", p.LoadError)
 	}
 	if p.ExecutionPolicy != PolicyFull {
 		return fmt.Errorf("refused by local endpoint policy (%s): file transfer sessions are disabled on this device", p.ExecutionPolicy)
+	}
+	return nil
+}
+
+// allowRemoteDesktop reports whether a session that shows and controls the
+// desktop may open. No execution policy closes it, because people use it to help
+// whoever sits at the device, but whoever controls a desktop can start programs
+// there, so an endpoint can turn it off with allow_remote_desktop=false. A
+// policy that failed to load does not: it already refuses everything that runs
+// with the agent's rights, and the desktop is then the way left to repair it.
+func (p localPolicy) allowRemoteDesktop() error {
+	if p.RemoteDesktopOff {
+		return errors.New("refused by local endpoint policy (allow_remote_desktop=false): remote desktop sessions are disabled on this device")
 	}
 	return nil
 }
@@ -371,6 +403,9 @@ func (p localPolicy) inventorySummary() map[string]any {
 	}
 	if p.SandboxReadOnlyRoot {
 		out["sandbox_readonly_root"] = true
+	}
+	if p.RemoteDesktopOff {
+		out["allow_remote_desktop"] = false
 	}
 	if p.LoadError != "" {
 		out["fail_closed"] = true

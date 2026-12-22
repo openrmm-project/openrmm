@@ -24,9 +24,10 @@
   It can be pushed from Intune or a Group Policy startup script, or run by hand,
   on machines that already have the agent and on machines that do not yet: the
   agent directory is created with the same restrictive permissions the installer
-  uses. It refuses to write into an existing directory that someone other than
-  SYSTEM and Administrators can write to. Run elevated. Idempotent: running it again with the same arguments leaves
-  the same file. Use -Remove to delete the file (the agent returns to `full`).
+  uses. It refuses to write into an existing directory that is a link, that
+  someone other than SYSTEM and Administrators owns, or that they can write to.
+  Run elevated. Idempotent: running it again with the same arguments leaves the
+  same file. Use -Remove to delete the file (the agent returns to `full`).
 
   Examples:
     .\set-local-policy.ps1 -Mode sandbox_only
@@ -59,6 +60,10 @@ param(
     [Parameter(ParameterSetName = 'Set')]
     [switch]$ConstrainedLanguage,
 
+    # Refuse remote sessions that show and control the desktop.
+    [Parameter(ParameterSetName = 'Set')]
+    [switch]$DisallowRemoteDesktop,
+
     # Delete the policy file instead of writing one.
     [Parameter(ParameterSetName = 'Remove', Mandatory = $true)]
     [switch]$Remove,
@@ -79,12 +84,16 @@ $TrustedInstallerSid = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271
 $TrustedSids = @($SystemSid.Value, $AdminsSid.Value, $TrustedInstallerSid)
 
 # What counts as write access to the agent: the rights its own check looks for.
-$WriteRights = [Security.AccessControl.FileSystemRights](
+# As numbers: an entry may carry the generic rights (GENERIC_ALL 0x10000000,
+# GENERIC_WRITE 0x40000000), which FileSystemRights has no names for. The right
+# to delete what a directory holds matters on a directory only.
+$WriteRights = 0x10000000 -bor 0x40000000 -bor [int](
     [Security.AccessControl.FileSystemRights]::WriteData -bor
     [Security.AccessControl.FileSystemRights]::AppendData -bor
     [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
     [Security.AccessControl.FileSystemRights]::WriteAttributes -bor
     [Security.AccessControl.FileSystemRights]::Delete -bor
+    [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
     [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
     [Security.AccessControl.FileSystemRights]::TakeOwnership)
 
@@ -128,15 +137,19 @@ function Set-PolicyAcl {
 
 # $null when the agent would accept it, otherwise what it would object to.
 function Get-PolicyProblem {
-    param([string]$Target, [bool]$CheckOwner)
-    $acl = Get-Acl -LiteralPath $Target
-    if ($CheckOwner) {
-        $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
-        if ($TrustedSids -notcontains $owner) { return "owned by $owner" }
+    param([string]$Target)
+    if ((Get-Item -LiteralPath $Target -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        return 'a link'
     }
+    $acl = Get-Acl -LiteralPath $Target
+    # Whoever owns it can give themselves any right on it.
+    $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($TrustedSids -notcontains $owner) { return "owned by $owner" }
     foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
         if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
-        if (($rule.FileSystemRights -band $WriteRights) -eq 0) { continue }
+        # About what is created below it, not about the directory itself.
+        if ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
+        if (([int]$rule.FileSystemRights -band $WriteRights) -eq 0) { continue }
         if ($TrustedSids -notcontains $rule.IdentityReference.Value) {
             return "writable by $($rule.IdentityReference.Value)"
         }
@@ -191,6 +204,7 @@ try {
     if ($DisallowAdhocScripts) { $policy['allow_adhoc_scripts'] = $false }
     if ($keys.Count -gt 0) { $policy['script_signing_public_keys'] = @($keys) }
     if ($ConstrainedLanguage) { $policy['sandbox_constrained_language'] = $true }
+    if ($DisallowRemoteDesktop) { $policy['allow_remote_desktop'] = $false }
     $json = ($policy | ConvertTo-Json -Depth 4) + "`n"
 
     if (-not (Test-Path -LiteralPath $dir)) {
@@ -201,7 +215,7 @@ try {
         # Someone who can write to the directory can swap the new file for their
         # own between the checks below and the replace, and the script would then
         # make that file look trusted. So it does not write into such a directory.
-        $dirProblem = Get-PolicyProblem -Target $dir -CheckOwner $false
+        $dirProblem = Get-PolicyProblem -Target $dir
         if ($dirProblem) {
             throw "$dir is $dirProblem, so the policy file could be swapped while it is written; run the agent installer (it restricts that directory) or fix the permissions, then run this again"
         }
@@ -211,7 +225,7 @@ try {
     $tmp = Join-Path $dir ('policy.' + [Guid]::NewGuid().ToString('N') + '.tmp')
     [IO.File]::WriteAllText($tmp, $json, (New-Object Text.UTF8Encoding($false)))
     Set-PolicyAcl -Target $tmp -IsDirectory $false
-    $problem = Get-PolicyProblem -Target $tmp -CheckOwner $true
+    $problem = Get-PolicyProblem -Target $tmp
     if ($problem) { throw "the new file would be $problem, which the agent refuses" }
 
     if ($existing) {
@@ -229,7 +243,7 @@ try {
     }
     $tmp = $null
     Set-PolicyAcl -Target $Path -IsDirectory $false
-    $problem = Get-PolicyProblem -Target $Path -CheckOwner $true
+    $problem = Get-PolicyProblem -Target $Path
     if ($problem) { throw "the policy file is $problem, which the agent refuses" }
 
     Log "wrote the policy (execution_policy: $($policy['execution_policy']))"

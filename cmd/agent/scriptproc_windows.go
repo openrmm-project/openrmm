@@ -197,6 +197,9 @@ func (c *jobContainment) attach(p *os.Process) error {
 
 func (c *jobContainment) resourceBounded() bool { return true }
 
+// endsWholeTree: the job allows no breakaway and dies with its handle.
+func (*jobContainment) endsWholeTree() bool { return true }
+
 // release closes the job. For elevated scripts kill-on-close is cleared first
 // so helpers left running on purpose survive normal exit; for sandboxed scripts
 // kill-on-close stays active so no orphan background process can outlive the

@@ -134,9 +134,16 @@ func TestValidateSignedRunInputs(t *testing.T) {
 	// Legitimate control: declared params match schema; declared user var + built-in RMM_* var allowed.
 	if err := ValidateSignedRunInputs(p,
 		map[string]string{"service": "nginx", "unit": "worker_01"},
-		map[string]string{"API_ENDPOINT": "https://example.invalid", "RMM_AGENT_ID": "a1"},
+		map[string]string{"API_ENDPOINT": "https://example.invalid", "RMM_AGENT_ID": "a1", "RMM_SITE_NAME": "", "RMM_CHECK_OUTPUT": strings.Repeat("é", 1024)},
 	); err != nil {
 		t.Fatalf("valid signed run inputs rejected: %v", err)
+	}
+	endpoint := func(more ...string) map[string]string {
+		vars := map[string]string{"API_ENDPOINT": "ok"}
+		for i := 0; i+1 < len(more); i += 2 {
+			vars[more[i]] = more[i+1]
+		}
+		return vars
 	}
 
 	// Security regressions: out-of-policy params, undeclared params, missing params, control chars, undeclared vars.
@@ -148,22 +155,42 @@ func TestValidateSignedRunInputs(t *testing.T) {
 		{
 			name:   "enum_bypass",
 			params: map[string]string{"service": "sshd", "unit": "worker_01"},
+			vars:   endpoint(),
 		},
 		{
 			name:   "pattern_bypass",
 			params: map[string]string{"service": "nginx", "unit": "worker;rm -rf /"},
+			vars:   endpoint(),
 		},
 		{
 			name:   "undeclared_param",
 			params: map[string]string{"service": "nginx", "unit": "worker_01", "extra": "x"},
+			vars:   endpoint(),
 		},
 		{
 			name:   "missing_required_param",
 			params: map[string]string{"service": "nginx"},
+			vars:   endpoint(),
 		},
 		{
 			name:   "control_char_in_param",
 			params: map[string]string{"service": "nginx", "unit": "worker\n01"},
+			vars:   endpoint(),
+		},
+		{
+			name:   "missing_declared_var",
+			params: map[string]string{"service": "nginx", "unit": "worker_01"},
+			vars:   map[string]string{"RMM_AGENT_ID": "a1"},
+		},
+		{
+			name:   "builtin_too_long",
+			params: map[string]string{"service": "nginx", "unit": "worker_01"},
+			vars:   endpoint("RMM_CHECK_OUTPUT", strings.Repeat("x", 1025)),
+		},
+		{
+			name:   "builtin_with_a_line_break",
+			params: map[string]string{"service": "nginx", "unit": "worker_01"},
+			vars:   endpoint("RMM_CHECK_NAME", "disk\nrm -rf /"),
 		},
 		{
 			name:   "undeclared_user_var",

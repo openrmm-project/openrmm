@@ -10,10 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"os"
 	"os/exec"
 	"os/user"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -68,13 +70,17 @@ type sandboxAccount struct {
 // privileges, so a UID needs no account behind it: one is drawn from a range
 // the system leaves unassigned, used by this run alone, and never root.
 const (
-	sandboxIDMin uint32 = 0x70000000
+	//
+	// The range starts above the ids that SSSD and winbind hand to directory
+	// accounts by default (up to 2000200000). The agent is built without cgo and
+	// sees only local accounts, so it could not tell one of those is taken.
+	sandboxIDMin uint32 = 0x78000000
 	sandboxIDMax uint32 = 0x7FFEFFFF // inclusive; above it systemd reserves ids
 	// sandboxWorkerName is what USER and LOGNAME read in a run that has no
 	// account of its own.
 	sandboxWorkerName = "openrmm-sandbox"
 	// sandboxIDAttempts bounds the search for a free id. The range holds some
-	// 268 million, so one attempt nearly always succeeds.
+	// 134 million, so one attempt nearly always succeeds.
 	sandboxIDAttempts = 32
 )
 
@@ -186,7 +192,8 @@ func unixIDToInt(id uint32) (int, error) {
 	return int(id), nil
 }
 
-// chownToAccount hands path to the sandbox account.
+// chownToAccount hands path to the sandbox account. A symbolic link is never
+// followed: the change would land on whatever the link names.
 func chownToAccount(path string, acc *sandboxAccount) error {
 	uid, err := unixIDToInt(acc.uid)
 	if err != nil {
@@ -196,7 +203,7 @@ func chownToAccount(path string, acc *sandboxAccount) error {
 	if err != nil {
 		return err
 	}
-	return os.Chown(path, uid, gid)
+	return os.Lchown(path, uid, gid)
 }
 
 // parseUnixID parses a passwd uid/gid string into uint32. macOS records
@@ -271,10 +278,12 @@ func prepareSandboxedRun(ctx context.Context, spec scriptSpec) (*preparedScript,
 	dropping := os.Geteuid() == 0
 	var acc *sandboxAccount
 	releaseID := func() {}
+	ownIdentity := false
 	if dropping {
 		var err error
 		acc, err = lookupSandboxAccount()
 		if err == nil && acc == nil {
+			ownIdentity = true
 			acc, releaseID, err = allocateSandboxIdentity()
 		}
 		if err != nil {
@@ -291,12 +300,6 @@ func prepareSandboxedRun(ctx context.Context, spec scriptSpec) (*preparedScript,
 		cleanupDir()
 		return nil, -1, fmt.Errorf("cannot lock sandbox temp directory: %w", err)
 	}
-	if acc != nil {
-		if err := chownToAccount(jobDir, acc); err != nil {
-			cleanupDir()
-			return nil, -1, fmt.Errorf("cannot assign sandbox temp directory ownership: %w", err)
-		}
-	}
 
 	binPath, argv, stagedPath, rmStage, code, err := resolveShellCommand(spec.Shell, spec.Script, jobDir, len(spec.Env))
 	if err != nil {
@@ -308,6 +311,17 @@ func prepareSandboxedRun(ctx context.Context, spec scriptSpec) (*preparedScript,
 			rmStage()
 			cleanupDir()
 			return nil, -1, fmt.Errorf("cannot assign staged script ownership: %w", err)
+		}
+	}
+	// The directory changes hands last, with everything the agent puts in it
+	// already there. From here on its new owner may replace any name in it, and
+	// that owner can be an account with processes of its own
+	// (RMM_SANDBOX_USER), so nothing below writes in it as root.
+	if acc != nil {
+		if err := chownToAccount(jobDir, acc); err != nil {
+			rmStage()
+			cleanupDir()
+			return nil, -1, fmt.Errorf("cannot assign sandbox temp directory ownership: %w", err)
 		}
 	}
 
@@ -416,6 +430,14 @@ func prepareSandboxedRun(ctx context.Context, spec scriptSpec) (*preparedScript,
 			_ = cfgWrite.Close()
 		}
 		cont.release()
+		if started && ownIdentity && !cont.endsWholeTree() {
+			// Processes left behind keep the id: giving it to another run would
+			// give them that run's files and memory.
+			if err := endSandboxIdentity(acc.uid); err != nil {
+				log.Printf("a sandboxed script left processes running that could not be stopped: %v", err)
+				releaseID = func() {}
+			}
+		}
 		rmStage()
 		cleanupDir()
 	}
@@ -431,6 +453,9 @@ func prepareSandboxedRun(ctx context.Context, spec scriptSpec) (*preparedScript,
 // (Linux) and fallback setrlimits, close the config pipe, and exec the target
 // shell in-place.
 func runSandboxExec() {
+	// Capabilities, ids and the exec itself are per thread, and all of them
+	// have to be this one's, from the first step to the last.
+	runtime.LockOSThread()
 	die := func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, "sandboxed execution failed: "+format+"\n", args...)
 		os.Exit(126)

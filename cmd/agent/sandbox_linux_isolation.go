@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -45,10 +44,9 @@ func applyReadOnlyRootNamespace(cmd *exec.Cmd) error {
 }
 
 // applyHelperIsolation runs inside the -sandbox-exec helper, before it executes
-// the script. It pins the goroutine to its thread first: capabilities, ids and
-// the exec itself are per thread, and all of them have to be this one's.
+// the script, on the thread runSandboxExec pinned: capabilities, ids and the
+// exec itself are per thread, and all of them have to be this one's.
 func applyHelperIsolation(cfg sandboxExecConfig) error {
-	runtime.LockOSThread()
 	if cfg.ReadOnlyRoot {
 		if os.Geteuid() != 0 {
 			return errors.New("a read-only root needs the helper to start as root")
@@ -233,12 +231,21 @@ func dropAllPrivileges(id sandboxIdentity) error {
 	}
 	// Changing user empties the permitted and effective sets but not the
 	// inheritable one; write all three empty.
+	if err := clearCapabilities(); err != nil {
+		return err
+	}
+	return verifyUnprivileged(uid, gid)
+}
+
+// clearCapabilities empties the effective, permitted and inheritable sets of
+// the calling thread.
+func clearCapabilities() error {
 	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
 	var data [2]unix.CapUserData
 	if err := unix.Capset(&hdr, &data[0]); err != nil {
 		return fmt.Errorf("cannot clear the capabilities: %w", err)
 	}
-	return verifyUnprivileged(uid, gid)
+	return nil
 }
 
 // verifyUnprivileged proves the helper is the account and nothing more.
@@ -255,7 +262,8 @@ func verifyUnprivileged(uid, gid int) error {
 	if err := unix.Setresuid(0, 0, 0); err == nil {
 		return errors.New("the helper can still become root")
 	}
-	raw, err := os.ReadFile("/proc/self/status")
+	// This thread's, not the first thread's, which /proc/self names.
+	raw, err := os.ReadFile("/proc/thread-self/status")
 	if err != nil {
 		return fmt.Errorf("cannot read the capability sets: %w", err)
 	}
@@ -267,9 +275,12 @@ func verifyUnprivileged(uid, gid int) error {
 
 // nonEmptyCapabilitySet reports the first of the effective, permitted,
 // inheritable and ambient capability sets in a /proc/<pid>/status text that
-// holds anything. The bounding set is left out on purpose: it only limits what
-// a later exec could gain, and with no_new_privs and no root it gains nothing.
+// holds anything, or that the text does not have: a set that cannot be read is
+// not an empty one. The ambient set may be missing, on a kernel before 4.3. The
+// bounding set is left out on purpose: it only limits what a later exec could
+// gain, and with no_new_privs and no root it gains nothing.
 func nonEmptyCapabilitySet(status string) (string, bool) {
+	seen := map[string]bool{}
 	for _, line := range strings.Split(status, "\n") {
 		name, value, ok := strings.Cut(line, ":")
 		if !ok {
@@ -277,9 +288,16 @@ func nonEmptyCapabilitySet(status string) (string, bool) {
 		}
 		switch name {
 		case "CapInh", "CapPrm", "CapEff", "CapAmb":
-			if strings.Trim(strings.TrimSpace(value), "0") != "" {
+			value = strings.TrimSpace(value)
+			if strings.Trim(value, "0") != "" {
 				return name, true
 			}
+			seen[name] = value != ""
+		}
+	}
+	for _, name := range []string{"CapInh", "CapPrm", "CapEff"} {
+		if !seen[name] {
+			return name, true
 		}
 	}
 	return "", false

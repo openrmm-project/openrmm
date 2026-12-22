@@ -140,7 +140,7 @@ jobs:
         run: |
           go test -c -o /tmp/openrmm-agent.test ./cmd/agent
           cd cmd/agent
-          sudo /tmp/openrmm-agent.test -test.run 'Sandbox' -test.count=1 -test.v -test.timeout 10m
+          sudo /tmp/openrmm-agent.test -test.run 'Sandbox|PolicyFile' -test.count=1 -test.v -test.timeout 10m
       # The same on Windows, where the installed agent is NT AUTHORITY\SYSTEM and
       # the runner's account is an administrator. A scheduled task is how a
       # script gets to run as SYSTEM without PsExec; the task writes its output
@@ -158,7 +158,7 @@ jobs:
           @(
             '@echo off',
             "cd /d `"$pkg`"",
-            "`"$dir\agent.test.exe`" -test.run Sandbox -test.count=1 -test.v -test.timeout 10m > `"$dir\out.txt`" 2>&1",
+            "`"$dir\agent.test.exe`" -test.run `"Sandbox|PolicyFile`" -test.count=1 -test.v -test.timeout 10m > `"$dir\out.txt`" 2>&1",
             "echo %ERRORLEVEL% > `"$dir\exit.txt`""
           ) | Set-Content -Path "$dir\run.cmd" -Encoding ascii
           $task = 'OpenRMMSandboxTestsAsSystem'

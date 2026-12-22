@@ -18,6 +18,22 @@ function Get-InstallerFunctionText([string]$Name) {
 }
 . ([scriptblock]::Create((Get-InstallerFunctionText 'Set-AgentDirectoryAcl')))
 . ([scriptblock]::Create((Get-InstallerFunctionText 'Get-AgentPolicyFileProblem')))
+. ([scriptblock]::Create((Get-InstallerFunctionText 'Get-KeptServiceOptions')))
+
+# A reinstall keeps the options that hold the endpoint's own policy, in every
+# form a service command line may have them, and adds none that were not there.
+$exe = '"C:\ProgramData\rmm-agent\rmm-agent.exe" "-server" "wss://rmm.example.com/ws/agent"'
+foreach ($case in @(
+    @{ Line = $exe; Want = '' },
+    @{ Line = "$exe `"-policy-file`" `"C:\End point\policy.json`" `"-health-file`" `"C:\x`""; Want = '-policy-file|C:\End point\policy.json' },
+    @{ Line = "$exe -policy-file C:\p.json -script-signing-public-key AAAA+/=,BBBB"; Want = '-policy-file|C:\p.json|-script-signing-public-key|AAAA+/=,BBBB' },
+    @{ Line = "$exe --policy-file=C:\p.json"; Want = '-policy-file|C:\p.json' })) {
+    $got = @(Get-KeptServiceOptions $case.Line) -join '|'
+    if ($got -ne $case.Want) { throw "Kept options of $($case.Line): expected '$($case.Want)', got '$got'" }
+}
+$unreadable = $false
+try { Get-KeptServiceOptions "$exe -policy-file" | Out-Null } catch { $unreadable = $true }
+if (-not $unreadable) { throw 'An option without a value was dropped without a word' }
 
 $users = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-545')
 $system = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')

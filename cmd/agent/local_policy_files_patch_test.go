@@ -120,6 +120,41 @@ func TestSessionFileTransferFollowsTheLocalPolicy(t *testing.T) {
 	}
 }
 
+// Only allow_remote_desktop=false refuses a desktop session, under any execution
+// policy, and it leaves file sessions to the execution policy.
+func TestDesktopSessionIsRefusedOnlyWhenThePolicySaysSo(t *testing.T) {
+	desktop := protocol.RemoteStartMsg{SessionID: "d", Kind: protocol.RemoteKindDesktop}
+	files := protocol.RemoteStartMsg{SessionID: "f", Kind: protocol.RemoteKindFiles}
+	with := func(policy string) *agent {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "policy.json")
+		if err := os.WriteFile(path, []byte(policy), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return &agent{policyPath: path, policyExplicit: true}
+	}
+	for _, mode := range []string{PolicyFull, PolicySandboxOnly, PolicySignedElevatedOnly, PolicyReadOnly} {
+		off := with(`{"execution_policy":"` + mode + `","allow_remote_desktop":false}`)
+		if allow, err := off.sessionFileTransfer(desktop); allow || err == nil || !strings.Contains(err.Error(), "allow_remote_desktop=false") {
+			t.Errorf("%s with the desktop off: %v, %v", mode, allow, err)
+		}
+		if got := off.effectiveLocalPolicy().inventorySummary()["allow_remote_desktop"]; got != false {
+			t.Errorf("%s: the inventory does not report the desktop as off: %v", mode, got)
+		}
+		on := with(`{"execution_policy":"` + mode + `","allow_remote_desktop":true}`)
+		if _, err := on.sessionFileTransfer(desktop); err != nil {
+			t.Errorf("%s with the desktop on: %v", mode, err)
+		}
+	}
+	if allow, err := with(`{"allow_remote_desktop":false}`).sessionFileTransfer(files); !allow || err != nil {
+		t.Errorf("a file session under full: %v, %v", allow, err)
+	}
+	// The desktop is the way left to repair a policy that cannot be read.
+	if _, err := with(`{not json`).sessionFileTransfer(desktop); err != nil {
+		t.Errorf("a policy that failed to load refused the desktop: %v", err)
+	}
+}
+
 // A refused file session reaches the technician as a notice with the reason,
 // the way a failed sidecar does, and never starts the sidecar.
 func TestStartRemoteSessionRefusesAFileSessionUnderTheLocalPolicy(t *testing.T) {

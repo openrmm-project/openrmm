@@ -5,112 +5,78 @@ package main
 import (
 	"fmt"
 	"os"
-	"runtime"
-	"syscall"
-	"unsafe"
+	"path/filepath"
 
 	"golang.org/x/sys/windows"
 )
 
-const (
-	windowsPolicyWriteMask = windows.FILE_WRITE_DATA |
-		windows.FILE_APPEND_DATA |
-		windows.FILE_WRITE_EA |
-		windows.FILE_WRITE_ATTRIBUTES |
-		windows.DELETE |
-		windows.WRITE_DAC |
-		windows.WRITE_OWNER |
-		windows.GENERIC_WRITE |
-		windows.GENERIC_ALL
-
-	trustedInstallerSIDText = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
-)
-
-var procGetAce = sandboxAdvapi32.NewProc("GetAce")
-
-type winACLHeader struct {
-	AclRevision byte
-	Sbz1        byte
-	AclSize     uint16
-	AceCount    uint16
-	Sbz2        uint16
-}
-
-type winAccessAllowedACE struct {
-	AceType  byte
-	AceFlags byte
-	AceSize  uint16
-	Mask     uint32
-	SidStart uint32
-}
-
-// verifyPolicyFileSafety ensures policy.json on Windows is a regular file (not
-// a reparse point/symlink) and, when the agent runs as LocalSystem, is owned
-// by SYSTEM or Administrators with no non-privileged write ACEs.
-func verifyPolicyFileSafety(path string) error {
-	info, err := os.Lstat(path)
+// openPolicyFile opens policy.json for reading after making sure that no
+// unprivileged local user or sandboxed script could have written it. The checks
+// are made on the open file, and that is the file that is read, so nothing can
+// be put in its place in between.
+//
+// When the agent runs as LocalSystem, the file must belong to SYSTEM,
+// Administrators or TrustedInstaller with no write entry for anybody else, and
+// nobody else may be able to move it, or a directory above it, out of the way:
+// a missing file means the default policy. None of them may be a link.
+func openPolicyFile(path string) (*os.File, error) {
+	h, attrs, err := openNoFollow(path, windows.GENERIC_READ)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+	if err := verifyOpenPolicyFile(h, attrs, path); err != nil {
+		windows.CloseHandle(h)
+		return nil, err
+	}
+	return os.NewFile(uintptr(h), path), nil
+}
+
+func verifyOpenPolicyFile(h windows.Handle, attrs uint32, path string) error {
+	if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return fmt.Errorf("policy file %s must not be a reparse point", path)
+	}
+	if attrs&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
 		return fmt.Errorf("policy file %s must be a regular file", path)
 	}
-	if attr, ok := info.Sys().(*syscall.Win32FileAttributeData); ok {
-		if attr.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-			return fmt.Errorf("policy file %s must not be a reparse point", path)
-		}
+	if kind, err := windows.GetFileType(h); err != nil || kind != windows.FILE_TYPE_DISK {
+		return fmt.Errorf("policy file %s must be a regular file", path)
 	}
 	if !runningAsLocalSystem() {
 		return nil
 	}
-	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
-		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err := onlyPrivilegedMay(h, windowsFileWriteMask); err != nil {
+		return fmt.Errorf("policy file %s %w", path, err)
+	}
+	abs, err := filepath.Abs(path)
 	if err != nil {
-		return fmt.Errorf("read security descriptor of %s: %w", path, err)
+		return err
 	}
-	owner, _, err := sd.Owner()
-	if err != nil || owner == nil {
-		return fmt.Errorf("cannot verify owner of %s", path)
-	}
-	if !isPrivilegedWindowsSID(owner) {
-		return fmt.Errorf("policy file %s is owned by %s; must be owned by SYSTEM or Administrators", path, owner.String())
-	}
-	dacl, defaulted, err := sd.DACL()
-	if err != nil || dacl == nil {
-		_ = defaulted
-		return fmt.Errorf("policy file %s has no DACL", path)
-	}
-	hdr := (*winACLHeader)(unsafe.Pointer(dacl))
-	for i := uint16(0); i < hdr.AceCount; i++ {
-		var ace *winAccessAllowedACE
-		r, _, callErr := procGetAce.Call(uintptr(unsafe.Pointer(dacl)), uintptr(i), uintptr(unsafe.Pointer(&ace)))
-		if r == 0 || ace == nil {
-			runtime.KeepAlive(sd)
-			return fmt.Errorf("inspect DACL entry %d of %s: %w", i, path, callErr)
+	for dir := filepath.Dir(abs); ; dir = filepath.Dir(dir) {
+		root := dir == filepath.Dir(dir)
+		if err := verifyPolicyDirectory(dir, root); err != nil {
+			return fmt.Errorf("policy directory %s %w", dir, err)
 		}
-		const accessAllowedAceType = 0
-		if ace.AceType != accessAllowedAceType {
-			continue
-		}
-		if ace.Mask&windowsPolicyWriteMask == 0 {
-			continue
-		}
-		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
-		if !isPrivilegedWindowsSID(sid) {
-			runtime.KeepAlive(sd)
-			return fmt.Errorf("policy file %s grants write access to non-privileged SID %s", path, sid.String())
+		if root {
+			return nil
 		}
 	}
-	runtime.KeepAlive(sd)
-	return nil
 }
 
-func isPrivilegedWindowsSID(sid *windows.SID) bool {
-	if sid == nil {
-		return false
+// verifyPolicyDirectory checks one directory above the policy file. The root of
+// a volume cannot be renamed or deleted, and some volumes grant Modify on it to
+// every user, so the right to delete it says nothing there.
+func verifyPolicyDirectory(dir string, root bool) error {
+	h, attrs, err := openNoFollow(dir, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES)
+	if err != nil {
+		return fmt.Errorf("cannot be inspected: %w", err)
 	}
-	if sid.IsWellKnown(windows.WinLocalSystemSid) || sid.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
-		return true
+	defer windows.CloseHandle(h)
+	if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return fmt.Errorf("must not be a reparse point; point the agent at the real path with -policy-file")
 	}
-	return sid.String() == trustedInstallerSIDText
+	mask := uint32(windowsDirSwapMask)
+	if root {
+		mask &^= windows.DELETE
+	}
+	return onlyPrivilegedMay(h, mask)
 }

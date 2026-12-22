@@ -181,6 +181,8 @@ func (g *linuxGroupContainment) release() {
 
 func (*linuxGroupContainment) resourceBounded() bool { return false }
 
+func (*linuxGroupContainment) endsWholeTree() bool { return false }
+
 // newJob creates the cgroup of one run with its limits and opens it.
 func (h *cgroupHost) newJob(base string, limits scriptLimits) (string, *os.File, error) {
 	h.mu.Lock()
@@ -289,6 +291,9 @@ func (c *cgroupContainment) attach(p *os.Process) error {
 
 func (c *cgroupContainment) resourceBounded() bool { return c.host.pids && c.host.memory }
 
+// endsWholeTree: a process cannot leave a cgroup that only root may write to.
+func (*cgroupContainment) endsWholeTree() bool { return true }
+
 // release closes the cgroup and removes it when nothing is left in it.
 // Elevated scripts may leave intentional helpers behind on normal exit; for
 // strict (sandboxed) runs, every remaining process in the cgroup is killed on
@@ -313,7 +318,13 @@ func killCgroup(dir string) {
 		return
 	}
 	// A kernel before 5.14 has no cgroup.kill: signal the members until none
-	// is left. A process that forks while we read is caught by the next pass.
+	// is left. They are frozen first, so that none of them forks faster than
+	// the passes below; a frozen process still dies of SIGKILL. A process that
+	// forks before the freeze takes hold is caught by the next pass.
+	freeze := filepath.Join(dir, "cgroup.freeze")
+	if os.WriteFile(freeze, []byte("1"), 0o644) == nil {
+		defer func() { _ = os.WriteFile(freeze, []byte("0"), 0o644) }()
+	}
 	for range 50 {
 		raw, err := os.ReadFile(filepath.Join(dir, "cgroup.procs"))
 		pids := strings.Fields(string(raw))

@@ -139,6 +139,10 @@ type containment interface {
 	// resourceBounded reports whether kernel-level per-tree process and memory
 	// limits (cgroup v2 or Windows Job Object) are active for this run.
 	resourceBounded() bool
+	// endsWholeTree reports whether release of a sandboxed run ends every
+	// process it started, wherever that process moved to. A process group does
+	// not: a child leaves it with setsid.
+	endsWholeTree() bool
 }
 
 // noContainment is a run with nothing to hold it: a system without a
@@ -148,6 +152,7 @@ type noContainment struct{}
 func (noContainment) attach(*os.Process) error { return nil }
 func (noContainment) release()                 {}
 func (noContainment) resourceBounded() bool    { return false }
+func (noContainment) endsWholeTree() bool      { return false }
 
 // containScript prepares cmd, before it starts, to run inside the limits of
 // this machine. When strict is true (sandboxed scripts), failing to attach

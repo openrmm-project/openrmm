@@ -239,6 +239,12 @@ func TestLoadLocalPolicyFailClosedAndValid(t *testing.T) {
 		`{"execution_policy":"yolo"}`,
 		`{"execution_policy":"sandbox_only","sandbox_network":"bridge"}`,
 		`{"execution_policy":"signed_elevated_only","script_signing_public_key":"bad-key"}`,
+		// A field without a value would fall back to the permissive default.
+		`null`,
+		`{"execution_policy":null}`,
+		`{"execution_policy":""}`,
+		`{"execution_policy":"sandbox_only","allow_adhoc_scripts":null}`,
+		`["execution_policy"]`,
 	}
 	for i, bad := range badPayloads {
 		f := filepath.Join(dir, "bad-"+string(rune('a'+i))+".json")
@@ -252,6 +258,15 @@ func TestLoadLocalPolicyFailClosedAndValid(t *testing.T) {
 		if err := got.allowTerminal(); err == nil {
 			t.Errorf("fail-closed policy %s allowed terminal", bad)
 		}
+	}
+
+	// Control: an empty object sets nothing, which is a policy all the same.
+	empty := filepath.Join(dir, "empty.json")
+	if err := os.WriteFile(empty, []byte(" {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadLocalPolicy(empty, true, ""); got.LoadError != "" || got.ExecutionPolicy != PolicyFull || !got.AllowAdhocScripts {
+		t.Fatalf("an empty policy object: %+v", got)
 	}
 
 	// Symlink policy file must be refused (fail closed).

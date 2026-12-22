@@ -8,9 +8,11 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 
@@ -50,72 +52,101 @@ Write-Output ("FILE=" + (Get-Content -LiteralPath $f))`,
 	}
 }
 
+// startHeldRun starts a sandboxed cmd that waits for a line on an input that
+// stays open, and returns its process id and a check that it still runs. prepare,
+// if given, may change the run before it starts.
+func startHeldRun(t *testing.T, ctx context.Context, prepare func(*preparedScript)) (pid int, mustRun func(when string)) {
+	t.Helper()
+	in, hold, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { hold.Close(); in.Close() })
+	run, _, err := prepareSandboxedRun(ctx, scriptSpec{Shell: "cmd", Script: "set /p x=", Mode: protocol.ExecSandboxed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(run.cleanup)
+	if prepare != nil {
+		prepare(run)
+	}
+	run.cmd.Stdin = in
+	if err := run.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = run.cmd.Process.Kill()
+		_ = run.cmd.Wait()
+	})
+	if err := run.cont.attach(run.cmd.Process); err != nil {
+		t.Fatal(err)
+	}
+	process, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(run.cmd.Process.Pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { windows.CloseHandle(process) })
+	return run.cmd.Process.Pid, func(when string) {
+		t.Helper()
+		if ev, _ := windows.WaitForSingleObject(process, 0); ev != uint32(windows.WAIT_TIMEOUT) {
+			var code uint32
+			_ = windows.GetExitCodeProcess(process, &code)
+			t.Fatalf("the held run was no longer running %s (exit code %#x)", when, code)
+		}
+	}
+}
+
 // Two runs at the same time share the agent's user and the fixed restricting
 // SIDs. Neither may open or end the other's process.
 func TestSandboxedWindowsRunsCannotOpenOneAnother(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	// The first run waits for a line on an input that stays open.
-	in, hold, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer hold.Close()
-	defer in.Close()
-	first, _, err := prepareSandboxedRun(ctx, scriptSpec{Shell: "cmd", Script: "set /p x=", Mode: protocol.ExecSandboxed})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer first.cleanup()
-	first.cmd.Stdin = in
-	if err := first.cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		_ = first.cmd.Process.Kill()
-		_ = first.cmd.Wait()
-	}()
-	if err := first.cont.attach(first.cmd.Process); err != nil {
-		t.Fatal(err)
-	}
-	pid := first.cmd.Process.Pid
-	process, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer windows.CloseHandle(process)
-	mustRun := func(when string) {
-		t.Helper()
-		if ev, _ := windows.WaitForSingleObject(process, 0); ev != uint32(windows.WAIT_TIMEOUT) {
-			var code uint32
-			_ = windows.GetExitCodeProcess(process, &code)
-			t.Fatalf("the first run was no longer running %s (exit code %#x)", when, code)
+	other, otherMustRun := startHeldRun(t, ctx, nil)
+	// The control: a run whose objects admit RESTRICTED, which every sandboxed
+	// run carries. The same calls must reach it, or the other refusal proves
+	// nothing.
+	shared, sharedMustRun := startHeldRun(t, ctx, func(run *preparedScript) {
+		user, err := windows.GetCurrentProcessToken().GetTokenUser()
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
+		sd, err := windows.SecurityDescriptorFromString("D:(A;;GA;;;SY)(A;;GA;;;RC)(A;;GA;;;" + user.User.Sid.String() + ")")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dacl, _, err := sd.DACL()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tdd := struct{ DefaultDacl *windows.ACL }{DefaultDacl: dacl}
+		if err := windows.SetTokenInformation(windows.Token(run.cmd.SysProcAttr.Token), windows.TokenDefaultDacl,
+			(*byte)(unsafe.Pointer(&tdd)), uint32(unsafe.Sizeof(tdd))); err != nil {
+			t.Fatal(err)
+		}
+		runtime.KeepAlive(sd)
+	})
 	time.Sleep(time.Second)
-	mustRun("before the second one started")
+	otherMustRun("before the probe started")
+	sharedMustRun("before the probe started")
 
-	// OWN is the control: the same calls work on a process of the run itself,
-	// a PowerShell that outlives the probe.
 	code, stdout, stderr := runScriptSpec(ctx, scriptSpec{
 		Shell: "powershell",
 		Script: fmt.Sprintf(`function probe($name, $id) {
   try { $null = [System.Diagnostics.Process]::GetProcessById($id).get_Handle(); Write-Output ($name + "_OPEN=ALLOWED") } catch { Write-Output ($name + "_OPEN=DENIED " + $_.Exception.Message) }
   try { Stop-Process -Id $id -Force -ErrorAction Stop; Write-Output ($name + "_KILL=ALLOWED") } catch { Write-Output ($name + "_KILL=DENIED " + $_.Exception.Message) }
 }
-$own = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 120' -NoNewWindow -PassThru
-probe 'OWN' $own.Id
-probe 'OTHER' %d`, pid),
+probe 'SHARED' %d
+probe 'OTHER' %d`, shared, other),
 		Mode: protocol.ExecSandboxed,
 	})
-	t.Logf("second run: %s", stdout)
-	if code != 0 || !strings.Contains(stdout, "OWN_OPEN=ALLOWED") || !strings.Contains(stdout, "OWN_KILL=ALLOWED") {
-		t.Fatalf("the run cannot open its own child: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	t.Logf("probe: %s", stdout)
+	if code != 0 || !strings.Contains(stdout, "SHARED_OPEN=ALLOWED") || !strings.Contains(stdout, "SHARED_KILL=ALLOWED") {
+		t.Fatalf("the probe does not reach a process that admits it: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 	if !strings.Contains(stdout, "OTHER_OPEN=DENIED") || !strings.Contains(stdout, "OTHER_KILL=DENIED") {
 		t.Errorf("a sandboxed run opened another run's process: stdout=%q stderr=%q", stdout, stderr)
 	}
-	mustRun("after the second one ended")
+	otherMustRun("after the probe ended")
 }
 
 // A sandboxed run on Windows keeps the network, whoever the agent runs as. The

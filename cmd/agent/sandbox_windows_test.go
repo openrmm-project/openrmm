@@ -168,7 +168,7 @@ func TestSandboxedWindowsConstrainedLanguageAndOrphanKill(t *testing.T) {
 	// is terminated when the Job Object closes on exit.
 	code, stdout, stderr = runScriptSpec(ctx, scriptSpec{
 		Shell: "powershell",
-		Script: `$p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 120' -WindowStyle Hidden -PassThru
+		Script: `$p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 120' -NoNewWindow -PassThru
 Start-Sleep -Seconds 1
 if ($p.HasExited) { Write-Output ('EXITED ' + $p.ExitCode) } else { Write-Output $p.Id }`,
 		Mode: protocol.ExecSandboxed,

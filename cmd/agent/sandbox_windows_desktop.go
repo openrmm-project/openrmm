@@ -30,6 +30,11 @@ import (
 // do not include hooks, journalling, writing to other threads' windows,
 // switching desktops or the clipboard, and a Low Integrity process cannot send
 // window messages to the higher integrity windows there in any case.
+//
+// Windows shares that station among the services that run as LocalSystem
+// without a desktop of their own, so the rights stay at what a script needs. A
+// program that opens a console or a window of its own needs more and does not
+// start: in PowerShell, Start-Process needs -NoNewWindow.
 var (
 	sandboxUser32                 = windows.NewLazySystemDLL("user32.dll")
 	procGetProcessWindowStation   = sandboxUser32.NewProc("GetProcessWindowStation")

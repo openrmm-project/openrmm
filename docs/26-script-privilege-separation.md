@@ -203,10 +203,11 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
     not to `RESTRICTED`, which every sandboxed run carries. One run cannot open,
     read or end the process of another.
   - When the agent runs as `LocalSystem`, grants `RESTRICTED` the rights a
-    process needs to start on the agent's own window station and desktop, which
-    otherwise admit only `SYSTEM` and `Administrators`. They do not include
-    hooks, the clipboard, switching desktops or writing to other windows. If the
-    grant fails, the script does not run.
+    process needs to start on the window station and desktop the agent runs on,
+    which otherwise admit only `SYSTEM` and `Administrators`. Windows shares
+    them among the services that run as `LocalSystem`, so the rights do not
+    include hooks, the clipboard, switching desktops or writing to other
+    windows. If the grant fails, the script does not run.
 - **Opt-in PowerShell `ConstrainedLanguageMode` (`constrained_language: true`):**
   the agent puts `$ExecutionContext.SessionState.LanguageMode =
   'ConstrainedLanguage'` in front of the script, so the mode applies from its
@@ -432,6 +433,11 @@ script signature** panel (or call `PUT /api/scripts/{id}/signature` with
   empty network namespace, and `sandbox_readonly_root` (`policy.json` only)
   gives it a read-only filesystem. On Windows and macOS the request is refused
   rather than ignored.
+- **A sandboxed Windows script cannot open a console or a window of its own**
+  when the agent runs as `SYSTEM`, as the installed service does. A program
+  started that way ends at once with `0xC0000142`. Programs the script calls
+  directly work, and so does `Start-Process` with `-NoNewWindow`; without it,
+  `Start-Process` opens a new console.
 - **A signature authenticates content, not the decision to run it.** A
   signature proves the key holder approved that exact script, mode, parameters
   and variable names. It does not stop whoever controls the server from asking a

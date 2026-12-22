@@ -302,3 +302,41 @@ test('RemoteViewer arms approvalPendingRef before WebSocket open and cleans up c
   const closeHead = devicesSrc.slice(closeIdx, closeIdx + 400);
   assert.ok(closeHead.indexOf('stopChatPoll();') < closeHead.indexOf('if (identityRejected || approvalTerminalRef.current)'));
 });
+
+test('ApprovalRequiredIcon renders shield icon with hover tooltip instead of text badge', async () => {
+  const code = rmm2Src.slice(
+    rmm2Src.indexOf('function ApprovalRequiredIcon('),
+    rmm2Src.indexOf('function RemoteApprovalProposalsPanel('),
+  );
+  const sandbox = {
+    React: {
+      createElement(type, props, ...children) {
+        return typeof type === 'function' ? type({ ...props, children }) : { type, props: props || {}, children };
+      },
+    },
+    t: (k) => (k === 'approval.badgeRequired' ? 'Approval required for remote sessions' : k),
+    tEnum: (p, v) => (v === 'client' ? 'from client' : `${p}.${v}`),
+    Icon: 'Icon',
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(transformSync(code, { loader: 'jsx' }).code, sandbox);
+
+  const direct = sandbox.ApprovalRequiredIcon({ size: 13 });
+  assert.equal(direct.type, 'span');
+  assert.equal(direct.props.role, 'img');
+  assert.equal(direct.props.title, 'Approval required for remote sessions');
+  assert.equal(direct.props['aria-label'], 'Approval required for remote sessions');
+  assert.equal(direct.children[0].type, 'Icon');
+  assert.equal(direct.children[0].props.name, 'shield');
+  assert.equal(direct.children[0].props.size, 13);
+
+  const inherited = sandbox.ApprovalRequiredIcon({ size: 14, source: 'client' });
+  assert.equal(inherited.props.title, 'Approval required for remote sessions (from client)');
+  assert.equal(inherited.props['aria-label'], 'Approval required for remote sessions (from client)');
+
+  // Verify no inline text badge remains using t('approval.badgeRequired') directly in screens-rmm2.jsx.
+  const withoutIconDef = rmm2Src.slice(rmm2Src.indexOf('function RemoteApprovalProposalsPanel('));
+  assert.doesNotMatch(withoutIconDef, /approval\.badgeRequired/);
+  assert.match(withoutIconDef, /<ApprovalRequiredIcon size=\{13\} \/>/);
+  assert.match(withoutIconDef, /<ApprovalRequiredIcon size=\{14\} source=\{site\.remote_approval_required == null \? 'client' : null\} \/>/);
+});

@@ -2467,7 +2467,7 @@
   'approval.notRequired': 'Não exigir',
   'approval.inheritRequired': 'Herdar (Exigir)',
   'approval.inheritOff': 'Herdar (Desativado)',
-  'approval.badgeRequired': 'Exige aprovação',
+  'approval.badgeRequired': 'Aprovação necessária para sessões remotas',
   'approval.saved': 'Aprovação de acesso remoto atualizada',
   'approval.source.client': 'do cliente',
   'approval.source.site': 'do site',

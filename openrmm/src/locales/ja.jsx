@@ -2461,7 +2461,7 @@
   'approval.notRequired': '不要',
   'approval.inheritRequired': '継承（承認必須）',
   'approval.inheritOff': '継承（オフ）',
-  'approval.badgeRequired': '承認必須',
+  'approval.badgeRequired': 'リモートセッションには承認が必要です',
   'approval.saved': 'リモートアクセス承認設定を更新しました',
   'approval.source.client': '顧客設定より',
   'approval.source.site': 'サイト設定より',

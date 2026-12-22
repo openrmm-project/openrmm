@@ -2474,7 +2474,7 @@
   'approval.notRequired': 'Not required',
   'approval.inheritRequired': 'Inherit (Required)',
   'approval.inheritOff': 'Inherit (Off)',
-  'approval.badgeRequired': 'Approval required',
+  'approval.badgeRequired': 'Approval required for remote sessions',
   'approval.saved': 'Remote access approval updated',
   'approval.source.client': 'from client',
   'approval.source.site': 'from site',

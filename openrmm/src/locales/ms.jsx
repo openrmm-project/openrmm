@@ -2406,7 +2406,7 @@
   'approval.notRequired': 'Tidak diperlukan',
   'approval.inheritRequired': 'Warisi (Diperlukan)',
   'approval.inheritOff': 'Warisi (Dimatikan)',
-  'approval.badgeRequired': 'Perlu kelulusan',
+  'approval.badgeRequired': 'Kelulusan diperlukan untuk sesi jauh',
   'approval.saved': 'Kelulusan akses jauh dikemas kini',
   'approval.source.client': 'daripada klien',
   'approval.source.site': 'daripada tapak',

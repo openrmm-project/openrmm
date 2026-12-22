@@ -2432,7 +2432,7 @@
   'approval.notRequired': 'Не требуется',
   'approval.inheritRequired': 'Наследовать (Требуется)',
   'approval.inheritOff': 'Наследовать (Выкл.)',
-  'approval.badgeRequired': 'Требуется согласие',
+  'approval.badgeRequired': 'Для удалённых сеансов требуется подтверждение',
   'approval.saved': 'Настройка подтверждения удалённого доступа обновлена',
   'approval.source.client': 'от клиента',
   'approval.source.site': 'от площадки',

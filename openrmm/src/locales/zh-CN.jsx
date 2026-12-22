@@ -2461,7 +2461,7 @@
   'approval.notRequired': '不需要',
   'approval.inheritRequired': '继承（需要审批）',
   'approval.inheritOff': '继承（关闭）',
-  'approval.badgeRequired': '需审批',
+  'approval.badgeRequired': '远程会话需要审批',
   'approval.saved': '远程访问审批设置已更新',
   'approval.source.client': '继承自客户',
   'approval.source.site': '继承自站点',

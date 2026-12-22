@@ -2406,7 +2406,7 @@
   'approval.notRequired': '필요 없음',
   'approval.inheritRequired': '상속 (필수)',
   'approval.inheritOff': '상속 (꺼짐)',
-  'approval.badgeRequired': '승인 필요',
+  'approval.badgeRequired': '원격 세션에 승인이 필요합니다',
   'approval.saved': '원격 접속 승인 설정이 업데이트되었습니다',
   'approval.source.client': '고객사 상속',
   'approval.source.site': '사이트 상속',

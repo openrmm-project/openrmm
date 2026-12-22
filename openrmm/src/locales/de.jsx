@@ -2461,7 +2461,7 @@
   'approval.notRequired': 'Nicht erforderlich',
   'approval.inheritRequired': 'Vererben (Erforderlich)',
   'approval.inheritOff': 'Vererben (Aus)',
-  'approval.badgeRequired': 'Genehmigung erforderlich',
+  'approval.badgeRequired': 'Genehmigung für Remotesitzungen erforderlich',
   'approval.saved': 'Fernzugriffs-Genehmigung aktualisiert',
   'approval.source.client': 'vom Kunden',
   'approval.source.site': 'vom Standort',

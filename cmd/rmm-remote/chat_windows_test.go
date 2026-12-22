@@ -190,3 +190,9 @@ func TestChatRetriesBeforeFirstMessage(t *testing.T) {
 		t.Fatal("chat did not retry automatically")
 	}
 }
+
+func TestU16StripsEmbeddedNul(t *testing.T) {
+	if p := u16("hello\x00world"); p == nil {
+		t.Fatal("u16 returned nil on embedded NUL")
+	}
+}

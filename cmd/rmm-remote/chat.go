@@ -23,24 +23,47 @@ const (
 	chatHeaderTag    = "Remote support"
 )
 
+const (
+	maxChatMessageRunes = 2000
+	maxChatInputRunes   = 1000
+)
+
+// boundChatText strips embedded NULs (which break Win32 UTF-16 conversion) and
+// bounds incoming/local chat text so a peer cannot force multi-MiB UI wraps or
+// allocations inside the native endpoint window.
+func boundChatText(s string) string {
+	s = strings.ReplaceAll(s, "\x00", "")
+	if len(s) <= maxChatMessageRunes {
+		return s
+	}
+	n := 0
+	for i := range s {
+		if n == maxChatMessageRunes {
+			return s[:i]
+		}
+		n++
+	}
+	return s
+}
+
 // chatLine is a line from the console side as the chat window queues it. A
 // guest's line — carried over by the server from the guest's own session
 // (internal/api/api_guest_chat.go) — is shown under the guest's name and kept
 // on one line, so it cannot start a line that seems to be someone else's.
 func chatLine(from, name, text string) string {
 	if from != "guest" {
-		return "Tech: " + text
+		return "Tech: " + boundChatText(text)
 	}
 	return chatGuestPrefix + guestChatText(name, text)
 }
 
 // guestChatText is a guest's line as the window shows it: "<name> (guest): …".
 func guestChatText(name, text string) string {
-	label := oneLine(name)
+	label := oneLine(boundChatText(name))
 	if label == "" {
 		label = "?"
 	}
-	return label + " (guest): " + oneLine(text)
+	return label + " (guest): " + oneLine(boundChatText(text))
 }
 
 // guestJoinedNotice is the session notice the chat shows when a guest the

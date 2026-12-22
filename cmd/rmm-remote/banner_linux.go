@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"time"
 )
 
 const (
@@ -46,15 +47,20 @@ type bannerLinux struct {
 }
 
 func newBannerLinux(display, authPath string, end func()) *bannerLinux {
-	conn, dnum, err := dialDisplayVerified(display, allowedXServerUIDs()...)
+	return newBannerLinuxServer(xServer{display: display, auth: authPath}, allowedXServerUIDs(), end)
+}
+
+func newBannerLinuxServer(s xServer, allowedUIDs []uint32, end func()) *bannerLinux {
+	conn, dnum, err := dialDisplayVerifiedPeer(s.display, s.pid, allowedUIDs...)
 	if err != nil {
 		return nil
 	}
-	name, data := authFromFile(authPath, dnum)
+	name, data := authFromFileVerified(s.auth, dnum, s.uid, s.uid != 0)
 	b := &bannerLinux{conn: conn, end: end, w: linuxBannerW, h: linuxBannerH}
 	if end != nil {
 		b.w, b.h = linuxBannerEndW, linuxBannerEndH
 	}
+	_ = conn.SetDeadline(time.Now().Add(x11SetupTimeout))
 	if !b.handshake(name, data) {
 		conn.Close()
 		return nil
@@ -65,6 +71,7 @@ func newBannerLinux(display, authPath string, end func()) *bannerLinux {
 	wmState := b.internAtom("_NET_WM_STATE")
 	above := b.internAtom("_NET_WM_STATE_ABOVE")
 	shapeOp := b.queryExtension("SHAPE")
+	_ = conn.SetDeadline(time.Time{})
 
 	b.font = b.newXID()
 	b.openFont(b.font, "fixed")

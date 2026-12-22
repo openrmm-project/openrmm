@@ -21,7 +21,8 @@ const (
 	// MaxPendingRemoteApprovalProposals bounds the total open AI/MCP proposal
 	// queue across all proposers.
 	MaxPendingRemoteApprovalProposals = 500
-	remoteApprovalProposalLockID      = int64(0x524d4d5f52415050) // "RMM_RAPP"
+	remoteApprovalProposalLockID  = int64(0x524d4d5f52415050) // "RMM_RAPP"
+	remoteApprovalHierarchyLockID = int64(0x524d4d5f52414849) // "RMM_RAHI"
 )
 
 // ErrTooManyProposals is returned when the pending proposal queue is full.
@@ -29,8 +30,21 @@ var ErrTooManyProposals = errors.New("too many pending remote approval proposals
 
 // ErrAncestorApprovalRequired is returned when a restricted user tries to
 // explicitly disable remote access approval required by an ancestor scope
-// outside their access scope.
+// outside their access scope (or move a device out from under such an ancestor).
 var ErrAncestorApprovalRequired = errors.New("cannot disable remote access approval required by an ancestor outside your scope")
+
+// ErrApprovalPermissionRequired is returned when a caller without
+// devices.remote.approval attempts an org move or delete that would drop any
+// device from requiring remote access approval to not requiring it.
+var ErrApprovalPermissionRequired = errors.New("disabling required remote access approval requires " + models.PermDevicesRemoteApproval)
+
+// lockApprovalHierarchyTx serializes remote-approval policy writes, org
+// container deletions, and device hierarchy moves within a transaction so
+// ancestor-approval checks and mutations cannot race under READ COMMITTED.
+func lockApprovalHierarchyTx(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, remoteApprovalHierarchyLockID)
+	return err
+}
 
 // AgentApprovalChange records one device's previous remote_approval_required
 // setting before an atomic update so the API can emit per-device audit records.
@@ -256,6 +270,9 @@ func (s *Store) SetScopeRemoteApproval(ctx context.Context, scopeType, id, scope
 		return "", nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockApprovalHierarchyTx(ctx, tx); err != nil {
+		return "", nil, err
+	}
 	name, previous, err = lockScopeRemoteApprovalTx(ctx, tx, scopeType, id)
 	if err != nil {
 		return "", nil, err
@@ -333,6 +350,9 @@ func (s *Store) SetBulkAgentRemoteApproval(ctx context.Context, ids []string, sc
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockApprovalHierarchyTx(ctx, tx); err != nil {
+		return nil, err
+	}
 	changes, err := lockScopedAgentsForApprovalTx(ctx, tx, ids, scopeUserID)
 	if err != nil {
 		return nil, err
@@ -382,14 +402,15 @@ func (s *Store) GetScopeRemoteApproval(ctx context.Context, scopeType, id string
 }
 
 // ScopeRemoteApprovalImpact returns the container's display name, raw tri-state
-// setting, total device count under it, and how many of those devices are exempt
-// by a lower-level explicit FALSE (which a parent=TRUE change would not
+// setting, whether an ancestor above this container requires approval, total
+// device count under it, and how many of those devices are exempt by a
+// lower-level explicit FALSE (which enabling or inheriting TRUE would not
 // override).
-func (s *Store) ScopeRemoteApprovalImpact(ctx context.Context, scopeType, scopeID string) (name string, current *bool, affected int, lowerOff int, err error) {
+func (s *Store) ScopeRemoteApprovalImpact(ctx context.Context, scopeType, scopeID string) (name string, current *bool, ancestorRequired bool, affected int, lowerOff int, err error) {
 	var q string
 	switch scopeType {
 	case models.ScopeClient:
-		q = `SELECT c.name, c.remote_approval_required,
+		q = `SELECT c.name, c.remote_approval_required, FALSE,
 			COUNT(a.id),
 			COUNT(a.id) FILTER (WHERE COALESCE(a.remote_approval_required, g.remote_approval_required, s.remote_approval_required) = FALSE)
 			FROM clients c
@@ -399,30 +420,33 @@ func (s *Store) ScopeRemoteApprovalImpact(ctx context.Context, scopeType, scopeI
 			WHERE c.id = $1
 			GROUP BY c.id, c.name, c.remote_approval_required`
 	case models.ScopeSite:
-		q = `SELECT s.name, s.remote_approval_required,
+		q = `SELECT s.name, s.remote_approval_required, COALESCE(c.remote_approval_required, FALSE),
 			COUNT(a.id),
 			COUNT(a.id) FILTER (WHERE COALESCE(a.remote_approval_required, g.remote_approval_required) = FALSE)
 			FROM sites s
+			LEFT JOIN clients c ON c.id = s.client_id
 			LEFT JOIN agents a ON a.site_id = s.id
 			LEFT JOIN device_groups g ON g.id = a.group_id
 			WHERE s.id = $1
-			GROUP BY s.id, s.name, s.remote_approval_required`
+			GROUP BY s.id, s.name, s.remote_approval_required, c.remote_approval_required`
 	case models.ScopeGroup:
-		q = `SELECT g.name, g.remote_approval_required,
+		q = `SELECT g.name, g.remote_approval_required, COALESCE(s.remote_approval_required, c.remote_approval_required, FALSE),
 			COUNT(a.id),
 			COUNT(a.id) FILTER (WHERE a.remote_approval_required = FALSE)
 			FROM device_groups g
+			LEFT JOIN sites s ON s.id = g.site_id
+			LEFT JOIN clients c ON c.id = s.client_id
 			LEFT JOIN agents a ON a.group_id = g.id
 			WHERE g.id = $1
-			GROUP BY g.id, g.name, g.remote_approval_required`
+			GROUP BY g.id, g.name, g.remote_approval_required, s.remote_approval_required, c.remote_approval_required`
 	default:
-		return "", nil, 0, 0, fmt.Errorf("invalid remote approval scope: %s", scopeType)
+		return "", nil, false, 0, 0, fmt.Errorf("invalid remote approval scope: %s", scopeType)
 	}
-	err = s.pool.QueryRow(ctx, q, scopeID).Scan(&name, &current, &affected, &lowerOff)
+	err = s.pool.QueryRow(ctx, q, scopeID).Scan(&name, &current, &ancestorRequired, &affected, &lowerOff)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil, 0, 0, ErrNotFound
+		return "", nil, false, 0, 0, ErrNotFound
 	}
-	return name, current, affected, lowerOff, err
+	return name, current, ancestorRequired, affected, lowerOff, err
 }
 
 // ProposalAgentDetails batch-loads hostname, site name, and current effective
@@ -503,15 +527,156 @@ func (s *Store) RecordRemoteConsent(ctx context.Context, sessionID, agentID, dec
 	return createdBy, true, nil
 }
 
-// AgentsLosingRemoteApprovalOnMove returns which of the given agents would go
-// from requiring approval to not requiring it when moved to (destSiteID,
-// destGroupID). Used to prevent roles holding clients.manage from bypassing
-// approval by re-filing devices out of an approval-required hierarchy.
+type rowsQuerier interface {
+	rowQuerier
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// wouldEscapeAncestorApprovalOnMoveTx reports whether a restricted user moving
+// any of agentIDs to (destSiteID, destGroupID) would move a device out from
+// under an outside-scope ancestor's approval requirement to a destination that
+// is not also governed by an outside-scope ancestor approval requirement.
 //
-// When destGroupID is nil, MoveAgents preserves an agent's current department
-// only if that department already belongs to destSiteID; the kg join models
-// that exact rule so same-site moves without a group do not false-positive.
-func (s *Store) AgentsLosingRemoteApprovalOnMove(ctx context.Context, agentIDs []string, destSiteID, destGroupID *string) ([]string, error) {
+// Crucially, this ignores a.remote_approval_required = TRUE and ignores any
+// in-scope TRUE at the destination (since the restricted caller could set them
+// before the move and clear them right after to defeat ancestor approval).
+func wouldEscapeAncestorApprovalOnMoveTx(ctx context.Context, q rowQuerier, scopeUserID string, agentIDs []string, destSiteID, destGroupID *string) (bool, error) {
+	if scopeUserID == "" || len(agentIDs) == 0 {
+		return false, nil
+	}
+	var dstSite, dstGroup *string
+	if destSiteID != nil && *destSiteID != "" {
+		dstSite = destSiteID
+	}
+	if destGroupID != nil && *destGroupID != "" {
+		dstGroup = destGroupID
+	}
+	var escapes bool
+	err := q.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1
+		FROM agents a
+		LEFT JOIN device_groups cg ON cg.id = a.group_id
+		LEFT JOIN sites cs ON cs.id = a.site_id
+		LEFT JOIN clients cc ON cc.id = cs.client_id
+		LEFT JOIN sites ds ON ds.id = $4::uuid
+		LEFT JOIN clients dc ON dc.id = ds.client_id
+		LEFT JOIN device_groups dg ON dg.id = CASE
+			WHEN $3::uuid IS NOT NULL THEN $3::uuid
+			WHEN EXISTS (SELECT 1 FROM device_groups kg WHERE kg.id = a.group_id AND kg.site_id = $4::uuid) THEN a.group_id
+			ELSE NULL
+		END
+		WHERE a.id = ANY($2::uuid[])
+		  AND a.remote_approval_required IS DISTINCT FROM FALSE
+		  AND EXISTS (SELECT 1 FROM user_scopes WHERE user_id = $1::uuid)
+		  AND (
+		      (cg.remote_approval_required = TRUE AND NOT EXISTS (
+		          SELECT 1 FROM user_scopes us WHERE us.user_id = $1::uuid AND (
+		              (us.scope_type = 'group' AND us.scope_id = cg.id)
+		              OR (us.scope_type = 'site' AND us.scope_id = cs.id)
+		              OR (us.scope_type = 'client' AND us.scope_id = cc.id)
+		          )
+		      ))
+		      OR (cg.remote_approval_required IS DISTINCT FROM FALSE AND cs.remote_approval_required = TRUE AND NOT EXISTS (
+		          SELECT 1 FROM user_scopes us WHERE us.user_id = $1::uuid AND (
+		              (us.scope_type = 'site' AND us.scope_id = cs.id)
+		              OR (us.scope_type = 'client' AND us.scope_id = cc.id)
+		          )
+		      ))
+		      OR (cg.remote_approval_required IS DISTINCT FROM FALSE AND cs.remote_approval_required IS DISTINCT FROM FALSE AND cc.remote_approval_required = TRUE AND NOT EXISTS (
+		          SELECT 1 FROM user_scopes us WHERE us.user_id = $1::uuid AND us.scope_type = 'client' AND us.scope_id = cc.id
+		      ))
+		  )
+		  AND NOT (
+		      (COALESCE(dg.remote_approval_required, FALSE) = TRUE AND NOT EXISTS (
+		          SELECT 1 FROM user_scopes us WHERE us.user_id = $1::uuid AND (
+		              (us.scope_type = 'group' AND us.scope_id = dg.id)
+		              OR (us.scope_type = 'site' AND us.scope_id = ds.id)
+		              OR (us.scope_type = 'client' AND us.scope_id = dc.id)
+		          )
+		      ))
+		      OR (dg.remote_approval_required IS DISTINCT FROM FALSE AND COALESCE(ds.remote_approval_required, FALSE) = TRUE AND NOT EXISTS (
+		          SELECT 1 FROM user_scopes us WHERE us.user_id = $1::uuid AND (
+		              (us.scope_type = 'site' AND us.scope_id = ds.id)
+		              OR (us.scope_type = 'client' AND us.scope_id = dc.id)
+		          )
+		      ))
+		      OR (dg.remote_approval_required IS DISTINCT FROM FALSE AND ds.remote_approval_required IS DISTINCT FROM FALSE AND COALESCE(dc.remote_approval_required, FALSE) = TRUE AND NOT EXISTS (
+		          SELECT 1 FROM user_scopes us WHERE us.user_id = $1::uuid AND us.scope_type = 'client' AND us.scope_id = dc.id
+		      ))
+		  )
+	)`, scopeUserID, agentIDs, dstGroup, dstSite).Scan(&escapes)
+	return escapes, err
+}
+
+// wouldEscapeAncestorApprovalOnGroupChangeTx checks the same invariant when
+// reassigning one device's department while keeping its current site.
+func wouldEscapeAncestorApprovalOnGroupChangeTx(ctx context.Context, q rowQuerier, scopeUserID, agentID string, destGroupID *string) (bool, error) {
+	if scopeUserID == "" {
+		return false, nil
+	}
+	var dstGroup *string
+	if destGroupID != nil && *destGroupID != "" {
+		dstGroup = destGroupID
+	}
+	var escapes bool
+	err := q.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1
+		FROM agents a
+		LEFT JOIN device_groups cg ON cg.id = a.group_id
+		LEFT JOIN device_groups dg ON dg.id = $3::uuid
+		LEFT JOIN sites s ON s.id = a.site_id
+		LEFT JOIN clients c ON c.id = s.client_id
+		WHERE a.id = $2::uuid
+		  AND a.remote_approval_required IS DISTINCT FROM FALSE
+		  AND EXISTS (SELECT 1 FROM user_scopes WHERE user_id = $1::uuid)
+		  AND (
+		      (cg.remote_approval_required = TRUE AND NOT EXISTS (
+		          SELECT 1 FROM user_scopes us WHERE us.user_id = $1::uuid AND (
+		              (us.scope_type = 'group' AND us.scope_id = cg.id)
+		              OR (us.scope_type = 'site' AND us.scope_id = s.id)
+		              OR (us.scope_type = 'client' AND us.scope_id = c.id)
+		          )
+		      ))
+		      OR (cg.remote_approval_required IS DISTINCT FROM FALSE AND s.remote_approval_required = TRUE AND NOT EXISTS (
+		          SELECT 1 FROM user_scopes us WHERE us.user_id = $1::uuid AND (
+		              (us.scope_type = 'site' AND us.scope_id = s.id)
+		              OR (us.scope_type = 'client' AND us.scope_id = c.id)
+		          )
+		      ))
+		      OR (cg.remote_approval_required IS DISTINCT FROM FALSE AND s.remote_approval_required IS DISTINCT FROM FALSE AND c.remote_approval_required = TRUE AND NOT EXISTS (
+		          SELECT 1 FROM user_scopes us WHERE us.user_id = $1::uuid AND us.scope_type = 'client' AND us.scope_id = c.id
+		      ))
+		  )
+		  AND NOT (
+		      (COALESCE(dg.remote_approval_required, FALSE) = TRUE AND NOT EXISTS (
+		          SELECT 1 FROM user_scopes us WHERE us.user_id = $1::uuid AND (
+		              (us.scope_type = 'group' AND us.scope_id = dg.id)
+		              OR (us.scope_type = 'site' AND us.scope_id = s.id)
+		              OR (us.scope_type = 'client' AND us.scope_id = c.id)
+		          )
+		      ))
+		      OR (dg.remote_approval_required IS DISTINCT FROM FALSE AND COALESCE(s.remote_approval_required, FALSE) = TRUE AND NOT EXISTS (
+		          SELECT 1 FROM user_scopes us WHERE us.user_id = $1::uuid AND (
+		              (us.scope_type = 'site' AND us.scope_id = s.id)
+		              OR (us.scope_type = 'client' AND us.scope_id = c.id)
+		          )
+		      ))
+		      OR (dg.remote_approval_required IS DISTINCT FROM FALSE AND s.remote_approval_required IS DISTINCT FROM FALSE AND COALESCE(c.remote_approval_required, FALSE) = TRUE AND NOT EXISTS (
+		          SELECT 1 FROM user_scopes us WHERE us.user_id = $1::uuid AND us.scope_type = 'client' AND us.scope_id = c.id
+		      ))
+		  )
+	)`, scopeUserID, agentID, dstGroup).Scan(&escapes)
+	return escapes, err
+}
+
+// WouldEscapeAncestorApprovalOnMove reports whether a restricted user moving
+// agentIDs to (destSiteID, destGroupID) would escape an outside-scope ancestor
+// approval requirement.
+func (s *Store) WouldEscapeAncestorApprovalOnMove(ctx context.Context, scopeUserID string, agentIDs []string, destSiteID, destGroupID *string) (bool, error) {
+	return wouldEscapeAncestorApprovalOnMoveTx(ctx, s.pool, scopeUserID, agentIDs, destSiteID, destGroupID)
+}
+
+func agentsLosingRemoteApprovalOnMoveTx(ctx context.Context, q rowsQuerier, agentIDs []string, destSiteID, destGroupID *string) ([]string, error) {
 	if len(agentIDs) == 0 {
 		return nil, nil
 	}
@@ -522,7 +687,7 @@ func (s *Store) AgentsLosingRemoteApprovalOnMove(ctx context.Context, agentIDs [
 	if destGroupID != nil && *destGroupID != "" {
 		dstGroup = destGroupID
 	}
-	rows, err := s.pool.Query(ctx, `SELECT a.id::text
+	rows, err := q.Query(ctx, `SELECT a.id::text
 		FROM agents a
 		LEFT JOIN device_groups cg ON cg.id = a.group_id
 		LEFT JOIN sites cs ON cs.id = a.site_id
@@ -546,16 +711,25 @@ func (s *Store) AgentsLosingRemoteApprovalOnMove(ctx context.Context, agentIDs [
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// WouldLowerRemoteApprovalOnGroupChange reports whether reassigning agentID's
-// department to destGroupID (keeping its current site) lowers effective remote
-// approval from TRUE to FALSE.
-func (s *Store) WouldLowerRemoteApprovalOnGroupChange(ctx context.Context, agentID string, destGroupID *string) (bool, error) {
+// AgentsLosingRemoteApprovalOnMove returns which of the given agents would go
+// from requiring approval to not requiring it when moved to (destSiteID,
+// destGroupID). Used to prevent roles holding clients.manage from bypassing
+// approval by re-filing devices out of an approval-required hierarchy.
+//
+// When destGroupID is nil, MoveAgents preserves an agent's current department
+// only if that department already belongs to destSiteID; the kg join models
+// that exact rule so same-site moves without a group do not false-positive.
+func (s *Store) AgentsLosingRemoteApprovalOnMove(ctx context.Context, agentIDs []string, destSiteID, destGroupID *string) ([]string, error) {
+	return agentsLosingRemoteApprovalOnMoveTx(ctx, s.pool, agentIDs, destSiteID, destGroupID)
+}
+
+func wouldLowerRemoteApprovalOnGroupChangeTx(ctx context.Context, q rowQuerier, agentID string, destGroupID *string) (bool, error) {
 	var dstGroup *string
 	if destGroupID != nil && *destGroupID != "" {
 		dstGroup = destGroupID
 	}
 	var lowers bool
-	err := s.pool.QueryRow(ctx, `SELECT EXISTS (
+	err := q.QueryRow(ctx, `SELECT EXISTS (
 		SELECT 1
 		FROM agents a
 		LEFT JOIN device_groups cg ON cg.id = a.group_id
@@ -569,14 +743,18 @@ func (s *Store) WouldLowerRemoteApprovalOnGroupChange(ctx context.Context, agent
 	return lowers, err
 }
 
-// WouldLowerRemoteApprovalOnDelete reports whether deleting an org container
-// (group, site, or client) would transition any device's effective remote
-// approval requirement from TRUE to FALSE.
-func (s *Store) WouldLowerRemoteApprovalOnDelete(ctx context.Context, scopeType, scopeID string) (bool, error) {
-	var q string
+// WouldLowerRemoteApprovalOnGroupChange reports whether reassigning agentID's
+// department to destGroupID (keeping its current site) lowers effective remote
+// approval from TRUE to FALSE.
+func (s *Store) WouldLowerRemoteApprovalOnGroupChange(ctx context.Context, agentID string, destGroupID *string) (bool, error) {
+	return wouldLowerRemoteApprovalOnGroupChangeTx(ctx, s.pool, agentID, destGroupID)
+}
+
+func wouldLowerRemoteApprovalOnDeleteTx(ctx context.Context, q rowQuerier, scopeType, scopeID string) (bool, error) {
+	var qSQL string
 	switch scopeType {
 	case models.ScopeGroup:
-		q = `SELECT EXISTS (
+		qSQL = `SELECT EXISTS (
 			SELECT 1
 			FROM agents a
 			JOIN device_groups g ON g.id = a.group_id
@@ -587,7 +765,7 @@ func (s *Store) WouldLowerRemoteApprovalOnDelete(ctx context.Context, scopeType,
 			  AND COALESCE(a.remote_approval_required, s.remote_approval_required, c.remote_approval_required, FALSE) = FALSE
 		)`
 	case models.ScopeSite:
-		q = `SELECT EXISTS (
+		qSQL = `SELECT EXISTS (
 			SELECT 1
 			FROM agents a
 			LEFT JOIN device_groups g ON g.id = a.group_id
@@ -598,7 +776,7 @@ func (s *Store) WouldLowerRemoteApprovalOnDelete(ctx context.Context, scopeType,
 			  AND COALESCE(a.remote_approval_required, FALSE) = FALSE
 		)`
 	case models.ScopeClient:
-		q = `SELECT EXISTS (
+		qSQL = `SELECT EXISTS (
 			SELECT 1
 			FROM agents a
 			LEFT JOIN device_groups g ON g.id = a.group_id
@@ -612,8 +790,300 @@ func (s *Store) WouldLowerRemoteApprovalOnDelete(ctx context.Context, scopeType,
 		return false, fmt.Errorf("invalid remote approval delete scope: %s", scopeType)
 	}
 	var lowers bool
-	err := s.pool.QueryRow(ctx, q, scopeID).Scan(&lowers)
+	err := q.QueryRow(ctx, qSQL, scopeID).Scan(&lowers)
 	return lowers, err
+}
+
+// WouldLowerRemoteApprovalOnDelete reports whether deleting an org container
+// (group, site, or client) would transition any device's effective remote
+// approval requirement from TRUE to FALSE.
+func (s *Store) WouldLowerRemoteApprovalOnDelete(ctx context.Context, scopeType, scopeID string) (bool, error) {
+	return wouldLowerRemoteApprovalOnDeleteTx(ctx, s.pool, scopeType, scopeID)
+}
+
+// SetAgentSiteChecked atomically verifies approval-lowering and outside-scope
+// ancestor protection before reassigning an agent's site.
+func (s *Store) SetAgentSiteChecked(ctx context.Context, id string, siteID *string, scopeUserID string, hasApprovalPerm bool) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockApprovalHierarchyTx(ctx, tx); err != nil {
+		return err
+	}
+	var exists string
+	if err := tx.QueryRow(ctx, `SELECT id FROM agents WHERE id=$1 FOR UPDATE`, id).Scan(&exists); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if scopeUserID != "" {
+		ok, err := scopeAllowedForUserTx(ctx, tx, scopeUserID, models.ScopeAgent, id)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrNotFound
+		}
+		if siteID != nil && *siteID != "" {
+			ok, err := scopeAllowedForUserTx(ctx, tx, scopeUserID, models.ScopeSite, *siteID)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return ErrNotFound
+			}
+		}
+		escapes, err := wouldEscapeAncestorApprovalOnMoveTx(ctx, tx, scopeUserID, []string{id}, siteID, nil)
+		if err != nil {
+			return err
+		}
+		if escapes {
+			return ErrAncestorApprovalRequired
+		}
+	}
+	if !hasApprovalPerm {
+		lowered, err := agentsLosingRemoteApprovalOnMoveTx(ctx, tx, []string{id}, siteID, nil)
+		if err != nil {
+			return err
+		}
+		if len(lowered) > 0 {
+			return ErrApprovalPermissionRequired
+		}
+	}
+	ct, err := tx.Exec(ctx, `UPDATE agents AS a SET site_id=$2,
+		group_id=CASE
+		  WHEN $2::uuid IS NULL THEN NULL
+		  WHEN EXISTS (SELECT 1 FROM device_groups g WHERE g.id=a.group_id AND g.site_id=$2) THEN a.group_id
+		  ELSE NULL
+		END
+		WHERE a.id=$1`, id, siteID)
+	if err != nil {
+		return err
+	}
+	if ct.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit(ctx)
+}
+
+// SetAgentGroupChecked atomically verifies approval-lowering and outside-scope
+// ancestor protection before reassigning an agent's department.
+func (s *Store) SetAgentGroupChecked(ctx context.Context, agentID string, groupID *string, scopeUserID string, hasApprovalPerm bool) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockApprovalHierarchyTx(ctx, tx); err != nil {
+		return err
+	}
+	var exists string
+	if err := tx.QueryRow(ctx, `SELECT id FROM agents WHERE id=$1 FOR UPDATE`, agentID).Scan(&exists); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if scopeUserID != "" {
+		ok, err := scopeAllowedForUserTx(ctx, tx, scopeUserID, models.ScopeAgent, agentID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrNotFound
+		}
+		if groupID != nil && *groupID != "" {
+			ok, err := scopeAllowedForUserTx(ctx, tx, scopeUserID, models.ScopeGroup, *groupID)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return ErrNotFound
+			}
+		}
+		escapes, err := wouldEscapeAncestorApprovalOnGroupChangeTx(ctx, tx, scopeUserID, agentID, groupID)
+		if err != nil {
+			return err
+		}
+		if escapes {
+			return ErrAncestorApprovalRequired
+		}
+	}
+	if !hasApprovalPerm {
+		lowers, err := wouldLowerRemoteApprovalOnGroupChangeTx(ctx, tx, agentID, groupID)
+		if err != nil {
+			return err
+		}
+		if lowers {
+			return ErrApprovalPermissionRequired
+		}
+	}
+	if groupID == nil || *groupID == "" {
+		ct, err := tx.Exec(ctx, `UPDATE agents SET group_id=NULL WHERE id=$1`, agentID)
+		if err != nil {
+			return err
+		}
+		if ct.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		return tx.Commit(ctx)
+	}
+	ct, err := tx.Exec(ctx, `UPDATE agents AS a SET group_id=g.id
+		FROM device_groups g
+		WHERE a.id=$1 AND g.id=$2 AND a.site_id=g.site_id`, agentID, *groupID)
+	if err != nil {
+		return err
+	}
+	if ct.RowsAffected() == 0 {
+		return ErrConflict
+	}
+	return tx.Commit(ctx)
+}
+
+// MoveAgentsChecked atomically verifies approval-lowering and outside-scope
+// ancestor protection before moving all listed agents into (siteID, groupID).
+func (s *Store) MoveAgentsChecked(ctx context.Context, ids []string, siteID string, groupID *string, scopeUserID string, hasApprovalPerm bool) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockApprovalHierarchyTx(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := lockScopedAgentsForApprovalTx(ctx, tx, ids, scopeUserID); err != nil {
+		return err
+	}
+	if groupID != nil && *groupID != "" {
+		var groupSite *string
+		err := tx.QueryRow(ctx, `SELECT site_id FROM device_groups WHERE id=$1`, *groupID).Scan(&groupSite)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if groupSite == nil || *groupSite != siteID {
+			return fmt.Errorf("%w: the department belongs to another site", ErrConflict)
+		}
+	} else {
+		groupID = nil
+	}
+	if scopeUserID != "" {
+		ok, err := scopeAllowedForUserTx(ctx, tx, scopeUserID, models.ScopeSite, siteID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrNotFound
+		}
+		if groupID != nil {
+			ok, err := scopeAllowedForUserTx(ctx, tx, scopeUserID, models.ScopeGroup, *groupID)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return ErrNotFound
+			}
+		}
+		escapes, err := wouldEscapeAncestorApprovalOnMoveTx(ctx, tx, scopeUserID, ids, &siteID, groupID)
+		if err != nil {
+			return err
+		}
+		if escapes {
+			return ErrAncestorApprovalRequired
+		}
+	}
+	if !hasApprovalPerm {
+		lowered, err := agentsLosingRemoteApprovalOnMoveTx(ctx, tx, ids, &siteID, groupID)
+		if err != nil {
+			return err
+		}
+		if len(lowered) > 0 {
+			return ErrApprovalPermissionRequired
+		}
+	}
+	ct, err := tx.Exec(ctx, `UPDATE agents AS a SET site_id=$2,
+		group_id = CASE
+		  WHEN $3::uuid IS NOT NULL THEN $3::uuid
+		  WHEN EXISTS (SELECT 1 FROM device_groups g WHERE g.id=a.group_id AND g.site_id=$2) THEN a.group_id
+		  ELSE NULL
+		END
+		WHERE a.id = ANY($1::uuid[])`, ids, siteID, groupID)
+	if err != nil {
+		return err
+	}
+	if ct.RowsAffected() != int64(len(ids)) {
+		return ErrNotFound
+	}
+	return tx.Commit(ctx)
+}
+
+// DeleteGroupChecked atomically checks whether deleting group id would lower
+// effective remote approval for any device before removing the group.
+func (s *Store) DeleteGroupChecked(ctx context.Context, id string, hasApprovalPerm bool) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockApprovalHierarchyTx(ctx, tx); err != nil {
+		return err
+	}
+	if !hasApprovalPerm {
+		lowers, err := wouldLowerRemoteApprovalOnDeleteTx(ctx, tx, models.ScopeGroup, id)
+		if err != nil {
+			return err
+		}
+		if lowers {
+			return ErrApprovalPermissionRequired
+		}
+	}
+	if err := rejectProposalsForGroupTx(ctx, tx, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM device_groups WHERE id=$1`, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// DeleteClientChecked atomically checks whether deleting client id would lower
+// effective remote approval for any device before removing the client.
+func (s *Store) DeleteClientChecked(ctx context.Context, id string, hasApprovalPerm bool) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockApprovalHierarchyTx(ctx, tx); err != nil {
+		return err
+	}
+	if !hasApprovalPerm {
+		lowers, err := wouldLowerRemoteApprovalOnDeleteTx(ctx, tx, models.ScopeClient, id)
+		if err != nil {
+			return err
+		}
+		if lowers {
+			return ErrApprovalPermissionRequired
+		}
+	}
+	if err := deleteSiteEnrollTokens(ctx, tx, `SELECT id FROM sites WHERE client_id=$1`, id); err != nil {
+		return err
+	}
+	if err := rejectProposalsForClientTx(ctx, tx, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM clients WHERE id=$1`, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 const remoteApprovalProposalCols = `id, scope_type, target_id, agent_ids::text[], required, reason, status, proposed_by, decided_by, result, created_at, expires_at, decided_at`
@@ -814,6 +1284,9 @@ func (s *Store) ApplyRemoteApprovalProposal(ctx context.Context, id, decidedBy, 
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockApprovalHierarchyTx(ctx, tx); err != nil {
+		return nil, err
+	}
 
 	var (
 		p       models.RemoteApprovalProposal
@@ -931,33 +1404,6 @@ func (s *Store) ApplyRemoteApprovalProposal(ctx context.Context, id, decidedBy, 
 	}
 	res.Proposal = completed
 	return res, nil
-}
-
-// ClaimRemoteApprovalProposal atomically transitions one non-expired waiting
-// proposal to approved for a single caller.
-func (s *Store) ClaimRemoteApprovalProposal(ctx context.Context, id, decidedBy string) (*models.RemoteApprovalProposal, error) {
-	p, err := scanRemoteApprovalProposal(s.pool.QueryRow(ctx, `UPDATE remote_approval_proposals
-		SET status='approved', decided_by=$2, decided_at=now()
-		WHERE id=$1 AND status='awaiting_approval' AND expires_at > now() RETURNING `+remoteApprovalProposalCols, id, decidedBy))
-	if errors.Is(err, ErrNotFound) {
-		if _, getErr := s.GetRemoteApprovalProposal(ctx, id); getErr == nil {
-			return nil, ErrConflict
-		}
-	}
-	return p, err
-}
-
-// FinishRemoteApprovalProposal records the final outcome of a claimed proposal.
-func (s *Store) FinishRemoteApprovalProposal(ctx context.Context, id, status string, result any) error {
-	if status != "completed" && status != "failed" {
-		return fmt.Errorf("invalid final status %q", status)
-	}
-	body, err := json.Marshal(result)
-	if err != nil {
-		return err
-	}
-	_, err = s.pool.Exec(ctx, `UPDATE remote_approval_proposals SET status=$2, result=$3 WHERE id=$1 AND status='approved'`, id, status, body)
-	return err
 }
 
 // RejectRemoteApprovalProposal discards a non-expired waiting proposal without

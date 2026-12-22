@@ -229,3 +229,75 @@ func TestInteractiveApprovalUserFiltersSSHLockedGreeterAndRDP(t *testing.T) {
 		t.Fatalf("expected CORP\\consoleuser, got %q", got)
 	}
 }
+
+func TestWatchConsentResultWithExitReleasesMarkerOnCrash(t *testing.T) {
+	dir := t.TempDir()
+	path, consentCleanup, err := createConsentResultFile(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markerCleanup, err := createApprovalPendingMarker(dir)
+	if err != nil {
+		consentCleanup()
+		t.Fatal(err)
+	}
+	cleanup := func() {
+		markerCleanup()
+		consentCleanup()
+	}
+
+	a := &agent{send: make(chan []byte, 4), quit: make(chan struct{})}
+	exited := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.watchConsentResultWithExit("sess-crash", path, "alice", 600, exited, cleanup)
+	}()
+
+	// Sidecar dies without writing consent.json (e.g., SIGKILL / handshake error).
+	close(exited)
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watchConsentResultWithExit did not return promptly after sidecar exit")
+	}
+	if found, _ := filepath.Glob(filepath.Join(dir, "approval-pending-*")); len(found) != 0 {
+		t.Fatalf("approval-pending marker leaked after sidecar exit: %v", found)
+	}
+}
+
+func TestWatchConsentResultUsesActualEndpointUserFromConsentFile(t *testing.T) {
+	dir := t.TempDir()
+	path, cleanup, err := createConsentResultFile(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &agent{send: make(chan []byte, 4), quit: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.watchConsentResult("sess-attr", path, "alice", 60, cleanup)
+	}()
+
+	if err := os.WriteFile(path, []byte(`{"decision":"approved","endpoint_user":"bob"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watchConsentResult did not return")
+	}
+	raw := <-a.send
+	var env protocol.Envelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatal(err)
+	}
+	var msg protocol.RemoteConsentMsg
+	if err := json.Unmarshal(env.Data, &msg); err != nil {
+		t.Fatal(err)
+	}
+	if msg.EndpointUser != "bob" {
+		t.Fatalf("EndpointUser = %q, want bob", msg.EndpointUser)
+	}
+}

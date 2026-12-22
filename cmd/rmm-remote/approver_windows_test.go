@@ -20,4 +20,15 @@ func TestConsoleSessionUser(t *testing.T) {
 	if consoleSessionUser(2, 2, "ana") == consoleSessionUser(2, 2, "bruno") {
 		t.Error("two people in one session look the same")
 	}
+	// A locked workstation or non-Default desktop (Winlogon) must never count
+	// as the active approver.
+	if got := consoleSessionUserState(2, 2, "ana", true, true); got != "" {
+		t.Errorf("locked session = %q, want empty", got)
+	}
+	if got := consoleSessionUserState(2, 2, "ana", false, false); got != "" {
+		t.Errorf("non-Default desktop = %q, want empty", got)
+	}
+	if got := consoleSessionUserState(2, 2, "ana", false, true); got != "2:ana" {
+		t.Errorf("unlocked Default session = %q, want 2:ana", got)
+	}
 }

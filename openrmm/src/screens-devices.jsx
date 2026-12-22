@@ -1765,6 +1765,14 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
         setStatus('closed'); setNotice(t('viewer.encryptionFailed')); toast.error(t('viewer.encryptionFailed')); return;
       }
       sessionId = session.id;
+      const awaitingApproval = !!session.require_approval && !filesOnly && !g;
+      setApprovalGated(awaitingApproval);
+      if (awaitingApproval) {
+        // Set before WebSocket open so a drop during E2E/handshake does not
+        // fall into the 40-attempt auto-reconnect loop and re-broker prompts.
+        approvalPendingRef.current = true;
+        approvalBlockedRef.current = true;
+      }
       const wsUrl = api.websocketURL('/ws/remote?session=' + encodeURIComponent(session.id) + '&role=viewer');
       const protocols = g ? ['rmm-v1', 'rmm-ticket.' + session.viewer_ticket, 'rmm-guest.' + g.credential] : relayProtocols(session.viewer_ticket);
       const raw = new WebSocket(wsUrl, protocols);
@@ -1866,10 +1874,14 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
       ws.onerror = () => {};
       ws.onclose = (ev) => {
         if (stopped || ws !== wsRef.current) return;
-        if (identityRejected || approvalTerminalRef.current) { setStatus('closed'); return; }
         stopChatPoll();
         setEncrypted(false);
         setRoom(null);
+        if (identityRejected || approvalTerminalRef.current) { setStatus('closed'); return; }
+        if (ev.cryptoFailed) {
+          approvalPendingRef.current = false;
+          setStatus('closed'); setNotice(t('viewer.encryptionFailed')); toast.error(t('viewer.encryptionFailed')); return;
+        }
         if (approvalPendingRef.current) {
           // Never auto-reconnect while waiting for end-user approval: doing so
           // would re-broker sessions and spam repeated native prompts.
@@ -1879,9 +1891,6 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
           setApproval((cur) => cur?.state === 'pending' ? { state: 'denied', message: '' } : cur);
           setStatus('closed');
           return;
-        }
-        if (ev.cryptoFailed) {
-          setStatus('closed'); setNotice(t('viewer.encryptionFailed')); toast.error(t('viewer.encryptionFailed')); return;
         }
         // A guest's session closed on purpose (internal/remote/guest.go): the
         // guest page says why, and reconnects itself when that makes sense.

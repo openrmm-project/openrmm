@@ -1061,6 +1061,123 @@ func TestRestrictedUserCannotDropAncestorApprovalPostgres(t *testing.T) {
 	refile(http.StatusForbidden, siteUser)
 	requires(true)
 
+	// Security regression (B1 Method A): setting a device-level TRUE override
+	// before moving the device into an exempt department or another site must
+	// still be refused so a restricted user cannot pivot and clear the device
+	// override afterward.
+	reset(&on, nil)
+	set(http.StatusOK, siteUser, "devices", ag.ID, true)
+	call(http.StatusForbidden, http.MethodPatch, "/api/devices/"+ag.ID+"/group", siteUser, map[string]any{"group_id": exempt.ID})
+	call(http.StatusForbidden, http.MethodPatch, "/api/devices/"+ag.ID+"/site", siteUser, map[string]any{"site_id": otherSite.ID})
+	call(http.StatusForbidden, http.MethodPost, "/api/devices/bulk/move", siteUser, map[string]any{"agent_ids": []string{ag.ID}, "site_id": otherSite.ID})
+	call(http.StatusForbidden, http.MethodPost, "/api/devices/bulk/move", siteUser, map[string]any{"agent_ids": []string{ag.ID}, "site_id": site.ID, "group_id": exempt.ID})
+	requires(true)
+
+	// Security regression (B1 Method B): setting an in-scope destination site
+	// to TRUE before moving the device out from under an out-of-scope TRUE
+	// client must also be refused so siteUser cannot launder control and clear
+	// otherSite afterward.
+	reset(&on, nil)
+	set(http.StatusOK, siteUser, "sites", otherSite.ID, true)
+	call(http.StatusForbidden, http.MethodPatch, "/api/devices/"+ag.ID+"/site", siteUser, map[string]any{"site_id": otherSite.ID})
+	call(http.StatusForbidden, http.MethodPost, "/api/devices/bulk/move", siteUser, map[string]any{"agent_ids": []string{ag.ID}, "site_id": otherSite.ID})
+	set(http.StatusOK, siteUser, "sites", otherSite.ID, nil)
+	requires(true)
+
+	// Legitimate control for B1: moving a device to another non-exempt
+	// department in the same site stays governed by the out-of-scope client
+	// requirement and must succeed.
+	otherDept, err := st.CreateGroup(ctx, "Operations", &site.ID)
+	must(err)
+	call(http.StatusOK, http.MethodPatch, "/api/devices/"+ag.ID+"/group", siteUser, map[string]any{"group_id": otherDept.ID})
+	requires(true)
+	must(st.SetAgentGroup(ctx, ag.ID, &dept.ID))
+
+	// Security regression (B5): resetting an exempt site back to Inherit (null)
+	// under a client requiring approval reports lower_level_off for exempt
+	// devices below it, and proposals targeting that site report
+	// ancestor_required=true.
+	reset(&on, &off)
+	inheritBody := set(http.StatusOK, admin, "sites", site.ID, nil)
+	var inheritOut struct {
+		LowerLevelOff *int `json:"lower_level_off"`
+	}
+	must(json.Unmarshal([]byte(inheritBody), &inheritOut))
+	if inheritOut.LowerLevelOff == nil || *inheritOut.LowerLevelOff != 1 {
+		t.Fatalf("site inherit under client=true = %s, want lower_level_off=1", inheritBody)
+	}
+	inheritProp, err := st.CreateRemoteApprovalProposal(ctx, &models.RemoteApprovalProposal{
+		ScopeType:  models.ScopeSite,
+		TargetID:   &site.ID,
+		Required:   nil,
+		Reason:     "Restore client inheritance",
+		ProposedBy: "mcp:test-b5",
+	})
+	must(err)
+	propListBody := call(http.StatusOK, http.MethodGet, "/api/remote-approval-proposals?status=awaiting_approval", admin, nil)
+	var propList struct {
+		Proposals []models.RemoteApprovalProposal `json:"proposals"`
+	}
+	must(json.Unmarshal([]byte(propListBody), &propList))
+	foundInherit := false
+	for _, p := range propList.Proposals {
+		if p.ID == inheritProp.ID {
+			foundInherit = true
+			if !p.AncestorRequired || p.LowerLevelOff != 1 {
+				t.Fatalf("inherit proposal = %+v, want ancestor_required=true and lower_level_off=1", p)
+			}
+		}
+	}
+	if !foundInherit {
+		t.Fatalf("inherit proposal %s not returned", inheritProp.ID)
+	}
+	call(http.StatusOK, http.MethodPost, "/api/remote-approval-proposals/"+inheritProp.ID+"/reject", admin, nil)
+
+	// Security regression (B2): two distinct static API tokens receive distinct
+	// proposal actors so they neither supersede each other's pending proposals
+	// nor share the per-actor 20-proposal cap.
+	tokARaw := auth.NewToken()
+	tokBRaw := auth.NewToken()
+	tokAID, err := st.CreateAPIToken(ctx, auth.Hash(tokARaw), "mcp-token-a-"+suffix, models.RoleAdmin, nil, nil)
+	must(err)
+	tokBID, err := st.CreateAPIToken(ctx, auth.Hash(tokBRaw), "mcp-token-b-"+suffix, models.RoleAdmin, nil, nil)
+	must(err)
+	srv := New(cfg, st, h, jobs.New(st, h), remote.NewManager(st, h, "", "", "", false, false), remote.NewRelay(),
+		ai.NewEngine(ai.NewClient("", "", ""), st, nil, nil, cfg), nil, nil)
+	idA, err := srv.authenticateToken(ctx, "/mcp", tokARaw)
+	must(err)
+	idB, err := srv.authenticateToken(ctx, "/mcp", tokBRaw)
+	must(err)
+	if idA.actor != "api" || idB.actor != "api" {
+		t.Fatalf("static API tokens must keep actor=api for REST human gates: got %q, %q", idA.actor, idB.actor)
+	}
+	if idA.proposalActor != "api:"+tokAID || idB.proposalActor != "api:"+tokBID || idA.proposalActor == idB.proposalActor {
+		t.Fatalf("static API tokens did not get distinct proposalActor values: %q vs %q", idA.proposalActor, idB.proposalActor)
+	}
+	propA, err := st.CreateRemoteApprovalProposal(ctx, &models.RemoteApprovalProposal{
+		ScopeType:  models.ScopeSite,
+		TargetID:   &site.ID,
+		Required:   &on,
+		Reason:     "Token A proposal",
+		ProposedBy: "mcp:" + idA.proposalActor,
+	})
+	must(err)
+	propB, err := st.CreateRemoteApprovalProposal(ctx, &models.RemoteApprovalProposal{
+		ScopeType:  models.ScopeSite,
+		TargetID:   &site.ID,
+		Required:   &on,
+		Reason:     "Token B proposal",
+		ProposedBy: "mcp:" + idB.proposalActor,
+	})
+	must(err)
+	gotA, err := st.GetRemoteApprovalProposal(ctx, propA.ID)
+	must(err)
+	if gotA.Status != "awaiting_approval" {
+		t.Fatalf("token B superseded token A's proposal: status=%q", gotA.Status)
+	}
+	call(http.StatusOK, http.MethodPost, "/api/remote-approval-proposals/"+propA.ID+"/reject", admin, nil)
+	call(http.StatusOK, http.MethodPost, "/api/remote-approval-proposals/"+propB.ID+"/reject", admin, nil)
+
 	// Someone above already exempted the site: what is below it may follow.
 	reset(&on, &off)
 	set(http.StatusOK, siteUser, "groups", dept.ID, false)

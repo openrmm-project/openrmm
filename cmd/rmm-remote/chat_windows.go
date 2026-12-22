@@ -321,9 +321,18 @@ type chatWindow struct {
 }
 
 // only one chat window exists per process; the WndProc reaches it here.
-var activeChat *chatWindow
+var (
+	activeChat         *chatWindow
+	chatWndProcCB      = syscall.NewCallback(wndProc)
+	chatEditSubclassCB = syscall.NewCallback(editSubclassProc)
+)
 
-func u16(s string) *uint16 { p, _ := syscall.UTF16PtrFromString(s); return p }
+// u16 converts s to a Win32 NUL-terminated UTF-16 pointer, stripping embedded
+// NULs so syscall.UTF16PtrFromString can never fail and return nil.
+func u16(s string) *uint16 {
+	p, _ := syscall.UTF16PtrFromString(strings.ReplaceAll(s, "\x00", ""))
+	return p
+}
 
 func newChatWindow(title string, onSend func(string)) *chatWindow {
 	return newChatWindowWithBranding(title, "", "", nil, onSend)
@@ -457,7 +466,7 @@ func (cw *chatWindow) create(title string) (ok bool) {
 	className := u16("RMMChatWindow")
 	wc := wndClassExW{
 		style:         0,
-		lpfnWndProc:   syscall.NewCallback(wndProc),
+		lpfnWndProc:   chatWndProcCB,
 		hInstance:     hInst,
 		hIcon:         appIcon(hInst, smCxIcon), // the class outlives a failed attempt
 		hbrBackground: chatBgBrush,
@@ -551,8 +560,7 @@ func (cw *chatWindow) create(title string) (ok bool) {
 	}
 	// Subclass the input box so Enter submits (a single-line EDIT ignores it by
 	// default) and so it can show a placeholder while empty.
-	newEditProc := syscall.NewCallback(editSubclassProc)
-	op, _, err := procSetWindowLongPtr.Call(cw.input, gwlpWndProc, newEditProc)
+	op, _, err := procSetWindowLongPtr.Call(cw.input, gwlpWndProc, chatEditSubclassCB)
 	if op == 0 {
 		log.Printf("chat: subclassing input failed: %v", err)
 		return false

@@ -786,3 +786,14 @@ char *rmmReadClipboard(void) {
     });
     return out;
 }
+
+// rmmScreenIsLocked reports whether the current CoreGraphics GUI session has
+// its screen locked (Lock Screen / Fast User Switch shield).
+int rmmScreenIsLocked(void) {
+    CFDictionaryRef dict = CGSessionCopyCurrentDictionary();
+    if (!dict) return 0;
+    CFTypeRef val = CFDictionaryGetValue(dict, CFSTR("CGSSessionScreenIsLocked"));
+    int locked = (val != NULL && CFGetTypeID(val) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)val)) ? 1 : 0;
+    CFRelease(dict);
+    return locked;
+}

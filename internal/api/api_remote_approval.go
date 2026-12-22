@@ -104,12 +104,13 @@ func (s *Server) setScopeRemoteApproval(scopeType string) http.HandlerFunc {
 			"status":                   "ok",
 			"remote_approval_required": val,
 		}
-		// Requiring approval here leaves devices with a lower-level "not
-		// required" exempt, so the console can say how many.
-		if val != nil && *val {
-			if _, _, _, lowerOff, err := s.store.ScopeRemoteApprovalImpact(r.Context(), scopeType, id); err != nil {
+		// Requiring approval here — or resetting an exemption to inherit a
+		// parent requirement — leaves devices with a lower-level "not required"
+		// exempt, so the console can say how many.
+		if val == nil || *val {
+			if _, _, ancestorReq, _, lowerOff, err := s.store.ScopeRemoteApprovalImpact(r.Context(), scopeType, id); err != nil {
 				log.Printf("remote approval impact %s/%s: %v", scopeType, id, err)
-			} else {
+			} else if (val != nil && *val) || (val == nil && ancestorReq) {
 				out["lower_level_off"] = lowerOff
 			}
 		}
@@ -428,9 +429,10 @@ func (s *Server) listRemoteApprovalProposals(w http.ResponseWriter, r *http.Requ
 		switch p.ScopeType {
 		case models.ScopeClient, models.ScopeSite, models.ScopeGroup:
 			if p.TargetID != nil && *p.TargetID != "" {
-				if name, cur, affected, lowerOff, err := s.store.ScopeRemoteApprovalImpact(r.Context(), p.ScopeType, *p.TargetID); err == nil {
+				if name, cur, ancestorReq, affected, lowerOff, err := s.store.ScopeRemoteApprovalImpact(r.Context(), p.ScopeType, *p.TargetID); err == nil {
 					p.TargetName = name
 					p.CurrentRequired = cur
+					p.AncestorRequired = ancestorReq
 					p.AffectedDevices = affected
 					p.LowerLevelOff = lowerOff
 				}

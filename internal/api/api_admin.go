@@ -219,22 +219,15 @@ func (s *Server) deleteGroup(w http.ResponseWriter, r *http.Request) {
 	if !s.requireScope(w, r, models.ScopeGroup, id) {
 		return
 	}
-	if !hasPermission(r, models.PermDevicesRemoteApproval) {
-		lowers, err := s.store.WouldLowerRemoteApprovalOnDelete(r.Context(), models.ScopeGroup, id)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if lowers {
-			writeErr(w, http.StatusForbidden, "deleting a department that disables required remote access approval requires "+models.PermDevicesRemoteApproval)
-			return
-		}
-	}
 	label := ""
 	if g, err := s.store.GetGroup(r.Context(), id); err == nil && g != nil {
 		label = g.Name
 	}
-	if err := s.store.DeleteGroup(r.Context(), id); err != nil {
+	if err := s.store.DeleteGroupChecked(r.Context(), id, hasPermission(r, models.PermDevicesRemoteApproval)); err != nil {
+		if errors.Is(err, store.ErrApprovalPermissionRequired) {
+			writeErr(w, http.StatusForbidden, "deleting a department that disables required remote access approval requires "+models.PermDevicesRemoteApproval)
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -279,27 +272,23 @@ func (s *Server) setDeviceGroup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	lowers, err := s.store.WouldLowerRemoteApprovalOnGroupChange(r.Context(), agentID, in.GroupID)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if lowers {
-		if err := s.checkApprovalLowering(r, []string{agentID}, "changing a device's department in a way that disables required remote access approval"); err != nil {
-			writeBulkErr(w, err)
-			return
-		}
-	}
 	hostname := ""
 	if ag, err := s.store.GetAgent(r.Context(), agentID); err == nil && ag != nil {
 		hostname = ag.Hostname
 	}
-	if err := s.store.SetAgentGroup(r.Context(), agentID, in.GroupID); err != nil {
-		if errors.Is(err, store.ErrConflict) {
+	if err := s.store.SetAgentGroupChecked(r.Context(), agentID, in.GroupID, s.scopeUserID(r), hasPermission(r, models.PermDevicesRemoteApproval)); err != nil {
+		switch {
+		case errors.Is(err, store.ErrApprovalPermissionRequired):
+			writeErr(w, http.StatusForbidden, "changing a device's department in a way that disables required remote access approval requires "+models.PermDevicesRemoteApproval)
+		case errors.Is(err, store.ErrAncestorApprovalRequired):
+			writeErr(w, http.StatusForbidden, store.ErrAncestorApprovalRequired.Error())
+		case errors.Is(err, store.ErrConflict):
 			writeErr(w, http.StatusConflict, "the department and device no longer belong to the same site")
-			return
+		case errors.Is(err, store.ErrNotFound):
+			writeErr(w, http.StatusNotFound, "device or department not found")
+		default:
+			writeErr(w, http.StatusInternalServerError, err.Error())
 		}
-		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	detail := map[string]any{"hostname": hostname}

@@ -3,11 +3,14 @@
 package main
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/user"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -238,5 +241,145 @@ func TestSelectActivePrefersActiveVTOverInactiveXorg(t *testing.T) {
 	got, ok := selectActive([]xServer{inactiveXorg, activeXwayland}, 2)
 	if !ok || got.display != ":1" {
 		t.Fatalf("active VT 2 Xwayland should beat inactive VT 1 Xorg, got %+v", got)
+	}
+}
+
+func TestIsTrustedXServerExePath(t *testing.T) {
+	for _, good := range []string{
+		"/usr/bin/Xorg",
+		"/usr/lib/xorg/Xorg",
+		"/usr/libexec/Xorg",
+		"/usr/bin/Xwayland",
+		"/usr/bin/X",
+		"/usr/lib/xorg/Xorg (deleted)",
+	} {
+		if !isTrustedXServerExePath(good) {
+			t.Errorf("isTrustedXServerExePath(%q) = false, want true", good)
+		}
+	}
+	for _, bad := range []string{
+		"",
+		"/tmp/Xorg",
+		"/home/alice/Xorg",
+		"/usr/bin/../tmp/Xorg",
+		"/usr/bin/bash",
+		"Xorg",
+	} {
+		if isTrustedXServerExePath(bad) {
+			t.Errorf("isTrustedXServerExePath(%q) = true, want false", bad)
+		}
+	}
+}
+
+func TestAuthFromFileVerifiedGuards(t *testing.T) {
+	dir := t.TempDir()
+	// Build a valid MIT-MAGIC-COOKIE-1 Xauthority entry for display ":0".
+	var xauthBlob []byte
+	addField := func(s string) {
+		xauthBlob = binary.BigEndian.AppendUint16(xauthBlob, uint16(len(s)))
+		xauthBlob = append(xauthBlob, s...)
+	}
+	xauthBlob = binary.BigEndian.AppendUint16(xauthBlob, 256) // FamilyLocal
+	addField("host")
+	addField("0")
+	addField("MIT-MAGIC-COOKIE-1")
+	addField("0123456789abcdef")
+
+	validPath := filepath.Join(dir, "Xauthority")
+	if err := os.WriteFile(validPath, xauthBlob, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Legitimate control: regular file owned by expected UID succeeds.
+	uid := uint32(os.Getuid())
+	if name, data := authFromFileVerified(validPath, 0, uid, true); string(name) != "MIT-MAGIC-COOKIE-1" || string(data) != "0123456789abcdef" {
+		t.Fatalf("valid Xauthority rejected: name=%q data=%q", name, data)
+	}
+	// Wrong owner UID must be refused when enforceOwner=true.
+	if name, _ := authFromFileVerified(validPath, 0, uid+1, true); name != nil {
+		t.Fatalf("wrong-owner Xauthority accepted: %q", name)
+	}
+	// Symlink must be refused via O_NOFOLLOW.
+	linkPath := filepath.Join(dir, "link")
+	if err := os.Symlink(validPath, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if name, _ := authFromFileVerified(linkPath, 0, uid, true); name != nil {
+		t.Fatalf("symlink Xauthority accepted: %q", name)
+	}
+	// FIFO must be refused immediately via O_NONBLOCK without hanging.
+	fifoPath := filepath.Join(dir, "fifo")
+	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if name, _ := authFromFileVerified(fifoPath, 0, uid, true); name != nil {
+		t.Fatalf("FIFO Xauthority accepted: %q", name)
+	}
+	// Oversized file (>64 KiB) must be refused.
+	bigPath := filepath.Join(dir, "big")
+	big := append(append([]byte(nil), xauthBlob...), make([]byte, maxXauthBytes+16)...)
+	if err := os.WriteFile(bigPath, big, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if name, _ := authFromFileVerified(bigPath, 0, uid, true); name != nil {
+		t.Fatalf("oversized Xauthority accepted: %q", name)
+	}
+}
+
+func TestVerifyXServerPeerCredChecksPIDAndUID(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "x.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	c, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	uid := uint32(os.Getuid())
+	pid := os.Getpid()
+	if err := verifyXServerPeerCred(c, pid, []uint32{uid}); err != nil {
+		t.Fatalf("matching pid/uid rejected: %v", err)
+	}
+	if err := verifyXServerPeerCred(c, pid+1, []uint32{uid}); err == nil {
+		t.Fatal("mismatched pid was accepted")
+	}
+	if err := verifyXServerPeerCred(c, pid, []uint32{uid + 1}); err == nil {
+		t.Fatal("mismatched uid was accepted")
+	}
+}
+
+func TestSelectActiveForApprovalNeverCrossesVTOrSession(t *testing.T) {
+	bobRootXorg := xServer{pid: 100, uid: 0, display: ":0", vt: 7, xwayland: false}
+	aliceXorg := xServer{pid: 200, uid: 0, display: ":1", vt: 2, xwayland: false}
+	aliceXwl := xServer{pid: 300, uid: 1000, display: ":0", vt: -1, xwayland: true}
+
+	// Active Wayland user on VT 2 must NEVER fall back to another user's root Xorg on VT 7.
+	waylandAlice := linuxGraphicalSession{ID: "2", Name: "alice", UID: 1000, VT: 2, Type: "wayland", State: "active"}
+	if got, ok := selectActiveForApproval([]xServer{bobRootXorg}, waylandAlice, 2); ok {
+		t.Fatalf("Wayland approval crossed VT to root Xorg: %+v", got)
+	}
+	// With Alice's own Xwayland present alongside Bob's VT 7 Xorg, pick Alice's Xwayland.
+	if got, ok := selectActiveForApproval([]xServer{bobRootXorg, aliceXwl}, waylandAlice, 2); !ok || got.pid != aliceXwl.pid {
+		t.Fatalf("Wayland approval picked %+v (ok=%v), want Alice's Xwayland", got, ok)
+	}
+	// Active X11 user on VT 2 must NEVER cross to VT 7 Xorg when VT 2 Xorg is absent.
+	x11Alice := linuxGraphicalSession{ID: "2", Name: "alice", UID: 1000, VT: 2, Type: "x11", State: "active"}
+	if got, ok := selectActiveForApproval([]xServer{bobRootXorg}, x11Alice, 2); ok {
+		t.Fatalf("X11 approval crossed VT to VT 7 Xorg: %+v", got)
+	}
+	// Legitimate control: active X11 user on VT 2 selects VT 2 Xorg.
+	if got, ok := selectActiveForApproval([]xServer{bobRootXorg, aliceXorg}, x11Alice, 2); !ok || got.pid != aliceXorg.pid {
+		t.Fatalf("X11 approval picked %+v (ok=%v), want VT 2 Xorg", got, ok)
 	}
 }

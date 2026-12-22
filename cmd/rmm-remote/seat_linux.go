@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -105,8 +106,8 @@ func allDigits(s string) bool {
 
 // selectActive picks the X server bound to the active VT (preferring real Xorg
 // over Xwayland on that VT, and never picking an inactive Xorg on a different VT
-// ahead of an active-VT Xwayland). When activeVT is unknown (<0), prefers Xorg
-// over Xwayland.
+// ahead of an active-VT or VT-less Xwayland). When activeVT is unknown (<0),
+// prefers Xorg over Xwayland.
 func selectActive(cands []xServer, activeVT int) (xServer, bool) {
 	if len(cands) == 0 {
 		return xServer{}, false
@@ -122,6 +123,18 @@ func selectActive(cands []xServer, activeVT int) (xServer, bool) {
 				return c, true
 			}
 		}
+		// Prefer unknown-VT candidates (such as Xwayland, which takes no vtN arg)
+		// over servers explicitly bound to a different inactive VT.
+		for _, c := range cands {
+			if !c.xwayland && c.vt < 0 {
+				return c, true
+			}
+		}
+		for _, c := range cands {
+			if c.vt < 0 {
+				return c, true
+			}
+		}
 	}
 	for _, c := range cands {
 		if !c.xwayland {
@@ -129,6 +142,61 @@ func selectActive(cands []xServer, activeVT int) (xServer, bool) {
 		}
 	}
 	return cands[0], true
+}
+
+// selectActiveForApproval strictly binds an approval-gated session to the X
+// server belonging to sess on its active VT. It NEVER falls back to an Xorg
+// server running on a different VT or belonging to another user's session.
+func selectActiveForApproval(cands []xServer, sess linuxGraphicalSession, activeVT int) (xServer, bool) {
+	if len(cands) == 0 {
+		return xServer{}, false
+	}
+	vt := sess.VT
+	if vt < 0 {
+		vt = activeVT
+	}
+	if sess.Type == "wayland" {
+		// On Wayland, never attach to another session's Xorg on a different VT;
+		// only an Xwayland process owned by the active user may serve this session.
+		if vt >= 0 {
+			for _, c := range cands {
+				if c.xwayland && c.uid == sess.UID && c.vt == vt {
+					return c, true
+				}
+			}
+		}
+		for _, c := range cands {
+			if c.xwayland && c.uid == sess.UID && (c.vt < 0 || vt < 0) {
+				return c, true
+			}
+		}
+		return xServer{}, false
+	}
+	if vt >= 0 {
+		for _, c := range cands {
+			if !c.xwayland && c.vt == vt {
+				return c, true
+			}
+		}
+		// Only match a VT-less Xorg owned by the approving user (never another VT).
+		for _, c := range cands {
+			if !c.xwayland && c.vt < 0 && c.uid == sess.UID {
+				return c, true
+			}
+		}
+		return xServer{}, false
+	}
+	for _, c := range cands {
+		if !c.xwayland && c.uid == sess.UID {
+			return c, true
+		}
+	}
+	for _, c := range cands {
+		if !c.xwayland && c.uid == 0 {
+			return c, true
+		}
+	}
+	return xServer{}, false
 }
 
 // findActiveX scans /proc for X servers and returns the active one's display +
@@ -321,6 +389,46 @@ func procUID(pidDir string) (uint32, bool) {
 	return st.Uid, true
 }
 
+// checkXServerExe verifies that /proc/<pid>/exe points to a root-owned,
+// non-writable system X server binary so an unprivileged user cannot spoof
+// /proc/<pid>/comm via prctl(PR_SET_NAME, "Xorg") to trick root rmm-remote into
+// connecting to a fake socket or reading another user's Xauthority file.
+var checkXServerExe = verifyXServerExe
+
+func isTrustedXServerExePath(target string) bool {
+	target = strings.TrimSuffix(target, " (deleted)")
+	if target == "" || !filepath.IsAbs(target) || filepath.Clean(target) != target {
+		return false
+	}
+	base := filepath.Base(target)
+	if base != "Xorg" && base != "X" && base != "Xwayland" {
+		return false
+	}
+	for _, dir := range []string{"/usr/bin/", "/usr/lib/", "/usr/libexec/", "/bin/"} {
+		if strings.HasPrefix(target, dir) {
+			return true
+		}
+	}
+	return false
+}
+
+func verifyXServerExe(pidDir string) bool {
+	exeLink := pidDir + "/exe"
+	target, err := os.Readlink(exeLink)
+	if err != nil || !isTrustedXServerExePath(target) {
+		return false
+	}
+	fi, err := os.Stat(exeLink)
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && st.Uid == 0
+}
+
 func scanTrustedXServers(allowedUIDs []uint32) []xServer {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
@@ -342,6 +450,9 @@ func scanTrustedXServers(allowedUIDs []uint32) []xServer {
 		}
 		name := strings.TrimSpace(string(comm))
 		if name != "Xorg" && name != "X" && name != "Xwayland" {
+			continue
+		}
+		if !checkXServerExe(pdir) {
 			continue
 		}
 		cmdline, err := os.ReadFile(pdir + "/cmdline")
@@ -370,36 +481,56 @@ func resolveXDisplay(pick xServer) xServer {
 	return pick
 }
 
-// findActiveXForApproval locates the X server belonging to the currently active,
-// unlocked graphical user session on seat0. Fails closed on greeters, locked
-// screens, SSH-only logins, or rogue user-owned X processes.
+// findActiveXServerForApproval locates the trusted X server belonging to the
+// currently active, unlocked graphical user session on seat0. Fails closed on
+// greeters, locked screens, SSH-only logins, cross-VT mismatches, or spoofed
+// user-owned processes.
+func findActiveXServerForApproval() (xServer, linuxGraphicalSession, bool) {
+	sess, ok := activeGraphicalLogindSession(runLoginctl)
+	if !ok {
+		return xServer{}, linuxGraphicalSession{}, false
+	}
+	pick, found := findActiveXServerForApprovedSession(sess)
+	if !found {
+		return xServer{}, linuxGraphicalSession{}, false
+	}
+	return pick, sess, true
+}
+
+func findActiveXServerForApprovedSession(sess linuxGraphicalSession) (xServer, bool) {
+	cands := scanTrustedXServers([]uint32{0, sess.UID})
+	pick, found := selectActiveForApproval(cands, sess, readActiveVT())
+	if !found {
+		return xServer{}, false
+	}
+	return resolveXDisplay(pick), true
+}
+
 func findActiveXForApproval() (display, auth string, sess linuxGraphicalSession, ok bool) {
-	sess, ok = activeGraphicalLogindSession(runLoginctl)
+	pick, sess, ok := findActiveXServerForApproval()
 	if !ok {
 		return "", "", linuxGraphicalSession{}, false
 	}
-	cands := scanTrustedXServers([]uint32{0, sess.UID})
-	vt := sess.VT
-	if vt < 0 {
-		vt = readActiveVT()
-	}
-	pick, found := selectActive(cands, vt)
-	if !found {
-		return "", "", linuxGraphicalSession{}, false
-	}
-	pick = resolveXDisplay(pick)
 	return pick.display, pick.auth, sess, true
 }
 
-func findActiveX() (display, auth string, ok bool) {
+func findActiveXServer() (xServer, bool) {
 	cands := scanTrustedXServers(allowedXServerUIDs())
 	pick, ok := selectActive(cands, readActiveVT())
 	if !ok {
-		return "", "", false
+		return xServer{}, false
 	}
 	pick = resolveXDisplay(pick)
 	if pick.xwayland {
 		log.Printf("rmm-remote: WARNING active X is Xwayland (%s) — a Wayland session can't be captured via X11; the screen will be black. Use an Xorg session/greeter.", pick.display)
+	}
+	return pick, true
+}
+
+func findActiveX() (display, auth string, ok bool) {
+	pick, ok := findActiveXServer()
+	if !ok {
+		return "", "", false
 	}
 	return pick.display, pick.auth, true
 }

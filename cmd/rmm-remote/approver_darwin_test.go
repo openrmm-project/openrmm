@@ -22,4 +22,10 @@ func TestConsoleOwner(t *testing.T) {
 	if got := consoleOwner(mine+"-missing", uid); got != "" {
 		t.Errorf("unreadable console = %q, want none", got)
 	}
+	if got := consoleOwnerState(mine, uid, true); got != "" {
+		t.Errorf("locked screen = %q, want none", got)
+	}
+	if got := consoleOwnerState(mine, uid, false); got != strconv.Itoa(uid) {
+		t.Errorf("unlocked screen = %q, want %d", got, uid)
+	}
 }

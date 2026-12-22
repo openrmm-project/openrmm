@@ -52,9 +52,7 @@ func watchApprover(conn e2e.WSConn, approver string, current func() string, ever
 	for {
 		if now := current(); now == "" || now != approver {
 			log.Printf("rmm-remote: the approving user left the screen (was %q, now %q); ending the session", approver, now)
-			if g, ok := conn.(*gatedWSConn); ok {
-				g.forwarding.Store(false) // nothing more from the viewer gets through
-			}
+			stopGatedConn(conn)
 			select {
 			case errc <- errApproverLeft:
 			case <-done:

@@ -102,10 +102,24 @@ func (a *agent) startRemoteSession(rs protocol.RemoteStartMsg) {
 	}
 	needsSessionFile := rs.E2E || requireApproval || (supportsApproval && rs.Kind != protocol.RemoteKindFiles)
 	if needsSessionFile && (rs.E2E || requireApproval || supportsApproval) {
-		var consentPath string
+		var consentPath, targetUID string
 		consentCleanup := func() {}
 		if requireApproval {
-			consentPath, consentCleanup, err = createConsentResultFile(baseDir)
+			// Re-resolve the console user right before staging IPC files and
+			// launching the sidecar (ensureSidecar may have downloaded a new
+			// binary) so ownership, launch UID, and audit attribution stay bound
+			// to the same interactive user.
+			endpointUser, targetUID = resolveApprovalIdentity()
+			if endpointUser == "" {
+				log.Printf("remote: denying session %s (approval required, console user left before launch)", rs.SessionID)
+				a.queue(protocol.MsgRemoteConsent, protocol.RemoteConsentMsg{
+					SessionID: rs.SessionID,
+					Decision:  models.RemoteConsentNoUser,
+				})
+				a.reportRemoteConsentOutcome(rs, models.RemoteConsentNoUser, "No user is signed in to approve remote access.")
+				return
+			}
+			consentPath, consentCleanup, err = createConsentResultFileForUID(baseDir, targetUID)
 			if err != nil {
 				log.Printf("remote: could not prepare consent IPC file: %v", err)
 				a.reportRemoteFailure(rs, fmt.Sprintf("this endpoint could not prepare approval state: %v", err))
@@ -133,7 +147,8 @@ func (a *agent) startRemoteSession(rs protocol.RemoteStartMsg) {
 			a.reportRemoteFailure(rs, fmt.Sprintf("this endpoint could not prepare session parameters: %v", err))
 			return
 		}
-		if err := launchSidecar(bin, "", "", "-session", sessionFile); err != nil {
+		sidecarExited, err := launchSidecarForUID(bin, targetUID, "", "", "-session", sessionFile)
+		if err != nil {
 			_ = os.Remove(sessionFile)
 			consentCleanup()
 			log.Printf("remote: failed to start sidecar: %v", err)
@@ -141,7 +156,7 @@ func (a *agent) startRemoteSession(rs protocol.RemoteStartMsg) {
 			return
 		}
 		if requireApproval {
-			go a.watchConsentResult(rs.SessionID, consentPath, endpointUser, rs.ApprovalTimeoutSec, consentCleanup)
+			go a.watchConsentResultWithExit(rs.SessionID, consentPath, endpointUser, rs.ApprovalTimeoutSec, sidecarExited, consentCleanup)
 		}
 		return
 	}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -441,7 +442,9 @@ type session struct {
 	chat          *chatWindow
 	mu            sync.Mutex
 	uploads       map[uint8]*os.File // active viewer->agent uploads, by transfer id
+	uacMu         sync.Mutex
 	uacOff        bool               // true while we've moved UAC prompts off the secure desktop
+	uacClosed     bool               // true once runMedia is tearing down; blocks late setUAC(true)
 	kfReq         atomic.Bool        // a viewer asked for a full keyframe (e.g. on reconnect)
 	lockWanted    atomic.Bool        // a viewer asked to block the host's physical input
 	monitor       atomic.Int32       // 0 = whole virtual desktop, 1..N = one display
@@ -488,6 +491,11 @@ func (s *session) readMessages(errc chan<- error) {
 			errc <- err
 			return
 		}
+		select {
+		case <-s.done:
+			return
+		default:
+		}
 		s.onMessage(mt, data)
 	}
 }
@@ -531,9 +539,7 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 		if s.chat != nil {
 			s.chat.close()
 		}
-		if s.uacOff {
-			s.setUAC(false) // restore the secure desktop on disconnect
-		}
+		s.closeUAC() // restore the secure desktop and block late UAC toggles
 	}()
 
 	// single writer
@@ -598,6 +604,15 @@ func (s *session) desktopWorker() {
 			return
 		}
 		name := desktopName(h)
+		if s.requireApproval && !strings.EqualFold(name, "Default") {
+			procCloseDesktop.Call(h)
+			if cap != nil {
+				cap.close()
+				cap = nil
+			}
+			curName = ""
+			return
+		}
 		if !force && name != "" && name == curName && cap != nil {
 			procCloseDesktop.Call(h)
 			return
@@ -722,7 +737,7 @@ func (s *session) onMessage(mt int, data []byte) {
 		// Viewer (re)connected or its canvas was reset — force a full frame.
 		s.kfReq.Store(true)
 	case "chat":
-		if s.chat != nil {
+		if s.chat != nil && (e.From == "tech" || e.From == "guest") && e.Text != "" {
 			s.chat.append(chatLine(e.From, e.Name, e.Text))
 		}
 	case "guest_joined":

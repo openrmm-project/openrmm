@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"log"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -22,6 +23,20 @@ import (
 // transfer (transfer_linux.go) and in-session chat (a native X11 window,
 // chat_linux.go).
 func runMedia(conn e2e.WSConn, opts sessionOptions) error {
+	approvedSess, hasApprovedSess := linuxGraphicalSession{}, false
+	if opts.requireApproval {
+		approvedSess, hasApprovedSess = getApprovedLinuxSession()
+		if !hasApprovedSess {
+			stopGatedConn(conn)
+			return errApproverLeft
+		}
+		curSess, ok := activeGraphicalLogindSession(runLoginctl)
+		if !ok || curSess.ID != approvedSess.ID || curSess.UID != approvedSess.UID {
+			log.Printf("rmm-remote: approved user session ended before media start (was %s/uid=%d); terminating session", approvedSess.ID, approvedSess.UID)
+			stopGatedConn(conn)
+			return errApproverLeft
+		}
+	}
 	allowFiles := opts.allowFiles
 	clipMirror := &clipboardMirror{}
 	approvalGuard := newApprovalLockGuard(opts.approvalLockDir)
@@ -171,6 +186,11 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 			if err != nil {
 				errc <- err
 				return
+			}
+			select {
+			case <-done:
+				return
+			default:
 			}
 			if mt == websocket.BinaryMessage {
 				// viewer -> agent file upload chunk: [chFile][id][bytes]
@@ -327,10 +347,11 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 		var freshAttach bool
 		var attachedAt time.Time
 		var noticeSent, loggedOK bool
-		startedAt := time.Now()       // for the "time to first frame" log
-		var chat *chatLinux           // native in-session chat window (per X session)
-		var banner *bannerLinux       // subtle top-center "Remote session active" pill
-		var chatDisp, chatAuth string // active X display/auth, for reopening the chat
+		startedAt := time.Now() // for the "time to first frame" log
+		var chat *chatLinux     // native in-session chat window (per X session)
+		var banner *bannerLinux // subtle top-center "Remote session active" pill
+		var chatServer xServer  // active X server, for reopening the chat
+		var chatUIDs []uint32
 		chatOpts := chatLinuxOpts{
 			TechLabel:   opts.chatTechName,
 			CompanyName: opts.chatCompanyName,
@@ -369,32 +390,35 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 			}
 		}
 
-		approvedSess, hasApprovedSess := linuxGraphicalSession{}, false
-		if opts.requireApproval {
-			approvedSess, hasApprovedSess = getApprovedLinuxSession()
-		}
-
 		// reattach connects to the active X server when it differs from the
 		// current one (or when we have none); a no-op while the session is stable.
 		// For approval-gated sessions, verifies the active graphical user session
 		// still matches the user who granted consent, terminating the session on
 		// logout or user switch so another user is never observed without consent.
 		reattach := func() bool {
+			var pick xServer
+			var ok bool
+			var allowedUIDs []uint32
 			if hasApprovedSess {
-				curSess, ok := activeGraphicalLogindSession(runLoginctl)
-				if !ok || curSess.ID != approvedSess.ID || curSess.UID != approvedSess.UID {
+				curSess, active := activeGraphicalLogindSession(runLoginctl)
+				if !active || curSess.ID != approvedSess.ID || curSess.UID != approvedSess.UID {
 					log.Printf("rmm-remote: approved user session ended or switched (was %s/uid=%d); terminating session", approvedSess.ID, approvedSess.UID)
+					stopGatedConn(conn)
 					select {
 					case errc <- errApproverLeft:
 					default:
 					}
 					return false
 				}
+				allowedUIDs = []uint32{0, approvedSess.UID}
+				pick, ok = findActiveXServerForApprovedSession(approvedSess)
+			} else {
+				allowedUIDs = allowedXServerUIDs()
+				pick, ok = findActiveXServer()
 			}
-			disp, auth, ok := findActiveX()
 			key := ""
 			if ok {
-				key = disp + "\x00" + auth
+				key = pick.display + "\x00" + pick.auth + "\x00" + strconv.Itoa(pick.pid)
 			}
 			if x != nil && key == curKey {
 				return true
@@ -407,9 +431,9 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 			if !ok {
 				return true
 			}
-			nx, err := newX11At(disp, auth)
+			nx, err := newX11AtServer(pick, allowedUIDs)
 			if err != nil {
-				log.Printf("rmm-remote: x11 attach %s (auth=%s): %v", disp, auth, err)
+				log.Printf("rmm-remote: x11 attach %s (auth=%s): %v", pick.display, pick.auth, err)
 				curKey = "" // retry next eval
 				return true
 			}
@@ -421,22 +445,22 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 			enc.reset()
 			freshAttach = true
 			log.Printf("rmm-remote: attached x11 %s %dx%d xtest=%v keymap=%d",
-				disp, x.width, x.height, x.xtestOp != 0, len(x.keycodeFor))
+				pick.display, x.width, x.height, x.xtestOp != 0, len(x.keycodeFor))
 			// Open a fresh chat window on the new X server (the old one died with
 			// the previous session). Best-effort — nil if the handshake fails.
-			chatDisp, chatAuth = disp, auth
+			chatServer, chatUIDs = pick, allowedUIDs
 			if banner != nil {
 				banner.close()
 				banner = nil
 			}
 			if opts.banner {
-				banner = newBannerLinux(disp, auth, endSessionFunc(conn, errc))
+				banner = newBannerLinuxServer(pick, allowedUIDs, endSessionFunc(conn, errc))
 			}
 			if chat != nil {
 				chat.close()
 			}
 			if opts.chat {
-				chat = newChatWindowLinux(disp, auth, chatOpts, sendChat)
+				chat = newChatWindowLinuxServer(pick, allowedUIDs, chatOpts, sendChat)
 			}
 			return true
 		}
@@ -454,11 +478,11 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 			case msg := <-chatInbox:
 				// Reopen the window if the host user closed it (the WM kills the
 				// client, so a new tech message brings it back).
-				if opts.chat && (chat == nil || chat.isClosed()) && chatDisp != "" {
+				if opts.chat && (chat == nil || chat.isClosed()) && chatServer.display != "" {
 					if chat != nil {
 						chat.close()
 					}
-					chat = newChatWindowLinux(chatDisp, chatAuth, chatOpts, sendChat)
+					chat = newChatWindowLinuxServer(chatServer, chatUIDs, chatOpts, sendChat)
 				}
 				if chat != nil {
 					chat.append(msg)

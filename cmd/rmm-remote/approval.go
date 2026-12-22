@@ -43,6 +43,30 @@ type wsFrame struct {
 	err error
 }
 
+// approverAccount records the verified local username that granted consent so
+// consent.json carries the actual approving account for audit attribution.
+var approverAccountState struct {
+	mu   sync.Mutex
+	name string
+}
+
+func setApproverAccount(name string) {
+	approverAccountState.mu.Lock()
+	approverAccountState.name = models.CleanLoggedInUser(name)
+	approverAccountState.mu.Unlock()
+}
+
+func getApproverAccount() string {
+	approverAccountState.mu.Lock()
+	defer approverAccountState.mu.Unlock()
+	return approverAccountState.name
+}
+
+// consentOutcomeWritten tracks whether this process already recorded a consent
+// outcome to its IPC file so early exits before/during approval always write
+// "canceled" and release the agent's approval-pending input lock immediately.
+var consentOutcomeWritten atomic.Bool
+
 // gatedWSConn wraps a WebSocket connection during the pre-approval phase so a
 // single reader goroutine continuously observes viewer disconnects and
 // consent_cancel messages while dropping ALL media/input/clipboard/file frames
@@ -55,16 +79,19 @@ type gatedWSConn struct {
 	frames     chan wsFrame
 	cancel     chan struct{}
 	cancelOnce sync.Once
+	stopped    chan struct{}
+	stopOnce   sync.Once
 	closed     chan struct{}
 	closeOnce  sync.Once
 }
 
 func newGatedWSConn(inner e2e.WSConn) *gatedWSConn {
 	g := &gatedWSConn{
-		inner:  inner,
-		frames: make(chan wsFrame, 64),
-		cancel: make(chan struct{}),
-		closed: make(chan struct{}),
+		inner:   inner,
+		frames:  make(chan wsFrame, 64),
+		cancel:  make(chan struct{}),
+		stopped: make(chan struct{}),
+		closed:  make(chan struct{}),
 	}
 	go g.readLoop()
 	return g
@@ -76,6 +103,20 @@ func (g *gatedWSConn) signalCancel() {
 
 func (g *gatedWSConn) enableForwarding() {
 	g.forwarding.Store(true)
+}
+
+// stopForwarding immediately stops delivering both new and already-buffered
+// viewer frames to runMedia while keeping readLoop alive to observe close
+// handshake completion during closeAndWait.
+func (g *gatedWSConn) stopForwarding() {
+	g.forwarding.Store(false)
+	g.stopOnce.Do(func() { close(g.stopped) })
+}
+
+func stopGatedConn(conn e2e.WSConn) {
+	if g, ok := conn.(*gatedWSConn); ok {
+		g.stopForwarding()
+	}
 }
 
 // errEndedByUser is the session's result when the person at the device presses
@@ -94,7 +135,7 @@ func endSessionFunc(conn e2e.WSConn, errc chan<- error) func() {
 		return nil
 	}
 	return func() {
-		g.forwarding.Store(false) // nothing more from the viewer gets through
+		g.stopForwarding() // nothing more from the viewer gets through, including buffered frames
 		select {
 		case errc <- errEndedByUser:
 		default: // already ending
@@ -149,6 +190,7 @@ func (g *gatedWSConn) readLoop() {
 		}
 		select {
 		case g.frames <- wsFrame{mt: mt, b: b}:
+		case <-g.stopped:
 		case <-g.closed:
 			return
 		}
@@ -157,10 +199,19 @@ func (g *gatedWSConn) readLoop() {
 
 func (g *gatedWSConn) ReadMessage() (int, []byte, error) {
 	select {
-	case f := <-g.frames:
-		return f.mt, f.b, f.err
+	case <-g.stopped:
+		return 0, nil, os.ErrClosed
 	case <-g.closed:
 		return 0, nil, os.ErrClosed
+	default:
+	}
+	select {
+	case <-g.stopped:
+		return 0, nil, os.ErrClosed
+	case <-g.closed:
+		return 0, nil, os.ErrClosed
+	case f := <-g.frames:
+		return f.mt, f.b, f.err
 	}
 }
 
@@ -256,7 +307,17 @@ func awaitEndUserApproval(conn e2e.WSConn, opts sessionOptions) (e2e.WSConn, boo
 	switch decision {
 	case models.RemoteConsentApproved:
 		log.Printf("rmm-remote: end user approved remote access")
-		writeConsentResultFile(opts.consentResultPath, models.RemoteConsentApproved)
+		if opts.consentResultPath != "" {
+			if err := writeConsentResultFile(opts.consentResultPath, models.RemoteConsentApproved); err != nil {
+				log.Printf("rmm-remote: failed to record approval outcome (%v); failing closed", err)
+				_ = gated.writeJSON(map[string]any{
+					"t":        "consent_result",
+					"decision": models.RemoteConsentDenied,
+					"text":     consentDeniedMessage,
+				})
+				return nil, false, err
+			}
+		}
 		// Enable forwarding before notifying the viewer so an immediate
 		// post-approval keyframe request or control message is never dropped.
 		gated.enableForwarding()
@@ -275,12 +336,12 @@ func awaitEndUserApproval(conn e2e.WSConn, opts sessionOptions) (e2e.WSConn, boo
 			"decision": models.RemoteConsentTimeout,
 			"text":     consentTimeoutMessage,
 		})
-		writeConsentResultFile(opts.consentResultPath, models.RemoteConsentTimeout)
+		_ = writeConsentResultFile(opts.consentResultPath, models.RemoteConsentTimeout)
 		return nil, false, nil
 
 	case "canceled":
 		log.Printf("rmm-remote: remote access request canceled before user responded")
-		writeConsentResultFile(opts.consentResultPath, "canceled")
+		_ = writeConsentResultFile(opts.consentResultPath, "canceled")
 		return nil, false, nil
 
 	default:
@@ -290,7 +351,7 @@ func awaitEndUserApproval(conn e2e.WSConn, opts sessionOptions) (e2e.WSConn, boo
 			"decision": models.RemoteConsentDenied,
 			"text":     consentDeniedMessage,
 		})
-		writeConsentResultFile(opts.consentResultPath, models.RemoteConsentDenied)
+		_ = writeConsentResultFile(opts.consentResultPath, models.RemoteConsentDenied)
 		return nil, false, nil
 	}
 }
@@ -298,23 +359,38 @@ func awaitEndUserApproval(conn e2e.WSConn, opts sessionOptions) (e2e.WSConn, boo
 // writeConsentResultFile writes a complete newline-terminated JSON line into
 // the pre-created IPC file owned by the session user so rmm-agent can report
 // the decision over /ws/agent without creating files inside root-owned dirs.
-func writeConsentResultFile(path, decision string) {
-	if path == "" || (decision != "canceled" && !models.ValidRemoteConsentDecision(decision)) {
-		return
+func writeConsentResultFile(path, decision string) error {
+	if path == "" {
+		return nil
 	}
-	payload, err := json.Marshal(map[string]string{"decision": decision})
+	if decision != "canceled" && !models.ValidRemoteConsentDecision(decision) {
+		return errors.New("invalid consent decision")
+	}
+	rec := map[string]string{"decision": decision}
+	if decision == models.RemoteConsentApproved {
+		if acct := getApproverAccount(); acct != "" {
+			rec["endpoint_user"] = acct
+		}
+	}
+	payload, err := json.Marshal(rec)
 	if err != nil {
-		return
+		return err
 	}
 	payload = append(payload, '\n')
 	f, err := openConsentWriteNoFollow(path)
 	if err != nil {
 		log.Printf("rmm-remote: write consent result: %v", err)
-		return
+		return err
 	}
-	_, _ = f.Write(payload)
-	_ = f.Sync()
-	_ = f.Close()
+	_, werr := f.Write(payload)
+	serr := f.Sync()
+	cerr := f.Close()
+	if err := errors.Join(werr, serr, cerr); err != nil {
+		log.Printf("rmm-remote: write consent result: %v", err)
+		return err
+	}
+	consentOutcomeWritten.Store(true)
+	return nil
 }
 
 // approvalLockGuard checks whether rmm-agent currently has an active pending

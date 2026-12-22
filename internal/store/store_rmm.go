@@ -397,20 +397,27 @@ func (s *Store) DeleteUserSessionsExcept(ctx context.Context, userID, keepTokenH
 	return err
 }
 
+// APITokenIdentity returns the token's row id, role, and bound user id (empty
+// if unscoped) for an API token hash, if it is active.
+func (s *Store) APITokenIdentity(ctx context.Context, hash string) (tokenID, role, userID string, ok bool, err error) {
+	err = s.pool.QueryRow(ctx, `SELECT t.id::text, t.role, COALESCE(t.user_id::text, '') FROM api_tokens t
+		LEFT JOIN users u ON u.id = t.user_id
+		WHERE t.token_hash=$1 AND (t.expires_at IS NULL OR t.expires_at > now())
+		  AND (t.user_id IS NULL OR u.disabled_at IS NULL)`, hash).Scan(&tokenID, &role, &userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", "", false, nil
+	}
+	if err != nil {
+		return "", "", "", false, err
+	}
+	return tokenID, role, userID, true, nil
+}
+
 // APITokenRole returns the role and bound user id (empty if unscoped) for an API
 // token hash, if it exists.
 func (s *Store) APITokenRole(ctx context.Context, hash string) (role, userID string, ok bool, err error) {
-	err = s.pool.QueryRow(ctx, `SELECT t.role, COALESCE(t.user_id::text, '') FROM api_tokens t
-		LEFT JOIN users u ON u.id = t.user_id
-		WHERE t.token_hash=$1 AND (t.expires_at IS NULL OR t.expires_at > now())
-		  AND (t.user_id IS NULL OR u.disabled_at IS NULL)`, hash).Scan(&role, &userID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", false, nil
-	}
-	if err != nil {
-		return "", "", false, err
-	}
-	return role, userID, true, nil
+	_, role, userID, ok, err = s.APITokenIdentity(ctx, hash)
+	return role, userID, ok, err
 }
 
 // ---- per-user access scope ----

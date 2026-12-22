@@ -78,6 +78,7 @@ func setApprovedLinuxSession(s linuxGraphicalSession) {
 	approvedLinuxSess.sess = s
 	approvedLinuxSess.ok = true
 	approvedLinuxSess.mu.Unlock()
+	setApproverAccount(accountName(s.Name))
 }
 
 func getApprovedLinuxSession() (linuxGraphicalSession, bool) {
@@ -90,29 +91,45 @@ func getApprovedLinuxSession() (linuxGraphicalSession, bool) {
 // unlocked graphical user session. If no verified user display is reachable
 // (headless, greeter, locked screen, or untrusted X server peer), it fails closed.
 func promptEndUserApproval(req approvalRequest) string {
-	disp, auth, sess, ok := findActiveXForApproval()
+	pick, sess, ok := findActiveXServerForApproval()
 	if !ok {
 		log.Printf("approval: no active unlocked graphical user session found; failing closed")
 		return models.RemoteConsentDenied
 	}
-	conn, dnum, err := dialDisplayVerified(disp, 0, sess.UID)
+	conn, dnum, err := dialDisplayVerifiedPeer(pick.display, pick.pid, 0, sess.UID)
 	if err != nil {
-		log.Printf("approval: verified X11 dial %s failed (%v); failing closed", disp, err)
+		log.Printf("approval: verified X11 dial %s failed (%v); failing closed", pick.display, err)
 		return models.RemoteConsentDenied
 	}
 	defer conn.Close()
 
-	name, data := authFromFile(auth, dnum)
-	return runApprovalDialogLinux(conn, name, data, sess, req)
+	name, data := authFromFileVerified(pick.auth, dnum, pick.uid, pick.uid != 0)
+	return runApprovalDialogLinuxWithCheck(conn, name, data, sess, req, func() (linuxGraphicalSession, bool) {
+		return activeGraphicalLogindSession(runLoginctl)
+	})
 }
 
 // runApprovalDialogLinux shows the dialog on an X connection already verified
 // to belong to sess, and returns the decision.
 func runApprovalDialogLinux(conn net.Conn, name, data []byte, sess linuxGraphicalSession, req approvalRequest) string {
+	return runApprovalDialogLinuxWithCheck(conn, name, data, sess, req, func() (linuxGraphicalSession, bool) {
+		return activeGraphicalLogindSession(runLoginctl)
+	})
+}
+
+func runApprovalDialogLinuxWithCheck(conn net.Conn, name, data []byte, sess linuxGraphicalSession, req approvalRequest, currentSession func() (linuxGraphicalSession, bool)) string {
+	sameSession := func() bool {
+		if currentSession == nil {
+			return true
+		}
+		cur, ok := currentSession()
+		return ok && cur.ID == sess.ID && cur.UID == sess.UID
+	}
 	d := &approvalLinux{
 		conn:     conn,
 		deadline: time.Now().Add(req.Timeout),
 	}
+	_ = conn.SetDeadline(time.Now().Add(x11SetupTimeout))
 	if !d.handshake(name, data) {
 		return models.RemoteConsentDenied
 	}
@@ -125,6 +142,7 @@ func runApprovalDialogLinux(conn net.Conn, name, data []byte, sess linuxGraphica
 	above := d.internAtom("_NET_WM_STATE_ABOVE")
 	wmProtocols := d.internAtom("WM_PROTOCOLS")
 	d.wmDelete = d.internAtom("WM_DELETE_WINDOW")
+	_ = conn.SetDeadline(time.Time{})
 
 	d.font = d.newXID()
 	d.openFont(d.font, "fixed")
@@ -181,9 +199,13 @@ func runApprovalDialogLinux(conn net.Conn, name, data []byte, sess linuxGraphica
 					px := int(int16(le.Uint16(ev[24:])))
 					py := int(int16(le.Uint16(ev[26:])))
 					if linuxAllowBtn.contains(px, py) {
-						setApprovedLinuxSession(sess)
+						dec := models.RemoteConsentDenied
+						if sameSession() {
+							setApprovedLinuxSession(sess)
+							dec = models.RemoteConsentApproved
+						}
 						select {
-						case decisionCh <- models.RemoteConsentApproved:
+						case decisionCh <- dec:
 						default:
 						}
 						return
@@ -231,6 +253,10 @@ func runApprovalDialogLinux(conn net.Conn, name, data []byte, sess linuxGraphica
 			if time.Until(d.deadline) <= 0 {
 				d.markClosed()
 				return models.RemoteConsentTimeout
+			}
+			if !sameSession() {
+				d.markClosed()
+				return models.RemoteConsentDenied
 			}
 			d.redraw()
 		}
@@ -328,7 +354,11 @@ func (d *approvalLinux) loadKeymap() {
 		return
 	}
 	d.perCode = int(h[1])
-	n := int(le.Uint32(h[4:8])) * 4
+	words := uint64(le.Uint32(h[4:8]))
+	if words*4 > maxX11ControlReplyBytes {
+		return
+	}
+	n := int(words * 4)
 	buf := make([]byte, n)
 	if _, err := io.ReadFull(d.r, buf); err != nil {
 		return

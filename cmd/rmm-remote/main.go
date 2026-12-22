@@ -79,15 +79,33 @@ func main() {
 		sp = p
 		*relay, *ticket, *filesOnly, *noFiles, *noChat = p.Relay, p.Ticket, p.FilesOnly, p.NoFiles, p.NoChat
 	}
-	if *relay == "" {
-		log.Fatal("rmm-remote: -relay (or RMM_RELAY_URL) is required")
+	if err := runMain(*relay, *ticket, *filesOnly, *noFiles, *noChat, sp); err != nil {
+		log.Fatalf("rmm-remote: %v", err)
+	}
+}
+
+func runMain(relay, ticket string, filesOnly, noFiles, noChat bool, sp sessionParams) error {
+	isGuest := sp.GuestMode != ""
+	requireApproval := !filesOnly && !isGuest && sp.RequireApproval
+	// Ensure any early failure (dial error, E2E handshake abort, consent_pending
+	// write failure) still notifies rmm-agent so approval-pending-* is removed
+	// immediately instead of locking out input for 11 minutes.
+	if requireApproval && sp.ConsentResultPath != "" {
+		defer func() {
+			if !consentOutcomeWritten.Load() {
+				_ = writeConsentResultFile(sp.ConsentResultPath, "canceled")
+			}
+		}()
+	}
+	if relay == "" {
+		return errors.New("-relay (or RMM_RELAY_URL) is required")
 	}
 	exe, _ := os.Executable()
 	log.Printf("rmm-remote %s starting (pid %d, %s, %s)", remoteVersion, os.Getpid(), platformDetail(), bundleIdentity(exe))
 
 	var headers http.Header
-	if *ticket != "" {
-		headers = http.Header{"Authorization": []string{"Remote-Agent " + *ticket}}
+	if ticket != "" {
+		headers = http.Header{"Authorization": []string{"Remote-Agent " + ticket}}
 	} else {
 		// Agents released before the ticket handshake pass their one-time agent
 		// ticket in the legacy relay URL. Keep this path only for rolling upgrades;
@@ -98,11 +116,11 @@ func main() {
 	// refreshing its Local Network cache after an update, short enough that a
 	// relay that is really unreachable still fails promptly.
 	rawConn, err := retryDial(func() (*websocket.Conn, error) {
-		c, _, err := websocket.DefaultDialer.Dial(*relay, headers)
+		c, _, err := websocket.DefaultDialer.Dial(relay, headers)
 		return c, err
 	}, func(err error) bool { return dialRetryable(runtime.GOOS, err) }, 5, 250*time.Millisecond, time.Sleep, log.Printf)
 	if err != nil {
-		log.Fatalf("rmm-remote: dial relay: %v%s", err, dialHint(runtime.GOOS, err))
+		return fmt.Errorf("dial relay: %w%s", err, dialHint(runtime.GOOS, err))
 	}
 	defer rawConn.Close()
 
@@ -120,23 +138,22 @@ func main() {
 			SigDel:    sp.SigDel,
 		})
 		if err != nil {
-			log.Fatalf("rmm-remote: e2e handshake: %v", err)
+			return fmt.Errorf("e2e handshake: %w", err)
 		}
 		conn = e2eConn
 	}
 
-	isGuest := sp.GuestMode != ""
 	run := runMedia
-	if *filesOnly {
+	if filesOnly {
 		run = runFilesOnly // file transfer without screen capture
 	}
 	logoPNG, logoImg := decodeCustomLogo(sp.ChatLogoPNG)
 	opts := sessionOptions{
-		allowFiles:         !*noFiles && !isGuest,
-		chat:               !*noChat && !isGuest,
+		allowFiles:         !noFiles && !isGuest,
+		chat:               !noChat && !isGuest,
 		clipboard:          !isGuest,
-		banner:             !*filesOnly && !isGuest,
-		requireApproval:    !*filesOnly && !isGuest && sp.RequireApproval,
+		banner:             !filesOnly && !isGuest,
+		requireApproval:    requireApproval,
 		approvalTimeoutSec: sp.ApprovalTimeoutSec,
 		requesterName:      sp.RequesterName,
 		chatTechName:       sp.ChatTechName,
@@ -146,10 +163,10 @@ func main() {
 		consentResultPath:  sp.ConsentResultPath,
 		approvalLockDir:    sp.ApprovalLockDir,
 	}
-	if *filesOnly {
+	if filesOnly {
 		opts.allowFiles = !isGuest
 	}
-	if err := runPlatformUI(!*filesOnly, func() error {
+	if err := runPlatformUI(!filesOnly, func() error {
 		sessionConn := conn
 		if opts.requireApproval {
 			nextConn, approved, err := awaitEndUserApproval(conn, opts)
@@ -172,6 +189,7 @@ func main() {
 	}); err != nil {
 		log.Printf("rmm-remote: session ended: %v", err)
 	}
+	return nil
 }
 
 const remoteVersion = "0.20.0"
@@ -206,17 +224,22 @@ type sessionOptions struct {
 type sessionParams = e2e.SessionParams
 
 // readSessionFile reads the one-time parameters from a single handle. Never
-// reopen the pathname for writing during cleanup.
+// reopen the pathname for writing during cleanup: when os.Remove fails (e.g.,
+// macOS LaunchAgent inside a root-owned 0755 dir), truncate the already-open
+// descriptor to wipe ek_priv and relay tickets immediately.
 func readSessionFile(path string) (sessionParams, error) {
 	var p sessionParams
-	f, err := os.Open(path)
+	f, writable, err := openSessionFileForConsume(path)
 	if err != nil {
 		return p, err
 	}
 	const maxSessionParams = 64 << 10
 	b, err := io.ReadAll(io.LimitReader(f, maxSessionParams+1))
+	if rmErr := os.Remove(path); rmErr != nil && writable {
+		_ = f.Truncate(0)
+		_ = f.Sync()
+	}
 	_ = f.Close()
-	_ = os.Remove(path)
 	if err != nil {
 		return p, err
 	}

@@ -1119,11 +1119,11 @@ injection start.
     prompt and when accepting its approval. If the console user cannot be
     identified, the request is denied.
   - An approval belongs to the person who gave it. On Windows, Linux, and
-    macOS, the session ends when that person signs out or another user takes
-    the screen, including a Remote Desktop connection that takes over the
-    Windows session. The OpenRMM console then reconnects, which asks the person
-    now at the screen. Locking the screen also ends the session on Linux, but
-    not on Windows or macOS.
+    macOS, the session ends when that person signs out, locks the screen, or
+    another user takes the screen, including a Remote Desktop connection that
+    takes over the Windows session. The OpenRMM console then reconnects, which
+    asks the person now at the screen. On Windows, an approval-gated session
+    never attaches to the `Winlogon` lock desktop.
   - On Linux, approval is also verified against a trusted X11 server
     (`SO_PEERCRED`) and bound to the approving user's active logind session.
   - While any approval prompt is pending on a device, other active desktop

@@ -120,6 +120,10 @@ func readConsentResultBounded(path string) ([]byte, error) {
 // watchConsentResult polls the one-shot consent file written by rmm-remote and
 // reports the endpoint decision over the authenticated /ws/agent channel.
 func (a *agent) watchConsentResult(sessionID, path, endpointUser string, timeoutSec int, cleanup func()) {
+	a.watchConsentResultWithExit(sessionID, path, endpointUser, timeoutSec, nil, cleanup)
+}
+
+func (a *agent) watchConsentResultWithExit(sessionID, path, endpointUser string, timeoutSec int, sidecarExited <-chan struct{}, cleanup func()) {
 	defer cleanup()
 	if timeoutSec <= 0 {
 		timeoutSec = models.DefaultRemoteApprovalTimeoutSec
@@ -134,30 +138,55 @@ func (a *agent) watchConsentResult(sessionID, path, endpointUser string, timeout
 	ticker := time.NewTicker(150 * time.Millisecond)
 	defer ticker.Stop()
 
+	tryRead := func() bool {
+		raw, err := readConsentResultBounded(path)
+		if err != nil || len(raw) == 0 || raw[len(raw)-1] != '\n' {
+			return false
+		}
+		var res struct {
+			Decision     string `json:"decision"`
+			EndpointUser string `json:"endpoint_user"`
+		}
+		if json.Unmarshal(raw, &res) != nil {
+			return false
+		}
+		if res.Decision == "canceled" {
+			return true
+		}
+		if models.ValidRemoteConsentDecision(res.Decision) {
+			who := endpointUser
+			if actual := models.CleanLoggedInUser(res.EndpointUser); actual != "" {
+				who = actual
+			}
+			a.queue(protocol.MsgRemoteConsent, protocol.RemoteConsentMsg{
+				SessionID:    sessionID,
+				Decision:     res.Decision,
+				EndpointUser: who,
+			})
+			return true
+		}
+		return false
+	}
+
 	for {
-		if raw, err := readConsentResultBounded(path); err == nil && len(raw) > 0 && raw[len(raw)-1] == '\n' {
-			var res struct {
-				Decision string `json:"decision"`
-			}
-			if json.Unmarshal(raw, &res) == nil {
-				if res.Decision == "canceled" {
-					return
-				}
-				if models.ValidRemoteConsentDecision(res.Decision) {
-					a.queue(protocol.MsgRemoteConsent, protocol.RemoteConsentMsg{
-						SessionID:    sessionID,
-						Decision:     res.Decision,
-						EndpointUser: endpointUser,
-					})
-					return
-				}
-			}
+		if tryRead() {
+			return
 		}
 		if time.Now().After(deadline) {
 			return
 		}
 		select {
 		case <-a.quit:
+			return
+		case <-sidecarExited:
+			// Sidecar exited (cleanly or via crash/SIGKILL): drain any final
+			// consent line, then return promptly so approval-pending-* is
+			// removed immediately instead of locking out input for 11 minutes.
+			if tryRead() {
+				return
+			}
+			time.Sleep(150 * time.Millisecond)
+			_ = tryRead()
 			return
 		case <-ticker.C:
 		}

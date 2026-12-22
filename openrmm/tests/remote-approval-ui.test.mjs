@@ -238,3 +238,67 @@ test('RemoteApprovalProposalsPanel wires human review, live selection, impact co
   assert.match(propSrc, /approval\.proposals\.deviceMissing/);
   assert.match(devicesSrc, /window\.RemoteApprovalProposalsPanel/);
 });
+
+test('RemoteApprovalProposalReview treats inherit under ancestor_required=true as enabling and shows lower_level_off warning', () => {
+  const code = rmm2Src.slice(
+    rmm2Src.indexOf('function RemoteApprovalProposalReview('),
+    rmm2Src.indexOf('window.RemoteApprovalProposalsPanel = RemoteApprovalProposalsPanel;'),
+  );
+  const sandbox = {
+    React: {
+      createElement(type, props, ...children) {
+        return typeof type === 'function' ? type({ ...props, children }) : { type, props: props || {}, children };
+      },
+    },
+    useState: (v) => [v, () => {}],
+    useToast: () => ({ success() {}, info() {}, error() {} }),
+    api: {},
+    window: { dataBus: { emit() {} } },
+    t: (k, v) => (v ? `${k}:${v.n}` : k),
+    cx: (...v) => v.filter(Boolean).join(' '),
+    timeAgo: () => '1m',
+    approvalPolicyLabel: () => 'Inherit',
+    Modal: 'Modal',
+    Icon: 'Icon',
+    Button: 'Button',
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(transformSync(code, { loader: 'jsx' }).code, sandbox);
+  const textOf = (n) => (n == null ? '' : typeof n === 'string' ? n : Array.isArray(n) ? n.map(textOf).join(' ') : textOf(n.children));
+
+  const inheritUnderReq = sandbox.RemoteApprovalProposalReview({
+    proposal: {
+      id: 'p1', scope_type: 'site', target_id: 's1', target_name: 'HQ',
+      required: null, ancestor_required: true, lower_level_off: 2, affected_devices: 5,
+      proposed_by: 'mcp:api:tok1', created_at: '2026-01-01T00:00:00Z',
+    },
+    onClose() {},
+    canDecide: true,
+  });
+  const textReq = textOf(inheritUnderReq);
+  assert.match(textReq, /approval\.proposals\.enableWarn/);
+  assert.match(textReq, /approval\.proposals\.lowerOffNote:2/);
+  assert.doesNotMatch(textReq, /approval\.proposals\.weakenWarn/);
+
+  // Control: inherit when no ancestor requires approval still warns as weakening.
+  const inheritOff = sandbox.RemoteApprovalProposalReview({
+    proposal: {
+      id: 'p2', scope_type: 'site', target_id: 's1', target_name: 'HQ',
+      required: null, ancestor_required: false, lower_level_off: 0, affected_devices: 5,
+      proposed_by: 'mcp:api:tok1', created_at: '2026-01-01T00:00:00Z',
+    },
+    onClose() {},
+    canDecide: true,
+  });
+  assert.match(textOf(inheritOff), /approval\.proposals\.weakenWarn/);
+});
+
+test('RemoteViewer arms approvalPendingRef before WebSocket open and cleans up chat poll on terminal close', () => {
+  const startIdx = devicesSrc.indexOf('sessionId = session.id;');
+  const openIdx = devicesSrc.indexOf('ws.onopen = () => {', startIdx);
+  const beforeOpen = devicesSrc.slice(startIdx, openIdx);
+  assert.match(beforeOpen, /approvalPendingRef\.current = true;/);
+  const closeIdx = devicesSrc.indexOf('ws.onclose = (ev) => {', openIdx);
+  const closeHead = devicesSrc.slice(closeIdx, closeIdx + 400);
+  assert.ok(closeHead.indexOf('stopChatPoll();') < closeHead.indexOf('if (identityRejected || approvalTerminalRef.current)'));
+});

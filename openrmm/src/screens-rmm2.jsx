@@ -1118,7 +1118,8 @@ function RemoteApprovalProposalReview({ proposal, onClose, canDecide }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   if (!proposal) return null;
-  const weakens = proposal.required !== true;
+  const effectiveProposed = proposal.required === true || (proposal.required == null && !!proposal.ancestor_required);
+  const weakens = !effectiveProposed;
   const targetTitle = proposal.scope_type === 'agent'
     ? (window.DeviceBulk ? window.DeviceBulk.countLabel((proposal.agent_ids || []).length) : String((proposal.agent_ids || []).length))
     : (t('approval.scope.' + proposal.scope_type) + ': ' + (proposal.target_name || proposal.target_id || ''));

@@ -16,6 +16,7 @@ void rmmApprovalPrompt(const char *title, const char *message, const char *compa
 void rmmApprovalCancel(void);
 int rmmSetClipboard(const char *text);
 char *rmmReadClipboard(void);
+int rmmScreenIsLocked(void);
 void rmmPermissionNotice(int screenAllowed, int accessibilityAllowed);
 */
 import "C"
@@ -31,7 +32,10 @@ import (
 
 // AppKit's event loop must live on the initial process thread. File-only
 // sessions never initialize Cocoa or open a window.
-func init() { runtime.LockOSThread() }
+func init() {
+	runtime.LockOSThread()
+	screenIsLocked = func() bool { return C.rmmScreenIsLocked() != 0 }
+}
 
 func runPlatformUI(desktop bool, run func() error) error {
 	if !desktop {

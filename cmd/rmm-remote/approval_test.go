@@ -435,3 +435,125 @@ func TestCloseEndedByUserSendsTheReason(t *testing.T) {
 		t.Fatalf("waited %s after the server hung up", took)
 	}
 }
+
+func TestAwaitEndUserApprovalFailsClosedWhenConsentFileWriteFails(t *testing.T) {
+	prev := runApprovalPrompt
+	t.Cleanup(func() { runApprovalPrompt = prev })
+	runApprovalPrompt = func(req approvalRequest) string { return models.RemoteConsentApproved }
+
+	fc := newFakeWSConn()
+	missingPath := filepath.Join(t.TempDir(), "does-not-exist", "consent.json")
+	nextConn, approved, err := awaitEndUserApproval(fc, sessionOptions{
+		requireApproval:    true,
+		approvalTimeoutSec: 600,
+		consentResultPath:  missingPath,
+	})
+	if err == nil || approved || nextConn != nil {
+		t.Fatalf("expected fail-closed error when consent write fails, got conn=%v approved=%v err=%v", nextConn, approved, err)
+	}
+	msgs := fc.sentMessages()
+	if len(msgs) < 2 || msgs[len(msgs)-1]["decision"] != models.RemoteConsentDenied {
+		t.Fatalf("expected denied notice to viewer on consent write failure, got %+v", msgs)
+	}
+}
+
+func TestGatedWSConnStopForwardingBlocksBufferedFrames(t *testing.T) {
+	fake := newFakeWSConn()
+	gated := newGatedWSConn(fake)
+	defer gated.Close()
+	gated.enableForwarding()
+
+	// Buffer multiple frames ahead of termination.
+	fake.in <- wsFrame{mt: websocket.TextMessage, b: []byte(`{"t":"fdel","path":"/etc/important"}`)}
+	fake.in <- wsFrame{mt: websocket.TextMessage, b: []byte(`{"t":"uac","enable":true}`)}
+	deadline := time.Now().Add(time.Second)
+	for len(gated.frames) < 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	gated.stopForwarding()
+	if _, _, err := gated.ReadMessage(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("buffered frame drained after stopForwarding: err=%v, want os.ErrClosed", err)
+	}
+	// Closing the underlying peer still signals cancel for closeAndWait.
+	close(fake.in)
+	select {
+	case <-gated.cancel:
+	case <-time.After(time.Second):
+		t.Fatal("cancel was not signaled when underlying conn closed")
+	}
+}
+
+func TestReadSessionFileTruncatesWhenParentDirBlocksUnlink(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses 0500 directory unlink restrictions")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "session.json")
+	body, err := json.Marshal(e2e.SessionParams{
+		Relay:  "wss://rmm.example.test/ws/remote?role=agent&session=s1",
+		Ticket: "secret-ticket",
+		EKPriv: "secret-ek-priv",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate macOS root-owned 0755 sessionJobDir: owner can open O_RDWR and
+	// truncate the 0600 file, but cannot unlink it.
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	got, err := readSessionFile(path)
+	if err != nil {
+		t.Fatalf("readSessionFile failed: %v", err)
+	}
+	if got.EKPriv != "secret-ek-priv" {
+		t.Fatalf("readSessionFile lost EKPriv: %q", got.EKPriv)
+	}
+	rem, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile after truncate: %v", err)
+	}
+	if len(rem) != 0 {
+		t.Fatalf("ek_priv remained on disk (%d bytes) when unlink failed", len(rem))
+	}
+}
+
+func TestBoundChatTextCapsLengthAndStripsNul(t *testing.T) {
+	got := chatLine("tech", "", "hi\x00there")
+	if strings.ContainsRune(got, 0) || got != "Tech: hithere" {
+		t.Fatalf("chatLine did not strip NUL: %q", got)
+	}
+	huge := strings.Repeat("a", maxChatMessageRunes+500)
+	bounded := chatLine("tech", "", huge)
+	if len([]rune(strings.TrimPrefix(bounded, "Tech: "))) != maxChatMessageRunes {
+		t.Fatalf("bounded length = %d, want %d", len([]rune(strings.TrimPrefix(bounded, "Tech: "))), maxChatMessageRunes)
+	}
+}
+
+func TestRunMainEarlyExitWritesCanceledConsent(t *testing.T) {
+	consentOutcomeWritten.Store(false)
+	t.Cleanup(func() { consentOutcomeWritten.Store(false) })
+	consentFile := filepath.Join(t.TempDir(), "consent.json")
+	if err := os.WriteFile(consentFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := runMain("ws://127.0.0.1:1/ws/remote?role=agent&session=s1", "tok", false, false, false, sessionParams{
+		Relay:             "ws://127.0.0.1:1/ws/remote?role=agent&session=s1",
+		Ticket:            "tok",
+		RequireApproval:   true,
+		ConsentResultPath: consentFile,
+	})
+	if err == nil {
+		t.Fatal("expected dial error on unreachable port")
+	}
+	raw, rerr := os.ReadFile(consentFile)
+	if rerr != nil || !strings.Contains(string(raw), `"canceled"`) {
+		t.Fatalf("consent file after early exit = %q (err=%v), want canceled", string(raw), rerr)
+	}
+}

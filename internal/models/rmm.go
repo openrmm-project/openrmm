@@ -248,11 +248,12 @@ type RemoteApprovalProposalAgent struct {
 type RemoteApprovalProposal struct {
 	ID              string                        `json:"id"`
 	ScopeType       string                        `json:"scope_type"` // client | site | group | agent
-	TargetID        *string                       `json:"target_id,omitempty"`
-	TargetName      string                        `json:"target_name,omitempty"`
-	CurrentRequired *bool                         `json:"current_required,omitempty"`
-	AffectedDevices int                           `json:"affected_devices,omitempty"`
-	LowerLevelOff   int                           `json:"lower_level_off,omitempty"`
+	TargetID         *string                       `json:"target_id,omitempty"`
+	TargetName       string                        `json:"target_name,omitempty"`
+	CurrentRequired  *bool                         `json:"current_required,omitempty"`
+	AncestorRequired bool                          `json:"ancestor_required,omitempty"`
+	AffectedDevices  int                           `json:"affected_devices,omitempty"`
+	LowerLevelOff    int                           `json:"lower_level_off,omitempty"`
 	AgentIDs        []string                      `json:"agent_ids"`
 	AgentNames      []string                      `json:"agent_names,omitempty"`
 	Agents          []RemoteApprovalProposalAgent `json:"agents,omitempty"`

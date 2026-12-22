@@ -143,18 +143,23 @@ type chatLinux struct {
 // Returns nil (no error surfaced) if anything in the X handshake fails — chat is
 // best-effort and must never break the remote session.
 func newChatWindowLinux(display, authPath string, opts chatLinuxOpts, onSend func(string)) *chatLinux {
-	conn, dnum, err := dialDisplayVerified(display, allowedXServerUIDs()...)
+	return newChatWindowLinuxServer(xServer{display: display, auth: authPath}, allowedXServerUIDs(), opts, onSend)
+}
+
+func newChatWindowLinuxServer(s xServer, allowedUIDs []uint32, opts chatLinuxOpts, onSend func(string)) *chatLinux {
+	conn, dnum, err := dialDisplayVerifiedPeer(s.display, s.pid, allowedUIDs...)
 	if err != nil {
 		return nil
 	}
-	name, data := authFromFile(authPath, dnum)
+	name, data := authFromFileVerified(s.auth, dnum, s.uid, s.uid != 0)
 	c := &chatLinux{
 		conn:      conn,
 		onSend:    onSend,
-		self:      selfLabel(desktopAccount(authPath)),
+		self:      selfLabel(desktopAccount(s.auth)),
 		techLabel: chatTechLabel(opts.TechLabel),
 		header:    newLinuxBrand(opts.LogoImg, opts.CompanyName),
 	}
+	_ = conn.SetDeadline(time.Now().Add(x11SetupTimeout))
 	if !c.handshake(name, data) {
 		conn.Close()
 		return nil
@@ -166,6 +171,7 @@ func newChatWindowLinux(display, authPath string, opts chatLinuxOpts, onSend fun
 	winType := c.internAtom("_NET_WM_WINDOW_TYPE")
 	utility := c.internAtom("_NET_WM_WINDOW_TYPE_UTILITY")
 	wmIcon := c.internAtom("_NET_WM_ICON")
+	_ = conn.SetDeadline(time.Time{})
 
 	c.font = c.newXID()
 	c.openFont(c.font, "fixed")
@@ -298,7 +304,11 @@ func (c *chatLinux) loadKeymap() {
 		return
 	}
 	c.perCode = int(h[1])
-	n := int(le.Uint32(h[4:8])) * 4
+	words := uint64(le.Uint32(h[4:8]))
+	if words*4 > maxX11ControlReplyBytes {
+		return
+	}
+	n := int(words * 4)
 	buf := make([]byte, n)
 	if _, err := io.ReadFull(c.r, buf); err != nil {
 		return
@@ -740,6 +750,7 @@ func (c *chatLinux) parseEntry(line string) chatEntry {
 // addLocked records a message; c.mu is held. A burst from the same person in
 // the same minute reads as one message.
 func (c *chatLinux) addLocked(line string) {
+	line = boundChatText(line)
 	e := c.parseEntry(line)
 	e.lines = c.body.wrap(e.body, chatHistoryBox.w)
 	e.minute = time.Now().Format("15:04")
@@ -843,7 +854,9 @@ func (c *chatLinux) onKey(keycode int, shift bool) {
 		c.redraw()
 	case ks == 0x20 || (ks >= 0x21 && ks <= 0x7e) || (ks >= 0xa0 && ks <= 0xff):
 		c.mu.Lock()
-		c.input = append(c.input, rune(ks))
+		if len(c.input) < maxChatInputRunes {
+			c.input = append(c.input, rune(ks))
+		}
 		c.mu.Unlock()
 		c.redraw()
 	}

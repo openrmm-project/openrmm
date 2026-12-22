@@ -71,6 +71,7 @@ type ctxKey string
 
 const (
 	actorKey          ctxKey = "actor"
+	proposalActorKey  ctxKey = "proposalActor"
 	roleKey           ctxKey = "role"
 	scopeUserKey      ctxKey = "scopeUser"
 	permsKey          ctxKey = "permissions"
@@ -217,7 +218,7 @@ func (s *Server) Router() http.Handler {
 			principal = "token:" + auth.Hash(token)
 		}
 		return mcpserver.Identity{
-			Actor: actorOf(r), ScopeUser: s.scopeUserID(r),
+			Actor: proposalActorOf(r), ScopeUser: s.scopeUserID(r),
 			Principal: principal, Permissions: permissionsOf(r),
 		}
 	}, func(authorization string) mcpserver.AuthorizeFunc {
@@ -235,7 +236,7 @@ func (s *Server) Router() http.Handler {
 			if !set[models.PermMCPUse] {
 				return mcpserver.Identity{}, errors.New("MCP permission revoked")
 			}
-			return mcpserver.Identity{Actor: identity.actor, ScopeUser: identity.scopeUser, Principal: "token:" + auth.Hash(token), Permissions: set}, nil
+			return mcpserver.Identity{Actor: identity.proposalActor, ScopeUser: identity.scopeUser, Principal: "token:" + auth.Hash(token), Permissions: set}, nil
 		}
 	})
 	r.Group(func(r chi.Router) {
@@ -549,7 +550,7 @@ func (s *Server) Router() http.Handler {
 // ---------- middleware & helpers ----------
 
 type authenticatedIdentity struct {
-	actor, role, scopeUser, relayPrincipal string
+	actor, proposalActor, role, scopeUser, relayPrincipal string
 }
 
 func (s *Server) authenticateToken(ctx context.Context, path, token string) (authenticatedIdentity, error) {
@@ -557,7 +558,7 @@ func (s *Server) authenticateToken(ctx context.Context, path, token string) (aut
 		return authenticatedIdentity{}, store.ErrNotFound
 	}
 	if auth.ConstantTimeEqual(token, s.cfg.AdminToken) {
-		return authenticatedIdentity{actor: "admin", role: models.RoleAdmin, relayPrincipal: "admin"}, nil
+		return authenticatedIdentity{actor: "admin", proposalActor: "admin", role: models.RoleAdmin, relayPrincipal: "admin"}, nil
 	}
 	hash := auth.Hash(token)
 	if uid, role, err := s.store.SessionPrincipal(ctx, hash); err == nil {
@@ -565,11 +566,11 @@ func (s *Server) authenticateToken(ctx context.Context, path, token string) (aut
 		if err != nil {
 			return authenticatedIdentity{}, err
 		}
-		return authenticatedIdentity{actor: uid, role: role, scopeUser: scopeUser, relayPrincipal: uid}, nil
+		return authenticatedIdentity{actor: uid, proposalActor: uid, role: role, scopeUser: scopeUser, relayPrincipal: uid}, nil
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return authenticatedIdentity{}, err
 	}
-	if role, uid, ok, err := s.store.APITokenRole(ctx, hash); err != nil {
+	if tokenID, role, uid, ok, err := s.store.APITokenIdentity(ctx, hash); err != nil {
 		return authenticatedIdentity{}, err
 	} else if ok {
 		principal := "api:" + hash
@@ -581,7 +582,17 @@ func (s *Server) authenticateToken(ctx context.Context, path, token string) (aut
 				return authenticatedIdentity{}, err
 			}
 		}
-		return authenticatedIdentity{actor: "api", role: role, scopeUser: scopeUser, relayPrincipal: principal}, nil
+		// Keep actor="api" for REST semantics (including human-only proposal
+		// decision gates), while tagging MCP/AI proposals with the non-secret
+		// token row UUID so static API tokens cannot share quotas or supersede
+		// each other's proposals.
+		return authenticatedIdentity{
+			actor:          "api",
+			proposalActor:  "api:" + tokenID,
+			role:           role,
+			scopeUser:      scopeUser,
+			relayPrincipal: principal,
+		}, nil
 	}
 	if uid, role, ok, err := s.store.OAuthTokenPrincipal(ctx, hash); err != nil {
 		return authenticatedIdentity{}, err
@@ -593,7 +604,7 @@ func (s *Server) authenticateToken(ctx context.Context, path, token string) (aut
 		if err != nil {
 			return authenticatedIdentity{}, err
 		}
-		return authenticatedIdentity{actor: uid, role: role, scopeUser: scopeUser, relayPrincipal: uid}, nil
+		return authenticatedIdentity{actor: uid, proposalActor: uid, role: role, scopeUser: scopeUser, relayPrincipal: uid}, nil
 	}
 	return authenticatedIdentity{}, store.ErrNotFound
 }
@@ -630,6 +641,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		ctx := context.WithValue(r.Context(), actorKey, identity.actor)
+		ctx = context.WithValue(ctx, proposalActorKey, identity.proposalActor)
 		ctx = context.WithValue(ctx, roleKey, identity.role)
 		ctx = context.WithValue(ctx, scopeUserKey, identity.scopeUser)
 		ctx = context.WithValue(ctx, permsKey, permissionSet(perms))
@@ -1058,6 +1070,13 @@ func actorOf(r *http.Request) string {
 		return v
 	}
 	return "unknown"
+}
+
+func proposalActorOf(r *http.Request) string {
+	if v, ok := r.Context().Value(proposalActorKey).(string); ok && v != "" {
+		return v
+	}
+	return actorOf(r)
 }
 
 // relayPrincipalOf is a stable identity for binding a one-time viewer ticket to
@@ -2428,7 +2447,7 @@ func (s *Server) authorizeChat(token string) ai.AuthorizeFunc {
 		if !set[models.PermAIChatUse] {
 			return ai.ToolIdentity{}, errors.New("chat permission revoked")
 		}
-		return ai.ToolIdentity{Actor: identity.actor, ScopeUserID: identity.scopeUser, Permissions: set}, nil
+		return ai.ToolIdentity{Actor: identity.proposalActor, ScopeUserID: identity.scopeUser, Permissions: set}, nil
 	}
 }
 
@@ -2450,7 +2469,7 @@ func (s *Server) postChatMessage(w http.ResponseWriter, r *http.Request) {
 		title = string(rs[:60]) + "…"
 	}
 	_ = s.store.MaybeTitleChatSession(r.Context(), sessionID, title)
-	reply, err := s.chat.Respond(r.Context(), sessionID, in.Content, actorOf(r), s.scopeUserID(r), permissionsOf(r), s.authorizeChat(bearer(r)))
+	reply, err := s.chat.Respond(r.Context(), sessionID, in.Content, proposalActorOf(r), s.scopeUserID(r), permissionsOf(r), s.authorizeChat(bearer(r)))
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return

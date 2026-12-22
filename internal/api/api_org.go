@@ -72,19 +72,12 @@ func (s *Server) deleteClient(w http.ResponseWriter, r *http.Request) {
 	if !s.requireScope(w, r, models.ScopeClient, id) {
 		return
 	}
-	if !hasPermission(r, models.PermDevicesRemoteApproval) {
-		lowers, err := s.store.WouldLowerRemoteApprovalOnDelete(r.Context(), models.ScopeClient, id)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if lowers {
+	name, _ := s.store.ScopeName(r.Context(), models.ScopeClient, id)
+	if err := s.store.DeleteClientChecked(r.Context(), id, hasPermission(r, models.PermDevicesRemoteApproval)); err != nil {
+		if errors.Is(err, store.ErrApprovalPermissionRequired) {
 			writeErr(w, http.StatusForbidden, "deleting a client that disables required remote access approval requires "+models.PermDevicesRemoteApproval)
 			return
 		}
-	}
-	name, _ := s.store.ScopeName(r.Context(), models.ScopeClient, id)
-	if err := s.store.DeleteClient(r.Context(), id); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -199,21 +192,21 @@ func (s *Server) setDeviceSite(w http.ResponseWriter, r *http.Request) {
 	if in.SiteID != nil && !s.requireScope(w, r, models.ScopeSite, *in.SiteID) {
 		return
 	}
-	lowered, err := s.store.AgentsLosingRemoteApprovalOnMove(r.Context(), []string{agentID}, in.SiteID, nil)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := s.checkApprovalLowering(r, lowered, "moving or unfiling a device out of an approval-required scope"); err != nil {
-		writeBulkErr(w, err)
-		return
-	}
 	hostname := ""
 	if ag, err := s.store.GetAgent(r.Context(), agentID); err == nil && ag != nil {
 		hostname = ag.Hostname
 	}
-	if err := s.store.SetAgentSite(r.Context(), agentID, in.SiteID); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+	if err := s.store.SetAgentSiteChecked(r.Context(), agentID, in.SiteID, s.scopeUserID(r), hasPermission(r, models.PermDevicesRemoteApproval)); err != nil {
+		switch {
+		case errors.Is(err, store.ErrApprovalPermissionRequired):
+			writeErr(w, http.StatusForbidden, "moving or unfiling a device out of an approval-required scope requires "+models.PermDevicesRemoteApproval)
+		case errors.Is(err, store.ErrAncestorApprovalRequired):
+			writeErr(w, http.StatusForbidden, store.ErrAncestorApprovalRequired.Error())
+		case errors.Is(err, store.ErrNotFound):
+			writeErr(w, http.StatusNotFound, "device or site not found")
+		default:
+			writeErr(w, http.StatusInternalServerError, err.Error())
+		}
 		return
 	}
 	detail := map[string]any{"hostname": hostname}

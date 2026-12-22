@@ -56,6 +56,14 @@ func reapStaleApprovalMarkers(dir string) {
 	}
 }
 
+func resolveApprovalIdentity() (userName, uid string) {
+	return currentLoggedInUser(), ""
+}
+
+func createConsentResultFileForUID(baseDir, _ string) (string, func(), error) {
+	return createConsentResultFile(baseDir)
+}
+
 func createConsentResultFile(baseDir string) (string, func(), error) {
 	dir, err := os.MkdirTemp(baseDir, "remote-consent-")
 	if err != nil {

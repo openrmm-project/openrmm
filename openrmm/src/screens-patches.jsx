@@ -475,6 +475,7 @@ function PoliciesTab() {
   const [page, setPage] = useState(0);
   const [editing, setEditing] = useState(null);
   const [activating, setActivating] = useState(null);
+  const [deleting, setDeleting] = useState(null);
   const pols = q.data?.policies || [];
   const needle = search.trim().toLowerCase();
   const filtered = !needle ? pols : pols.filter((p) => [
@@ -533,7 +534,7 @@ function PoliciesTab() {
                   <div className="flex gap-1.5 shrink-0">
                     {!p.enabled && <Button size="sm" variant="primary" icon="check" onClick={() => setActivating(p)}>{t('patchpol.activate')}</Button>}
                     <Button size="sm" variant="ghost" icon="edit" onClick={() => setEditing(p)}>{t('action.edit')}</Button>
-                    <Button size="sm" variant="ghost" icon="trash" onClick={() => del(p)} />
+                    <Button size="sm" variant="ghost" icon="trash" title={t('action.delete')} onClick={() => setDeleting(p)} />
                   </div>
                 )}
               </div>
@@ -547,6 +548,8 @@ function PoliciesTab() {
           </>)}
       {editing && <PolicyModal policy={editing} onClose={() => setEditing(null)} />}
       {activating && <PatchPolicyActivation policy={activating} onClose={() => setActivating(null)} />}
+      <ConfirmDialog open={!!deleting} onClose={() => setDeleting(null)} onConfirm={() => del(deleting)} danger
+        title={t('patchpol.deleteTitle')} body={t('patchpol.deleteBody', { name: deleting?.name })} confirmLabel={t('action.delete')} />
     </div>
   );
 }

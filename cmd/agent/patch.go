@@ -251,6 +251,9 @@ func scanDarwinPatches(ctx context.Context) ([]protocol.PatchItem, error) {
 	return parseSoftwareUpdateList(string(out)), nil
 }
 
+// Match the Action field only. An update title can also mention a restart.
+var darwinRestartAction = regexp.MustCompile(`(?i)(?:^|,)\s*Action:\s*(?:restart|shut down)\s*(?:,|$)`)
+
 func parseSoftwareUpdateList(out string) []protocol.PatchItem {
 	var items []protocol.PatchItem
 	lines := strings.Split(out, "\n")
@@ -264,7 +267,7 @@ func parseSoftwareUpdateList(out string) []protocol.PatchItem {
 		if i+1 < len(lines) {
 			det := lines[i+1]
 			title, version = protocol.SoftwareUpdateTitle(det)
-			reboot = strings.Contains(strings.ToLower(det), "restart")
+			reboot = darwinRestartAction.MatchString(det)
 		}
 		class := protocol.PatchOther
 		if strings.Contains(strings.ToLower(title), "security") {
@@ -452,13 +455,19 @@ func installLinuxPatches(ctx context.Context, ids []string) ([]protocol.PatchRes
 // softwareupdate does not use up the time the install has.
 const darwinListTimeout = 5 * time.Minute
 
-// installDarwinPatches installs the given labels and asks for a restart only
-// when an update that needs one was installed. The install itself does not say,
-// so the answer comes from the list, where such an update carries
-// "Action: restart". The list is read again here because the approval can be
-// much older than the last scan. When it cannot be read, every label counts as
-// needing a restart: a macOS update that waits for one with nobody knowing is
-// worse than a restart inside the maintenance window.
+// softwareupdate can request a restart or shutdown during installation even
+// for a label missing from the list. The protocol has one pending flag for both.
+func darwinInstallNeedsRestart(out []byte) bool {
+	msg := strings.ToLower(string(out))
+	return strings.Contains(msg, "requires that you restart your computer") ||
+		strings.Contains(msg, "please restart immediately") ||
+		strings.Contains(msg, "your computer must shut down") ||
+		strings.Contains(msg, "please call halt(8)")
+}
+
+// installDarwinPatches reads the list again because approval can come long
+// after the last scan. If the list command fails, assume a successful install
+// needs a restart so a pending macOS update does not go unnoticed.
 //
 // Updates that need a restart go in a call of their own, after the others. On
 // Apple silicon a macOS update stops at a password the agent does not have, and
@@ -493,7 +502,8 @@ func installDarwinPatches(ctx context.Context, ids []string) ([]protocol.PatchRe
 			continue
 		}
 		out, err := softwareUpdate(ctx, append([]string{"-i"}, group.labels...)...)
-		res, restart := uniformResult(group.labels, err == nil, group.restart, errOut(err, out))
+		needsReboot := group.restart || darwinInstallNeedsRestart(out)
+		res, restart := uniformResult(group.labels, err == nil, needsReboot, errOut(err, out))
 		results = append(results, res...)
 		reboot = reboot || restart
 	}

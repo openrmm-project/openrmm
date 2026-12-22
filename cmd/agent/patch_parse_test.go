@@ -112,21 +112,39 @@ const (
 // must not fail the updates approved with it.
 func TestInstallDarwinPatchesAsksForARestartOnlyWhenNeeded(t *testing.T) {
 	failed := errors.New("exit status 1")
-	cases := []struct {
+	type installCase struct {
 		name        string
 		ids         []string
 		list        string
 		listErr     error
+		installOut  string
 		fails       string // the call that carries this label fails
 		wantCalls   [][]string
 		wantOK      map[string]bool
 		wantRestart map[string]bool
 		reboot      bool
-	}{
+	}
+	cases := []installCase{
 		{
 			name: "an update that needs no restart", ids: []string{testSafariLabel}, list: testMacUpdates,
 			wantCalls: [][]string{{"-i", testSafariLabel}},
 			wantOK:    map[string]bool{testSafariLabel: true},
+		},
+		{
+			name:        "a shutdown is pending only for the update that requests it",
+			ids:         []string{testMacOSLabel, testSafariLabel},
+			list:        strings.Replace(testMacUpdates, "Action: restart", "Action: shut down", 1),
+			wantCalls:   [][]string{{"-i", testSafariLabel}, {"-i", testMacOSLabel}},
+			wantOK:      map[string]bool{testSafariLabel: true, testMacOSLabel: true},
+			wantRestart: map[string]bool{testMacOSLabel: true}, reboot: true,
+		},
+		{
+			name:       "words in a title or usage text do not request a restart",
+			ids:        []string{"Tools"},
+			list:       "* Label: Tools\n Title: Restart and Shut Down Tools, Version: 1,",
+			installOut: "Installed Restart and Shut Down Tools\n--restart  Automatically restart (or shut down) if required",
+			wantCalls:  [][]string{{"-i", "Tools"}},
+			wantOK:     map[string]bool{"Tools": true},
 		},
 		{
 			name: "a macOS update goes after the others, in its own call",
@@ -149,6 +167,11 @@ func TestInstallDarwinPatchesAsksForARestartOnlyWhenNeeded(t *testing.T) {
 			wantRestart: map[string]bool{testMacOSLabel: true}, reboot: true,
 		},
 		{
+			name: "a failed installation cannot request a restart", ids: []string{testMacOSLabel},
+			installOut: "Please restart immediately.", fails: testMacOSLabel,
+			wantCalls: [][]string{{"-i", testMacOSLabel}},
+		},
+		{
 			name: "a label the list no longer has", ids: []string{"Safari17.0-17.0"}, list: testMacUpdates,
 			wantCalls: [][]string{{"-i", "Safari17.0-17.0"}},
 			wantOK:    map[string]bool{"Safari17.0-17.0": true},
@@ -159,6 +182,21 @@ func TestInstallDarwinPatchesAsksForARestartOnlyWhenNeeded(t *testing.T) {
 			wantOK:      map[string]bool{testMacOSLabel: true, testSafariLabel: true},
 			wantRestart: map[string]bool{testMacOSLabel: true, testSafariLabel: true}, reboot: true,
 		},
+	}
+	// The approved label can disappear from the list before installation.
+	for _, msg := range []string{
+		"You have installed one or more updates that requires that you restart your computer.",
+		"Please restart immediately.",
+		"To install these updates, your computer must shut down. Your computer will automatically start up to finish installation.",
+		"Please call halt(8) or select Shut Down from the Apple menu.",
+	} {
+		cases = append(cases, installCase{
+			name: msg, ids: []string{testMacOSLabel}, list: "No updates are available.",
+			installOut:  "Installing update\n" + msg + "\n",
+			wantCalls:   [][]string{{"-i", testMacOSLabel}},
+			wantOK:      map[string]bool{testMacOSLabel: true},
+			wantRestart: map[string]bool{testMacOSLabel: true}, reboot: true,
+		})
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -171,9 +209,9 @@ func TestInstallDarwinPatchesAsksForARestartOnlyWhenNeeded(t *testing.T) {
 				}
 				calls = append(calls, args)
 				if c.fails != "" && slices.Contains(args, c.fails) {
-					return []byte("Password:"), failed
+					return []byte(c.installOut), failed
 				}
-				return nil, nil
+				return []byte(c.installOut), nil
 			}
 			results, reboot := installDarwinPatches(context.Background(), c.ids)
 			if !reflect.DeepEqual(calls, c.wantCalls) {

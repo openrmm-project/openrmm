@@ -144,11 +144,16 @@ The agent remains CGO-free and invokes native tools:
 - Windows: PowerShell/WUA;
 - Debian/Ubuntu: apt tooling;
 - Fedora/RHEL family: dnf update metadata;
-- macOS: `softwareupdate`. An install reads the list of updates again and asks
-  for a restart only when an update marked `Action: restart` was installed; if
-  the list cannot be read, it asks for one. Those updates are installed in a
-  call of their own, after the others, so that one failing does not fail the
-  rest.
+- macOS: The agent runs `softwareupdate -l` again before installation. It
+  installs updates marked `Action: restart` or `Action: shut down` in a separate
+  batch after the others so a failure in that batch leaves earlier results
+  intact. A successful batch sets the restart flag if the list or the installer
+  requests a restart or shutdown. If the list command fails, the agent sets
+  the flag on any successful install as a precaution.
+
+The console shows both actions as **Restart required**. If macOS asks for a
+shutdown, shut down the Mac to finish the update. An automatic restart under
+a patch policy can clear the pending flag without completing that update.
 
 On a Mac with Apple silicon, `softwareupdate` installs a macOS update only with
 the password of a user who owns the volume (its `--user` and `--stdinpass`

@@ -15,7 +15,7 @@ func screenUser() string {
 	if err := windows.ProcessIdToSessionId(uint32(os.Getpid()), &own); err != nil {
 		return ""
 	}
-	return consoleSessionUser(own, windows.WTSGetActiveConsoleSessionId(), sessionAccount())
+	return consoleSessionUser(own, windows.WTSGetActiveConsoleSessionId(), consoleAccount())
 }
 
 func consoleSessionUser(own, console uint32, account string) string {

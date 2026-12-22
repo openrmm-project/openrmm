@@ -107,8 +107,7 @@ var macApproval struct {
 	ch chan string
 }
 
-func promptEndUserApproval(req approvalRequest) string {
-	approverScreen = screenUser()
+func showApprovalPrompt(req approvalRequest) string {
 	ch := make(chan string, 1)
 	macApproval.Lock()
 	macApproval.ch = ch

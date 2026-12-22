@@ -8,6 +8,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/p1ngu/rmm/internal/e2e"
+	"github.com/p1ngu/rmm/internal/models"
 )
 
 // An approval is one person's: when they sign out or someone else takes the
@@ -23,8 +24,25 @@ var errApproverLeft = errors.New("the user who approved the session no longer ha
 // approverCheckInterval bounds how long a session outlives its approver.
 const approverCheckInterval = 500 * time.Millisecond
 
-// approverScreen is screenUser when the approval prompt opened.
+// approverScreen is the console user who approved this sidecar's session.
 var approverScreen string
+
+// approveForConsoleUser binds consent to the same console user before and
+// after the prompt. A failed identity check must leave forwarding disabled.
+func approveForConsoleUser(req approvalRequest, prompt func(approvalRequest) string, currentUser func() string) (decision, approver string) {
+	initial := currentUser()
+	if initial == "" {
+		return models.RemoteConsentDenied, ""
+	}
+	decision = prompt(req)
+	if decision != models.RemoteConsentApproved {
+		return decision, ""
+	}
+	if currentUser() != initial {
+		return models.RemoteConsentDenied, ""
+	}
+	return decision, initial
+}
 
 // watchApprover ends the session once current differs from approver. An empty
 // current means that nobody, or someone in another session, has the screen.

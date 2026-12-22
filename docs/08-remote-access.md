@@ -1115,6 +1115,9 @@ injection start.
     endpoint (including Linux SSH-only logins, greeters, locked screens, or
     Windows RDP-only sessions without a console user), the agent denies the
     request immediately (`no_user`).
+  - Windows and macOS require the same console user before showing the
+    prompt and when accepting its approval. If the console user cannot be
+    identified, the request is denied.
   - An approval belongs to the person who gave it. On Windows, Linux, and
     macOS, the session ends when that person signs out or another user takes
     the screen, including a Remote Desktop connection that takes over the

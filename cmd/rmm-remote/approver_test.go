@@ -10,7 +10,36 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/p1ngu/rmm/internal/models"
 )
+
+func TestApproveForConsoleUser(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, after, response, decision, approver string
+		promptShown                                       bool
+	}{
+		{"no console user", "", "", models.RemoteConsentApproved, models.RemoteConsentDenied, "", false},
+		{"same console user", "ana", "ana", models.RemoteConsentApproved, models.RemoteConsentApproved, "ana", true},
+		{"console user signs out", "ana", "", models.RemoteConsentApproved, models.RemoteConsentDenied, "", true},
+		{"console user changes", "ana", "rui", models.RemoteConsentApproved, models.RemoteConsentDenied, "", true},
+		{"request times out", "ana", "ana", models.RemoteConsentTimeout, models.RemoteConsentTimeout, "", true},
+		{"viewer cancels", "ana", "ana", "canceled", "canceled", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := tc.before
+			shown := false
+			decision, approver := approveForConsoleUser(approvalRequest{}, func(approvalRequest) string {
+				shown = true
+				current = tc.after
+				return tc.response
+			}, func() string { return current })
+			if decision != tc.decision || approver != tc.approver || shown != tc.promptShown {
+				t.Errorf("got (%q, %q, %t), want (%q, %q, %t)",
+					decision, approver, shown, tc.decision, tc.approver, tc.promptShown)
+			}
+		})
+	}
+}
 
 // The session lasts while the person who approved it has the screen, and ends
 // for a sign-out, a switch, or an approval nobody could be named for.

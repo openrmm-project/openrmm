@@ -102,6 +102,12 @@ tag.
   cross, as the create-user form does. Editing a user's email address also
   checks a new address before saving it
   ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Deleting a script or a patch policy asks first.** Both went at the first
+  click, while policies, tasks and checks ask. They now open the same dialog,
+  with the name of what is being deleted. For a script it also says that the
+  scheduled tasks using it will have nothing to run, and a delete the server
+  refuses shows why instead of doing nothing
+  ([#416](https://github.com/openrmm-project/openrmm/pull/416)).
 
 ## [0.14.2] - 2026-12-16
 

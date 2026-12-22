@@ -332,7 +332,11 @@ function ScriptEditor({ script, onClose, categories = [] }) {
     try { const b = { name, description: desc, category, shell, body, params, variables }; if (script) await api.updateScript(script.id, b); else await api.createScript(b); toast.success(script ? t('script.saved') : t('script.created')); onClose(); }
     catch (e) { toast.error(t('common.failed'), e.message); } finally { setBusy(false); }
   };
-  const del = async () => { await api.deleteScript(script.id); toast.info(t('script.deleted')); onClose(); };
+  const [confirmDel, setConfirmDel] = useState(false);
+  const del = async () => {
+    try { await api.deleteScript(script.id); toast.info(t('script.deleted')); onClose(); }
+    catch (e) { toast.error(t('common.failed'), e.message); }
+  };
   const pending = !!script?.pending;
   // Approving is reviewed: the stored script, as it will run, is on screen
   // until the person confirms.
@@ -346,7 +350,9 @@ function ScriptEditor({ script, onClose, categories = [] }) {
   };
 
   return (
-    <Drawer open onClose={onClose} width="max-w-[760px]">
+    // Escape reaches the drawer and the dialog over it. While the delete is
+    // being confirmed it only closes the dialog, so an unsaved edit is kept.
+    <Drawer open onClose={() => { if (!confirmDel) onClose(); }} width="max-w-[760px]">
       <div className="px-5 py-4 border-b border-line flex items-center gap-3">
         <div className="h-9 w-9 rounded-xl bg-raised border border-line flex items-center justify-center text-muted"><Icon name="script" size={17} /></div>
         <div className="flex-1"><div className="text-[15px] font-semibold text-ink">{script ? script.name : t('scripts.new')}</div><div className="text-[12px] text-faint">{readOnly ? t('script.readOnly') : runBlocked && can('jobs.create') && !pending ? t('script.saveBeforeRun') : t('script.editing')}</div></div>
@@ -392,10 +398,12 @@ function ScriptEditor({ script, onClose, categories = [] }) {
       </div>
       {!readOnly && (
         <div className="px-5 py-3.5 border-t border-line flex justify-between gap-2">
-          {script ? <Button variant="danger" icon="trash" onClick={del}>{t('action.delete')}</Button> : <span />}
+          {script ? <Button variant="danger" icon="trash" onClick={() => setConfirmDel(true)}>{t('action.delete')}</Button> : <span />}
           <div className="flex gap-2"><Button variant="ghost" onClick={onClose}>{t('action.cancel')}</Button><Button variant="primary" loading={busy} onClick={save} disabled={!name || !body || (shell === 'cmd' && variables.length > 0)}>{script ? t('script.save') : t('script.create')}</Button></div>
         </div>
       )}
+      {script && <ConfirmDialog open={confirmDel} onClose={() => setConfirmDel(false)} onConfirm={del} danger
+        title={t('script.deleteTitle')} body={t('script.deleteBody', { name: script.name })} confirmLabel={t('action.delete')} />}
       {runOpen && <RunOnDevice script={{ id: script.id, name: script.name, shell: script.shell, body: script.body, params: script.params || [], variables: script.variables || [] }} devMap={devMap} onClose={() => setRunOpen(false)} onDone={onClose} />}
       <ReviewModal open={reviewing} onClose={() => setReviewing(false)} busy={approving} onConfirm={approve}
         title={script && t('review.scriptTitle', { name: script.name })} intro={t('review.scriptIntro')} confirmLabel={t('proposal.approve')}>

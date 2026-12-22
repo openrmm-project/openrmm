@@ -265,21 +265,11 @@ func startSessionJobParamsMonitored(uid, dir string, sp e2e.SessionParams) (<-ch
 	exited := make(chan struct{})
 	go func(target string) {
 		defer close(exited)
-		// Brief grace period for launchd to spawn the process before polling.
-		time.Sleep(2 * time.Second)
-		deadline := time.Now().Add(65 * time.Minute)
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		for {
+		if waitJobExit(func() bool {
 			out, err := launchctl("print", target)
-			if err != nil || !strings.Contains(string(out), "state = running") {
-				_ = os.Remove(params)
-				return
-			}
-			if time.Now().After(deadline) {
-				return
-			}
-			<-ticker.C
+			return err == nil && strings.Contains(string(out), "state = running")
+		}, 30*time.Second, 65*time.Minute, time.Second) {
+			_ = os.Remove(params)
 		}
 	}("gui/" + uid + "/" + label)
 	return exited, nil

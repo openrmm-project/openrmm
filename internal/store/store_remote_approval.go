@@ -21,8 +21,8 @@ const (
 	// MaxPendingRemoteApprovalProposals bounds the total open AI/MCP proposal
 	// queue across all proposers.
 	MaxPendingRemoteApprovalProposals = 500
-	remoteApprovalProposalLockID  = int64(0x524d4d5f52415050) // "RMM_RAPP"
-	remoteApprovalHierarchyLockID = int64(0x524d4d5f52414849) // "RMM_RAHI"
+	remoteApprovalProposalLockID      = int64(0x524d4d5f52415050) // "RMM_RAPP"
+	remoteApprovalHierarchyLockID     = int64(0x524d4d5f52414849) // "RMM_RAHI"
 )
 
 // ErrTooManyProposals is returned when the pending proposal queue is full.

@@ -38,6 +38,17 @@ func screenUser() string {
 	return consoleSessionUserState(own, windows.WTSGetActiveConsoleSessionId(), consoleAccount(), wtsSessionLocked(own), inputDesktopIsDefault())
 }
 
+// approverOnScreen is what a running session keeps checking. Unlike screenUser
+// it accepts the secure desktop while the session is unlocked: a UAC prompt is
+// still the approver's screen. Capture and input stay off it (desktopWorker).
+func approverOnScreen() string {
+	var own uint32
+	if err := windows.ProcessIdToSessionId(uint32(os.Getpid()), &own); err != nil {
+		return ""
+	}
+	return consoleSessionUserState(own, windows.WTSGetActiveConsoleSessionId(), consoleAccount(), wtsSessionLocked(own), true)
+}
+
 func consoleSessionUser(own, console uint32, account string) string {
 	if own != console || account == "" {
 		return ""

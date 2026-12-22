@@ -328,7 +328,8 @@ endpoint ↔ your **hbbs/hbbr** (self-hosted or a plan) ↔ the technician's vie
   heap-owned storage across Win32 callbacks. Linux/macOS refresh the sidecar
   before launch, just like Windows, so the first new session uses the update.
 - **Input lock:** not available in sessions that required the user's approval
-  (see "Active session indicator").
+  (see "Active session indicator"). Neither is **Ctrl+Alt+Delete** on Windows,
+  whose security screen these sessions do not show.
 - **Input lock (Windows):** the **Lock input** button in the viewer blocks the
   host's **physical** keyboard and mouse for the duration of the session, so the
   person at the machine can't fight the technician. It uses system-wide
@@ -1123,7 +1124,8 @@ injection start.
     another user takes the screen, including a Remote Desktop connection that
     takes over the Windows session. The OpenRMM console then reconnects, which
     asks the person now at the screen. On Windows, an approval-gated session
-    never attaches to the `Winlogon` lock desktop.
+    never shows, or types into, the secure desktop: while a UAC prompt is on it
+    the picture stops until the person answers, and the session goes on.
   - On Linux, approval is also verified against a trusted X11 server
     (`SO_PEERCRED`) and bound to the approving user's active logind session.
   - While any approval prompt is pending on a device, other active desktop

@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -119,6 +120,26 @@ func TestInputLockRefusedAfterApproval(t *testing.T) {
 	s.lockWanted.Store(true)
 	s.onMessage(websocket.TextMessage, []byte(`{"t":"lockinput","enable":false}`))
 	waitChat(t, "released input lock", func() bool { return !s.lockWanted.Load() })
+}
+
+// The security screen would cover the user's own screen and the technician would
+// see nothing of it, so the button is off and a request is answered with why.
+func TestSecureAttentionRefusedAfterApproval(t *testing.T) {
+	s := &session{out: make(chan wsMsg, 4), done: make(chan struct{}), inputCh: make(chan []byte),
+		approvalGuard: newApprovalLockGuard(t.TempDir()), requireApproval: true}
+	defer close(s.done)
+	if err := s.secureAttention(); !errors.Is(err, errSecureAttentionRefused) {
+		t.Fatalf("hello announces Ctrl+Alt+Delete: %v", err)
+	}
+	s.onMessage(websocket.TextMessage, []byte(`{"t":"cad"}`))
+	var ack struct {
+		T   string `json:"t"`
+		OK  bool   `json:"ok"`
+		Err string `json:"err"`
+	}
+	if err := json.Unmarshal((<-s.out).data, &ack); err != nil || ack.T != "cad" || ack.OK || ack.Err != errSecureAttentionRefused.Error() {
+		t.Fatalf("answer to Ctrl+Alt+Delete = %+v err=%v, want a refusal", ack, err)
+	}
 }
 
 func stopTestChat(t *testing.T, cw *chatWindow) {

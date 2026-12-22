@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"log"
@@ -525,7 +526,7 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 	}
 	errc := make(chan error, 3)
 	if opts.requireApproval {
-		go watchApprover(conn, approverScreen, screenUser, approverCheckInterval, errc, s.done)
+		go watchApprover(conn, approverScreen, approverOnScreen, approverCheckInterval, errc, s.done)
 	}
 	var banner *sessionBanner
 	if opts.banner {
@@ -548,7 +549,7 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 	// a Windows Secure Attention Sequence, not an injectable keyboard chord, so
 	// the viewer only enables its button when SendSAS and the local policy allow it.
 	hello := map[string]any{"t": "hello", "v": remoteVersion, "allow_files": allowFiles, "chat": s.chat != nil, "guest_chat": true, "user": sessionAccount()}
-	if err := secureAttentionAvailable(); err != nil {
+	if err := s.secureAttention(); err != nil {
 		// Announced once per session and never revised, so when the button comes
 		// up greyed this line is the only record of why.
 		log.Printf("cad: secure attention unavailable: %v", err)
@@ -577,6 +578,18 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 
 const genericAll = 0x10000000
 
+// errSecureAttentionRefused: the technician would see nothing of the security
+// screen in an approved session, and it would cover the person's own.
+var errSecureAttentionRefused = errors.New("Ctrl+Alt+Delete is not available when the user approved the session")
+
+// secureAttention reports why the viewer's Ctrl+Alt+Delete button is off.
+func (s *session) secureAttention() error {
+	if s.requireApproval {
+		return errSecureAttentionRefused
+	}
+	return secureAttentionAvailable()
+}
+
 // desktopWorker streams frames and injects input, re-attaching its thread to
 // whichever desktop is currently receiving input.
 func (s *session) desktopWorker() {
@@ -585,6 +598,7 @@ func (s *session) desktopWorker() {
 	var cap *capturer
 	var curDesk uintptr
 	var curName string
+	var offLimits bool // an approved session is not shown, or typed into, this desktop
 	enc := newVideoEncoder(jpegQuality())
 	pace := newPacer()
 	defer func() {
@@ -604,7 +618,8 @@ func (s *session) desktopWorker() {
 			return
 		}
 		name := desktopName(h)
-		if s.requireApproval && !strings.EqualFold(name, "Default") {
+		offLimits = s.requireApproval && !strings.EqualFold(name, "Default")
+		if offLimits {
 			procCloseDesktop.Call(h)
 			if cap != nil {
 				cap.close()
@@ -646,7 +661,9 @@ func (s *session) desktopWorker() {
 		case data := <-s.inputCh:
 			pace.markActivity()
 			ensure(false)
-			handleInput(data, cap)
+			if !offLimits {
+				handleInput(data, cap)
+			}
 		case <-ticker.C:
 			// Backpressure: skip the tick before capture/encode when the writer
 			// hasn't drained the queue — the tile diff folds the change into the
@@ -782,6 +799,10 @@ func (s *session) onMessage(mt int, data []byte) {
 		}
 	case "cad":
 		if s.approvalGuard.pending() {
+			return
+		}
+		if s.requireApproval {
+			s.sendJSON(map[string]any{"t": "cad", "ok": false, "err": errSecureAttentionRefused.Error()})
 			return
 		}
 		// The named-pipe round-trip can wait on the broker; don't stall input.

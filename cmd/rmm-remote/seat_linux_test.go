@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"testing"
 )
@@ -381,5 +382,33 @@ func TestSelectActiveForApprovalNeverCrossesVTOrSession(t *testing.T) {
 	// Legitimate control: active X11 user on VT 2 selects VT 2 Xorg.
 	if got, ok := selectActiveForApproval([]xServer{bobRootXorg, aliceXorg}, x11Alice, 2); !ok || got.pid != aliceXorg.pid {
 		t.Fatalf("X11 approval picked %+v (ok=%v), want VT 2 Xorg", got, ok)
+	}
+}
+
+// The compositor, not Xwayland, listens on a Wayland session's X socket: the
+// process differs, the user must not. A real Xorg must be the listener itself.
+func TestDialXServerAcceptsTheCompositorsSocket(t *testing.T) {
+	display := 50000 + os.Getpid()%10000
+	ln, err := net.Listen("unix", "@/tmp/.X11-unix/X"+strconv.Itoa(display))
+	if err != nil {
+		t.Skipf("abstract socket: %v", err)
+	}
+	defer ln.Close()
+	uid := uint32(os.Getuid())
+	s := xServer{display: ":" + strconv.Itoa(display), pid: os.Getpid() + 1, uid: uid, xwayland: true}
+
+	conn, _, err := dialXServer(s, uid)
+	if err != nil {
+		t.Fatalf("Xwayland behind the compositor's socket: %v", err)
+	}
+	conn.Close()
+	if conn, _, err := dialXServer(s, uid+1); err == nil {
+		conn.Close()
+		t.Error("another user's socket was accepted for Xwayland")
+	}
+	s.xwayland = false
+	if conn, _, err := dialXServer(s, uid); err == nil {
+		conn.Close()
+		t.Error("another process's socket was accepted for Xorg")
 	}
 }

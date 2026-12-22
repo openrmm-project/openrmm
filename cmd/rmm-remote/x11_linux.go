@@ -258,6 +258,17 @@ func dialDisplayVerifiedPeer(disp string, expectedPID int, allowedUIDs ...uint32
 	return conn, n, nil
 }
 
+// dialXServer opens the display of a server found in /proc and checks that the
+// same server is listening on it. A Wayland compositor opens the socket itself
+// and hands it to Xwayland, so there only the user can be compared.
+func dialXServer(s xServer, allowedUIDs ...uint32) (net.Conn, int, error) {
+	pid := s.pid
+	if s.xwayland {
+		pid = 0
+	}
+	return dialDisplayVerifiedPeer(s.display, pid, allowedUIDs...)
+}
+
 func verifyXServerPeerUID(conn net.Conn, allowedUIDs []uint32) error {
 	return verifyXServerPeerCred(conn, 0, allowedUIDs)
 }
@@ -304,7 +315,7 @@ func newX11At(display, authPath string) (*x11, error) {
 }
 
 func newX11AtServer(s xServer, allowedUIDs []uint32) (*x11, error) {
-	conn, dnum, err := dialDisplayVerifiedPeer(s.display, s.pid, allowedUIDs...)
+	conn, dnum, err := dialXServer(s, allowedUIDs...)
 	if err != nil {
 		return nil, err
 	}

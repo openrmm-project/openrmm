@@ -51,7 +51,7 @@ func newBannerLinux(display, authPath string, end func()) *bannerLinux {
 }
 
 func newBannerLinuxServer(s xServer, allowedUIDs []uint32, end func()) *bannerLinux {
-	conn, dnum, err := dialDisplayVerifiedPeer(s.display, s.pid, allowedUIDs...)
+	conn, dnum, err := dialXServer(s, allowedUIDs...)
 	if err != nil {
 		return nil
 	}

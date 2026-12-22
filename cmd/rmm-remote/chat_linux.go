@@ -147,7 +147,7 @@ func newChatWindowLinux(display, authPath string, opts chatLinuxOpts, onSend fun
 }
 
 func newChatWindowLinuxServer(s xServer, allowedUIDs []uint32, opts chatLinuxOpts, onSend func(string)) *chatLinux {
-	conn, dnum, err := dialDisplayVerifiedPeer(s.display, s.pid, allowedUIDs...)
+	conn, dnum, err := dialXServer(s, allowedUIDs...)
 	if err != nil {
 		return nil
 	}

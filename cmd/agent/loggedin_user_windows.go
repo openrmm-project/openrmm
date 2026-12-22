@@ -29,7 +29,8 @@ type wtsInfoExHeader struct {
 // loggedInUser reports the user of the active interactive session: the
 // console if someone is logged in there, else an active remote desktop
 // session. A disconnected session (a user switched away from, a closed remote
-// desktop window) is not active.
+// desktop window) is not active. Someone who locked the screen is still signed
+// in, so the lock is not looked at here, only for approvals.
 func loggedInUser() string {
 	var info *windows.WTS_SESSION_INFO
 	var count uint32
@@ -38,9 +39,6 @@ func loggedInUser() string {
 	}
 	defer windows.WTSFreeMemory(uintptr(unsafe.Pointer(info)))
 	consoleID, _, _ := procWTSGetActiveSession.Call()
-	if wtsSessionLocked(uint32(consoleID)) {
-		return ""
-	}
 	var sessions []winSession
 	for _, s := range unsafe.Slice(info, count) {
 		if s.State != windows.WTSActive {
@@ -63,7 +61,7 @@ func interactiveApprovalUser() string {
 	}
 	defer windows.WTSFreeMemory(uintptr(unsafe.Pointer(info)))
 	consoleID, _, _ := procWTSGetActiveSession.Call()
-	if wtsSessionLocked(uint32(consoleID)) {
+	if sessionLocked(uint32(consoleID)) {
 		return ""
 	}
 	var sessions []winSession
@@ -87,6 +85,9 @@ func wtsSessionString(sessionID uint32, class uintptr) string {
 	defer windows.WTSFreeMemory(uintptr(unsafe.Pointer(buf)))
 	return windows.UTF16PtrToString(buf)
 }
+
+// sessionLocked is swapped in tests.
+var sessionLocked = wtsSessionLocked
 
 func wtsSessionLocked(sessionID uint32) bool {
 	var buf *wtsInfoExHeader

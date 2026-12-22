@@ -96,7 +96,7 @@ func promptEndUserApproval(req approvalRequest) string {
 		log.Printf("approval: no active unlocked graphical user session found; failing closed")
 		return models.RemoteConsentDenied
 	}
-	conn, dnum, err := dialDisplayVerifiedPeer(pick.display, pick.pid, 0, sess.UID)
+	conn, dnum, err := dialXServer(pick, 0, sess.UID)
 	if err != nil {
 		log.Printf("approval: verified X11 dial %s failed (%v); failing closed", pick.display, err)
 		return models.RemoteConsentDenied

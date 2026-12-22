@@ -96,6 +96,7 @@ func scopeAllowedForUserTx(ctx context.Context, q rowQuerier, userID, scopeType,
 // It walks up from the target and stops only at a FALSE, which already exempts
 // what is below it. A TRUE the user controls does not end the walk: they could
 // set it themselves, so it must not hide the requirement of an ancestor above.
+// A target that is already FALSE loses nothing, so setting it again is allowed.
 func wouldWeakenAncestorApprovalTx(ctx context.Context, q rowQuerier, scopeUserID, scopeType, targetID string, agentIDs []string, required *bool) (bool, error) {
 	if scopeUserID == "" || required == nil || *required {
 		return false, nil
@@ -110,6 +111,7 @@ func wouldWeakenAncestorApprovalTx(ctx context.Context, q rowQuerier, scopeUserI
 			FROM sites s
 			JOIN clients c ON c.id = s.client_id
 			WHERE s.id = $2::uuid
+			  AND s.remote_approval_required IS DISTINCT FROM FALSE
 			  AND EXISTS (SELECT 1 FROM user_scopes WHERE user_id = $1::uuid)
 			  AND c.remote_approval_required = TRUE
 			  AND NOT EXISTS (
@@ -125,6 +127,7 @@ func wouldWeakenAncestorApprovalTx(ctx context.Context, q rowQuerier, scopeUserI
 			LEFT JOIN sites s ON s.id = g.site_id
 			LEFT JOIN clients c ON c.id = s.client_id
 			WHERE g.id = $2::uuid
+			  AND g.remote_approval_required IS DISTINCT FROM FALSE
 			  AND EXISTS (SELECT 1 FROM user_scopes WHERE user_id = $1::uuid)
 			  AND (
 			      (s.remote_approval_required = TRUE AND NOT EXISTS (
@@ -156,6 +159,7 @@ func wouldWeakenAncestorApprovalTx(ctx context.Context, q rowQuerier, scopeUserI
 			LEFT JOIN sites s ON s.id = a.site_id
 			LEFT JOIN clients c ON c.id = s.client_id
 			WHERE a.id = ANY($2::uuid[])
+			  AND a.remote_approval_required IS DISTINCT FROM FALSE
 			  AND EXISTS (SELECT 1 FROM user_scopes WHERE user_id = $1::uuid)
 			  AND (
 			      (g.remote_approval_required = TRUE AND NOT EXISTS (

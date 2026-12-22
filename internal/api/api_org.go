@@ -189,11 +189,14 @@ func (s *Server) setDeviceSite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid body")
 		return
 	}
-	if s.scopeUserID(r) != "" && (in.SiteID == nil || *in.SiteID == "") {
+	if in.SiteID != nil && *in.SiteID == "" {
+		in.SiteID = nil // both mean no site; the column takes only a UUID or NULL
+	}
+	if s.scopeUserID(r) != "" && in.SiteID == nil {
 		writeErr(w, http.StatusForbidden, "scoped users cannot remove a device from its site")
 		return
 	}
-	if in.SiteID != nil && *in.SiteID != "" && !s.requireScope(w, r, models.ScopeSite, *in.SiteID) {
+	if in.SiteID != nil && !s.requireScope(w, r, models.ScopeSite, *in.SiteID) {
 		return
 	}
 	lowered, err := s.store.AgentsLosingRemoteApprovalOnMove(r.Context(), []string{agentID}, in.SiteID, nil)
@@ -214,7 +217,7 @@ func (s *Server) setDeviceSite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail := map[string]any{"hostname": hostname}
-	if in.SiteID != nil && *in.SiteID != "" {
+	if in.SiteID != nil {
 		detail["site_id"] = *in.SiteID
 	} else {
 		detail["site_id"] = ""

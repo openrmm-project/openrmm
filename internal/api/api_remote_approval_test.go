@@ -998,20 +998,36 @@ func TestRestrictedUserCannotDropAncestorApprovalPostgres(t *testing.T) {
 		t.Helper()
 		call(want, http.MethodPost, "/api/devices/bulk/remote-approval", tok, map[string]any{"agent_ids": []string{ag.ID}, "required": false})
 	}
-	// Three ways out of the requirement by re-filing the device.
+	// Three ways out of the requirement by re-filing the device, each checked
+	// where it left the device before putting it back.
 	refile := func(want int, tok string) {
 		t.Helper()
-		call(want, http.MethodPatch, "/api/devices/"+ag.ID+"/group", tok, map[string]any{"group_id": exempt.ID})
-		must(st.SetAgentGroup(ctx, ag.ID, &dept.ID))
-		for _, move := range []func(){
-			func() {
-				call(want, http.MethodPatch, "/api/devices/"+ag.ID+"/site", tok, map[string]any{"site_id": otherSite.ID})
-			},
-			func() {
-				call(want, http.MethodPost, "/api/devices/bulk/move", tok, map[string]any{"agent_ids": []string{ag.ID}, "site_id": otherSite.ID})
-			},
+		deref := func(id *string) string {
+			if id == nil {
+				return ""
+			}
+			return *id
+		}
+		for _, m := range []struct {
+			method, path string
+			body         map[string]any
+			site, dept   string
+		}{
+			{http.MethodPatch, "/api/devices/" + ag.ID + "/group", map[string]any{"group_id": exempt.ID}, site.ID, exempt.ID},
+			{http.MethodPatch, "/api/devices/" + ag.ID + "/site", map[string]any{"site_id": otherSite.ID}, otherSite.ID, ""},
+			{http.MethodPost, "/api/devices/bulk/move", map[string]any{"agent_ids": []string{ag.ID}, "site_id": otherSite.ID}, otherSite.ID, ""},
 		} {
-			move()
+			call(want, m.method, m.path, tok, m.body)
+			got, err := st.GetAgent(ctx, ag.ID)
+			must(err)
+			wantSite, wantDept, wantRequired := m.site, m.dept, false
+			if want != http.StatusOK { // refused: nothing moved
+				wantSite, wantDept, wantRequired = site.ID, dept.ID, true
+			}
+			if deref(got.SiteID) != wantSite || deref(got.GroupID) != wantDept || got.EffectiveRemoteApproval != wantRequired {
+				t.Fatalf("after %s = %d: site %s dept %q required %v, want %s %q %v", m.path, want,
+					deref(got.SiteID), deref(got.GroupID), got.EffectiveRemoteApproval, wantSite, wantDept, wantRequired)
+			}
 			must(st.SetAgentSite(ctx, ag.ID, &site.ID))
 			must(st.SetAgentGroup(ctx, ag.ID, &dept.ID))
 		}
@@ -1050,6 +1066,17 @@ func TestRestrictedUserCannotDropAncestorApprovalPostgres(t *testing.T) {
 	set(http.StatusOK, siteUser, "groups", dept.ID, false)
 	bulkOff(http.StatusOK, siteUser)
 	requires(false)
+	if got, err := st.GetAgent(ctx, ag.ID); err != nil || got.RemoteApprovalRequired == nil || *got.RemoteApprovalRequired {
+		t.Fatalf("bulk exemption was not stored on the device: %+v err=%v", got, err)
+	}
+
+	// Someone above already exempted the device: setting the same value again
+	// takes nothing away.
+	reset(&on, &on)
+	must(st.SetRemoteApproval(ctx, models.ScopeAgent, ag.ID, &off))
+	set(http.StatusOK, siteUser, "devices", ag.ID, false)
+	bulkOff(http.StatusOK, siteUser)
+	requires(false)
 
 	// The requirement is siteUser's own.
 	reset(nil, &on)
@@ -1065,13 +1092,26 @@ func TestRestrictedUserCannotDropAncestorApprovalPostgres(t *testing.T) {
 
 	// Requiring approval on the client says how many devices stay exempt. A
 	// device that requires it by itself inside an exempt department does not.
-	reset(nil, nil)
-	if body := set(http.StatusOK, admin, "clients", client.ID, true); !strings.Contains(body, `"lower_level_off":1`) {
-		t.Fatalf("client required = %s, want one exempt device", body)
+	oneExempt := func(level, id string) {
+		t.Helper()
+		body := set(http.StatusOK, admin, level, id, true)
+		var out struct {
+			LowerLevelOff *int `json:"lower_level_off"`
+		}
+		must(json.Unmarshal([]byte(body), &out))
+		if out.LowerLevelOff == nil || *out.LowerLevelOff != 1 {
+			t.Fatalf("%s required = %s, want one exempt device", level, body)
+		}
 	}
+	reset(nil, nil)
+	oneExempt("clients", client.ID)
 	must(st.SetAgentGroup(ctx, ag.ID, &exempt.ID))
 	must(st.SetRemoteApproval(ctx, models.ScopeAgent, ag.ID, &on))
-	if body := set(http.StatusOK, admin, "sites", site.ID, true); !strings.Contains(body, `"lower_level_off":1`) {
-		t.Fatalf("site required = %s, want one exempt device", body)
+	oneExempt("sites", site.ID)
+
+	// An empty site means the same as none.
+	call(http.StatusOK, http.MethodPatch, "/api/devices/"+ag.ID+"/site", admin, map[string]any{"site_id": ""})
+	if got, err := st.GetAgent(ctx, ag.ID); err != nil || got.SiteID != nil {
+		t.Fatalf("device still filed after an empty site: %+v err=%v", got, err)
 	}
 }

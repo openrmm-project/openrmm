@@ -41,24 +41,23 @@ func waitOpenChat(t *testing.T, cw *chatWindow) {
 	}
 }
 
-func allowTestPrompt(t *testing.T, logo *image.NRGBA) {
-	t.Helper()
-	cancel := make(chan struct{})
-	defer close(cancel)
-	req := approvalRequest{
+func testApprovalRequest(logo *image.NRGBA, cancel <-chan struct{}) approvalRequest {
+	return approvalRequest{
 		Title: fmt.Sprintf("OpenRMM approval test %d", os.Getpid()), Message: approvalMessage(""),
 		LogoImg: logo, Timeout: 15 * time.Second, Cancel: cancel,
 	}
-	result := make(chan string, 1)
-	go func() { result <- showApprovalPrompt(req) }()
+}
 
-	// Only ever approve the test process's own prompt.
+// allowPromptOf approves the prompt of one test process, never another's.
+func allowPromptOf(t *testing.T, process int) {
+	t.Helper()
+	title := fmt.Sprintf("OpenRMM approval test %d", process)
 	find := user32.NewProc("FindWindowW")
 	var hwnd uintptr
 	waitChat(t, "visible approval dialog", func() bool {
-		hwnd, _, _ = find.Call(uintptr(unsafe.Pointer(u16("RMMApprovalDialog"))), uintptr(unsafe.Pointer(u16(req.Title))))
+		hwnd, _, _ = find.Call(uintptr(unsafe.Pointer(u16("RMMApprovalDialog"))), uintptr(unsafe.Pointer(u16(title))))
 		var pid uint32
-		if _, err := windows.GetWindowThreadProcessId(windows.HWND(hwnd), &pid); err != nil || pid != uint32(os.Getpid()) {
+		if _, err := windows.GetWindowThreadProcessId(windows.HWND(hwnd), &pid); err != nil || pid != uint32(process) {
 			return false
 		}
 		v, _, _ := procIsWindowVisible.Call(hwnd)
@@ -67,6 +66,15 @@ func allowTestPrompt(t *testing.T, logo *image.NRGBA) {
 	if ok, _, err := procPostMessage.Call(hwnd, wmCommand, idApprovalAllow, 0); ok == 0 {
 		t.Fatalf("post Allow: %v", err)
 	}
+}
+
+func allowTestPrompt(t *testing.T, logo *image.NRGBA) {
+	t.Helper()
+	cancel := make(chan struct{})
+	defer close(cancel)
+	result := make(chan string, 1)
+	go func() { result <- showApprovalPrompt(testApprovalRequest(logo, cancel)) }()
+	allowPromptOf(t, os.Getpid())
 	select {
 	case decision := <-result:
 		if decision != models.RemoteConsentApproved {
@@ -77,17 +85,38 @@ func allowTestPrompt(t *testing.T, logo *image.NRGBA) {
 	}
 }
 
-// After an approval the chat failed to register its window class on about half
-// of the sessions, and then on every retry. A class lasts as long as its
-// process, so each round here is a new process, as each session is.
-func TestWindowsChatOpensAfterEveryApproval(t *testing.T) {
-	const child = "RMM_TEST_CHAT_AFTER_APPROVAL"
-	if mode := os.Getenv(child); mode != "" {
+const chatAfterApprovalChild = "RMM_TEST_CHAT_AFTER_APPROVAL"
+
+// Go never ends the process's main thread. Keep it for the main goroutine in
+// the test below, so that the approval window gets a thread that does end.
+func init() {
+	if os.Getenv(chatAfterApprovalChild) != "" {
+		runtime.LockOSThread()
+	}
+}
+
+// On a device nothing else in the process has used a window when the user
+// answers, so the approval window's thread is its last one with windows. When
+// that thread ends, Windows destroys the process's window classes, with the
+// brushes in them. The chat, which reused the approval window's brush, then
+// never opened. So the answer comes from another process here: looking for the
+// window from this one would keep the classes alive and hide the defect.
+func TestWindowsChatOpensAfterApprovalThreadEnds(t *testing.T) {
+	if mode := os.Getenv(chatAfterApprovalChild); mode != "" {
 		var logo *image.NRGBA
 		if mode == "logo" {
 			logo = image.NewNRGBA(image.Rect(0, 0, 400, 96))
 		}
-		allowTestPrompt(t, logo)
+		if decision := showApprovalPrompt(testApprovalRequest(logo, nil)); decision != models.RemoteConsentApproved {
+			t.Fatalf("approval returned %q", decision)
+		}
+		time.Sleep(300 * time.Millisecond) // the thread ends after the answer
+		hInst, _, _ := procGetModuleH.Call(0)
+		var wc wndClassExW
+		wc.cbSize = uint32(unsafe.Sizeof(wc))
+		if atom, _, _ := user32.NewProc("GetClassInfoExW").Call(hInst, uintptr(unsafe.Pointer(u16("RMMApprovalDialog"))), uintptr(unsafe.Pointer(&wc))); atom != 0 {
+			t.Error("the approval window's class is still there: this test no longer covers the defect")
+		}
 		b := openSessionBanner(func() {})
 		defer procSendMessage.Call(b.hwnd, wmApp+1, 0, 0)
 		s := &session{inputCh: make(chan []byte), requireApproval: true}
@@ -96,19 +125,21 @@ func TestWindowsChatOpensAfterEveryApproval(t *testing.T) {
 		waitOpenChat(t, s.chat)
 		return
 	}
-	const rounds = 12
-	failed := 0
-	for i := range rounds {
-		cmd := exec.Command(os.Args[0], "-test.run=^TestWindowsChatOpensAfterEveryApproval$", "-test.timeout=60s")
-		mode := []string{"logo", "default"}[i%2]
-		cmd.Env = append(os.Environ(), child+"="+mode)
-		out, err := cmd.CombinedOutput()
-		if err != nil || strings.Contains(string(out), "RegisterClassEx") {
-			failed++
-			t.Errorf("round %d (%s): %v\n%s", i+1, mode, err, out)
-		}
+	for _, mode := range []string{"logo", "default"} {
+		t.Run(mode, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestWindowsChatOpensAfterApprovalThreadEnds$", "-test.timeout=60s")
+			cmd.Env = append(os.Environ(), chatAfterApprovalChild+"="+mode)
+			var out bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &out, &out
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			allowPromptOf(t, cmd.Process.Pid)
+			if err := cmd.Wait(); err != nil || strings.Contains(out.String(), "RegisterClassEx") {
+				t.Errorf("%v\n%s", err, out.String())
+			}
+		})
 	}
-	t.Logf("the chat opened after %d of %d approvals", rounds-failed, rounds)
 }
 
 func TestWindowsChatAtSessionStart(t *testing.T) {

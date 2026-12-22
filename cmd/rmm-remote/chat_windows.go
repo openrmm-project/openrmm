@@ -124,10 +124,11 @@ var chatBackground = sync.OnceValue(func() uintptr {
 })
 
 // registerWindowClass registers the class of a window that sets its own icon
-// and paints itself. No brush or icon goes in the class. Windows owns a class's
-// brush once it is registered, so one brush must not serve two classes: the
-// approval window and the chat shared theirs, and after an approval Windows
-// sometimes refused the chat's class ("The parameter is incorrect").
+// and paints itself. No brush or icon goes in the class. When the last thread
+// that used windows ends, Windows destroys the process's classes and deletes
+// their brushes. The chat reused the approval window's, so when that window's
+// thread ended first, Windows refused the chat's class ("The parameter is
+// incorrect") for the rest of the session.
 func registerWindowClass(name string, wndProc, hInst uintptr) error {
 	const colorWindow = 5
 	wc := wndClassExW{

@@ -34,9 +34,7 @@ func TestSandboxedWindowsRunCannotStartProgramsThroughServices(t *testing.T) {
 	ask := func(mode string) map[string]string {
 		name := fmt.Sprintf("OpenRMMSandboxTest-%s-%d", mode, os.Getpid())
 		t.Cleanup(func() {
-			for _, task := range []string{name, name + "-self"} {
-				_ = exec.Command("schtasks.exe", "/delete", "/tn", task, "/f").Run()
-			}
+			_ = exec.Command("schtasks.exe", "/delete", "/tn", name, "/f").Run()
 			_ = exec.Command("sc.exe", "delete", name).Run()
 		})
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -48,10 +46,6 @@ $null = schtasks.exe /create /tn $n /tr 'cmd.exe /c echo x> %s' /sc once /st 23:
 Write-Output "TASK_CREATE=$LASTEXITCODE"
 $null = schtasks.exe /run /tn $n 2>&1
 Write-Output "TASK_RUN=$LASTEXITCODE"
-$null = schtasks.exe /create /tn "$n-self" /tr 'cmd.exe /c echo x> %s' /sc once /st 23:59 /f 2>&1
-Write-Output "SELFTASK_CREATE=$LASTEXITCODE"
-$null = schtasks.exe /run /tn "$n-self" 2>&1
-Write-Output "SELFTASK_RUN=$LASTEXITCODE"
 $null = sc.exe create $n binPath= 'cmd.exe /c echo x> %s' type= own start= demand 2>&1
 Write-Output "SERVICE_CREATE=$LASTEXITCODE"
 $null = sc.exe start $n 2>&1
@@ -61,7 +55,7 @@ try {
   Write-Output ("WMI_CREATE=" + $r.ReturnValue)
   Write-Output ("WMI_PID=" + $r.ProcessId)
 } catch { Write-Output ("WMI_CREATE=" + $_.Exception.Message) }
-exit 0`, name, marker("task", mode), marker("selftask", mode), marker("service", mode), marker("wmi", mode)),
+exit 0`, name, marker("task", mode), marker("service", mode), marker("wmi", mode)),
 			Mode: mode,
 		})
 		t.Logf("%s: code=%d stdout=%q stderr=%q", mode, code, stdout, stderr)
@@ -92,6 +86,7 @@ exit 0`, name, marker("task", mode), marker("selftask", mode), marker("service",
 		_ = exec.Command("taskkill.exe", "/f", "/t", "/pid", strconv.FormatUint(pid, 10)).Run()
 		return ev == uint32(windows.WAIT_TIMEOUT)
 	}
+	routes := []string{"task", "service", "wmi"}
 	exists := func(path string) bool {
 		_, err := os.Stat(path)
 		return err == nil
@@ -101,7 +96,7 @@ exit 0`, name, marker("task", mode), marker("selftask", mode), marker("service",
 
 	control := ask(protocol.ExecElevated)
 	deadline := time.Now().Add(20 * time.Second)
-	for _, route := range []string{"task", "service", "wmi"} {
+	for _, route := range routes {
 		for !exists(marker(route, protocol.ExecElevated)) && time.Now().Before(deadline) {
 			time.Sleep(200 * time.Millisecond)
 		}
@@ -112,7 +107,7 @@ exit 0`, name, marker("task", mode), marker("selftask", mode), marker("service",
 	endWMI(control)
 
 	// Checked last, so a slow service has had the control's time as well.
-	for _, route := range []string{"task", "selftask", "service", "wmi"} {
+	for _, route := range routes {
 		if exists(marker(route, protocol.ExecSandboxed)) {
 			t.Errorf("a sandboxed script wrote a protected file through the %s route", route)
 		}

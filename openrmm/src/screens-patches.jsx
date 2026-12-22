@@ -6,8 +6,8 @@ const PATCH_CLASS_STYLE = {
   critical: 'text-bad bg-badsoft border-bad/25',
   important: 'text-warn bg-warnsoft border-warn/25',
   moderate: 'text-warn bg-warnsoft border-warn/25',
-  optional: 'text-faint bg-elevated border-line2',
-  other: 'text-faint bg-elevated border-line2',
+  optional: 'text-faint bg-raised border-line2',
+  other: 'text-faint bg-raised border-line2',
 };
 function ClassBadge({ c }) {
   return <span className={cx('inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide', PATCH_CLASS_STYLE[c] || PATCH_CLASS_STYLE.other)}>{tEnum('patch.class', c)}</span>;
@@ -18,7 +18,7 @@ const COMPLIANCE_STYLE = {
   compliant: 'text-ok bg-oksoft border-ok/25',
   at_risk: 'text-warn bg-warnsoft border-warn/25',
   critical: 'text-bad bg-badsoft border-bad/25',
-  unknown: 'text-faint bg-elevated border-line2',
+  unknown: 'text-faint bg-raised border-line2',
 };
 // A single field of the wrong shape used to blank the whole screen: a policy
 // whose auto_approve arrived as "security" instead of ["security"] threw on
@@ -34,7 +34,7 @@ function asList(value) {
 // are. Approved stays approved through the install: a claimed or failed install
 // is not a reason to ask for the decision again. Label: t('patch.approval.<a>').
 const APPROVAL_STYLE = {
-  pending: 'text-faint bg-elevated border-line2',
+  pending: 'text-faint bg-raised border-line2',
   approved: 'text-ok bg-oksoft border-ok/25',
   declined: 'text-bad bg-badsoft border-bad/25',
   partial: 'text-warn bg-warnsoft border-warn/25',
@@ -118,7 +118,7 @@ function PatchesScreen({ navigate }) {
     ...(can('patches.policies.manage') ? [{ value: 'policies', label: t('patches.tab.policies') }] : []),
   ];
   return (
-    <div className="p-5 max-w-[1400px] mx-auto">
+    <div className="p-5">
       <div className="mb-4">
         <h1 className="text-[18px] font-semibold text-ink">{t('title.patches')}</h1>
         <p className="text-[13px] text-muted mt-0.5">{t('patches.subtitle')}</p>
@@ -183,6 +183,7 @@ function savePageSize(key, n) {
 }
 // info: { total, first, last, current, pageCount }, current counted from 0.
 function PatchPager({ name, pageSize, onPageSize, info, onPage }) {
+  if (!info || !(info.total > PATCH_PAGE_SIZES[0] || info.pageCount > 1 || info.current > 0)) return null;
   return (
     <div data-pager={name} className="flex flex-wrap items-center justify-between gap-3 px-4 min-h-11 py-1.5 border-t border-line">
       <div className="flex items-center gap-2 text-[12px] text-muted">
@@ -264,7 +265,7 @@ function ComplianceTab({ navigate } = {}) {
   const entries = paged.entries;
   const sortBy = (key) => setSort((s) => ({ key, dir: s.key === key && s.dir === 'asc' ? 'desc' : 'asc' }));
   const sortTh = (key, label) => (
-    <th key={key} className={cx('font-medium py-2.5 whitespace-nowrap border-b border-line', key === 'hostname' ? 'px-4' : 'px-3')} aria-sort={sort.key === key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+    <th key={key} className={cx('font-medium py-2.5 whitespace-nowrap', key === 'hostname' ? 'px-4' : 'px-3')} aria-sort={sort.key === key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
       <button type="button" onClick={() => sortBy(key)} className="inline-flex items-center gap-1 hover:text-ink">
         {label}{sort.key === key && <Icon name={sort.dir === 'asc' ? 'chevdown' : 'chevright'} size={11} className={sort.dir === 'asc' ? '' : '-rotate-90'} />}
       </button>
@@ -305,8 +306,8 @@ function ComplianceTab({ navigate } = {}) {
         : !rows.length ? <EmptyState icon="shield" title={t('patches.noDevices')} msg={t('patches.noDevicesMsg')} />
           : (<>
             <div className="overflow-auto scroll-area max-h-[calc(100vh-260px)]">
-              <table className="w-full text-[12.5px] border-collapse">
-                <thead className="sticky top-0 bg-elevated/95 backdrop-blur-sm text-left text-faint">
+              <table className="w-full text-[12.5px] border-collapse whitespace-nowrap">
+                <thead className="sticky top-0 z-10 bg-card [&_th]:shadow-[inset_0_-1px_0_var(--line)] text-left text-faint">
                   <tr>
                     {sortTh('hostname', t('patches.col.host'))}
                     {sortTh('description', t('common.description'))}
@@ -318,14 +319,14 @@ function ComplianceTab({ navigate } = {}) {
                     {sortTh('failed', t('patches.col.failed'))}
                     {sortTh('reboot_pending', t('patches.col.reboot'))}
                     {sortTh('last_scan', t('patches.col.lastScan'))}
-                    <th className="border-b border-line" />
+                    <th />
                   </tr>
                 </thead>
                 <tbody>
                   {entries.map((entry) => {
                     if (entry.kind !== 'agent') return <window.FleetTree.GroupRow key={entry.key} node={entry} colSpan={11} onToggle={tree.toggle} />;
                     const r = entry.row;
-                    return <tr key={entry.key} data-agent-id={r.agent_id} className="border-b border-line/60 hover:bg-white/[0.02]">
+                    return <tr key={entry.key} data-agent-id={r.agent_id} className="border-b border-line hover:bg-elevated/50">
                       <td className={cx('py-2 text-ink font-medium whitespace-nowrap', tree.mode === 'tree' ? (entry.depth === 3 ? 'ps-16 pe-4' : 'ps-12 pe-4') : 'px-4')}>
                         {canOpenDevice
                           ? <button type="button" data-open-device={r.agent_id} title={t('site.openDevice')} onClick={() => setOpenDevice(r.agent_id)}
@@ -333,7 +334,7 @@ function ComplianceTab({ navigate } = {}) {
                           : r.hostname}
                       </td>
                       <td className="px-3 py-2 truncate max-w-[220px]" title={r.description || undefined}>{r.description?.trim() ? <span className="text-ink">{r.description}</span> : <span className="text-faint">—</span>}</td>
-                      <td className="px-3 py-2"><span className="inline-flex items-center gap-1.5"><OsIcon os={r.os} />{r.os}</span></td>
+                      <td className="px-3 py-2"><span className="inline-flex items-center gap-1.5 max-w-[170px]" title={r.os || undefined}><OsIcon os={r.os} className="shrink-0" /><span className="truncate min-w-0">{window.osLabel(r.os)}</span></span></td>
                       <td className="px-3 py-2"><ComplianceBadge s={r.status} /></td>
                       <td className="px-3 py-2 tabular">{r.missing_total}</td>
                       <td className={cx('px-3 py-2 tabular', r.missing_security > 0 && 'text-bad font-semibold')}>{r.missing_security}</td>
@@ -343,7 +344,7 @@ function ComplianceTab({ navigate } = {}) {
                       <td className="px-3 py-2 text-faint whitespace-nowrap"><PatchScanSummary state={r.scan_state} lastScan={r.last_scan} compact expanded={rowOpen(r.agent_id)} onToggle={() => toggleRow(r.agent_id)} /></td>
                       <td className="px-3 py-2 text-right whitespace-nowrap">{can('patches.manage') && (
                         <span className="inline-flex gap-1.5 justify-end">
-                          <Button size="sm" variant="ghost" icon="refresh" disabled={r.scan_state?.status === 'pending'} onClick={() => scan(r.agent_id)}>{t('dpatch.scan')}</Button>
+                          <Button size="sm" variant="ghost" icon="refresh" aria-label={t('dpatch.scan')} title={t('dpatch.scan')} disabled={r.scan_state?.status === 'pending'} onClick={() => scan(r.agent_id)} />
                           <Button size="sm" variant="primary" icon="download" disabled={!r.approved} title={r.approved ? '' : t('patches.approveFirst')} onClick={() => install(r)}>{r.approved ? t('patches.installN', { n: r.approved }) : t('patches.install')}</Button>
                           {r.reboot_pending && <Button size="sm" variant="secondary" icon="refresh" onClick={() => setRebootRow(r)}>{t('reboot.button')}</Button>}
                         </span>
@@ -426,12 +427,12 @@ function CatalogTab() {
           : (<>
             <div className="overflow-auto scroll-area max-h-[calc(100vh-260px)]">
               <table className="w-full text-[12.5px] border-collapse">
-                <thead className="sticky top-0 bg-elevated/95 backdrop-blur-sm text-left text-faint">
-                  <tr>{[t('patches.col.class'), t('patches.col.title'), t('devices.col.os'), 'KB', t('patches.col.devices'), t('patches.col.approval'), t('patches.col.reboot'), ''].map((h, i) => <th key={i} className="font-medium px-4 py-2.5 whitespace-nowrap border-b border-line">{h}</th>)}</tr>
+                <thead className="sticky top-0 z-10 bg-card [&_th]:shadow-[inset_0_-1px_0_var(--line)] text-left text-faint">
+                  <tr>{[t('patches.col.class'), t('patches.col.title'), t('devices.col.os'), 'KB', t('patches.col.devices'), t('patches.col.approval'), t('patches.col.reboot'), ''].map((h, i) => <th key={i} className="font-medium px-4 py-2.5 whitespace-nowrap">{h}</th>)}</tr>
                 </thead>
                 <tbody>
                   {pageRows.map((p) => (
-                    <tr key={p.id} className="border-b border-line/60 hover:bg-white/[0.02]">
+                    <tr key={p.id} className="border-b border-line hover:bg-white/[0.02] [.light_&]:hover:bg-elevated">
                       <td className="px-4 py-2"><ClassBadge c={p.classification} /></td>
                       <td className="px-4 py-2 text-ink max-w-[420px] truncate" title={p.title}>{p.title || p.identifier}</td>
                       <td className="px-4 py-2"><OsIcon os={p.os} /></td>
@@ -464,21 +465,54 @@ function CatalogTab() {
   );
 }
 
+const PATCH_POLICIES_PAGE_SIZE_KEY = 'rmm-patch-policies-page-size';
 function PoliciesTab() {
   const { can } = useAuth();
   const toast = useToast();
   const q = useQuery(['patch-pol'], () => api.listPatchPolicies(), { invalidateOn: ['patch-pol'] });
+  const [search, setSearch] = useState('');
+  const [pageSize, setPageSize] = useState(() => readPageSize(PATCH_POLICIES_PAGE_SIZE_KEY));
+  const [page, setPage] = useState(0);
   const [editing, setEditing] = useState(null);
   const [activating, setActivating] = useState(null);
   const pols = q.data?.policies || [];
+  const needle = search.trim().toLowerCase();
+  const filtered = !needle ? pols : pols.filter((p) => [
+    p.name, p.reboot, p.timezone, p.proposed_by,
+    ...asList(p.auto_approve), ...asList(p.exclusions),
+  ].some((v) => String(v || '').toLowerCase().includes(needle)));
+  const changeSearch = (value) => { setSearch(value); setPage(0); };
+  const changePageSize = (n) => { setPageSize(savePageSize(PATCH_POLICIES_PAGE_SIZE_KEY, n)); setPage(0); };
+  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const current = Math.min(page, pageCount - 1);
+  const pageRows = filtered.slice(current * pageSize, (current + 1) * pageSize);
+  const firstShown = filtered.length ? current * pageSize + 1 : 0;
+  const lastShown = Math.min(filtered.length, (current + 1) * pageSize);
   const del = async (p) => { try { await api.deletePatchPolicy(p.id); window.dataBus.emit('patch-pol'); toast.info(t('patchpol.deleted')); } catch (e) { toast.error(t('common.failed'), e.message); } };
   return (
     <div className="space-y-3">
       <window.EditProposalsPanel kind="patch_policy" />
-      {can('patches.policies.manage') && <div className="flex justify-end"><Button variant="primary" icon="plus" onClick={() => setEditing({})}>{t('patchpol.new')}</Button></div>}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative flex-1 min-w-[200px] max-w-xs">
+          <Icon name="search" size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+          <Input value={search} onChange={(e) => changeSearch(e.target.value)} placeholder={t('patchpol.search')} className="pl-9 h-8" />
+        </div>
+        {search && <Button size="sm" variant="ghost" onClick={() => changeSearch('')}>{t('action.clear')}</Button>}
+        <div className="flex-1" />
+        {can('patches.policies.manage') && <Button variant="primary" icon="plus" onClick={() => setEditing({})}>{t('patchpol.new')}</Button>}
+      </div>
+      {q.error && pols.length > 0 && (
+        <div role="alert" className="rounded-xl border border-bad/30 bg-badsoft px-4 py-3 text-[12.5px] text-bad flex items-center justify-between gap-3">
+          <div><div className="font-medium">{t('dmon.loadFailed')}</div>{q.error.message && <div className="text-[12px] opacity-90">{q.error.message}</div>}</div>
+          <Button size="sm" variant="ghost" onClick={q.refetch}>{t('action.retry')}</Button>
+        </div>
+      )}
       {q.loading ? <Card className="p-4"><Skeleton className="h-16 w-full" /></Card>
+        : q.error && !pols.length ? <Card><EmptyState icon="alert" title={t('dmon.loadFailed')} msg={q.error.message} action={<Button variant="secondary" icon="refresh" onClick={q.refetch}>{t('action.retry')}</Button>} /></Card>
         : !pols.length ? <Card><EmptyState icon="policy" title={t('patchpol.empty')} msg={t('patchpol.emptyMsg')} /></Card>
-          : pols.map((p) => (
+          : !filtered.length ? <Card><EmptyState icon="search" title={t('ui.noMatches')} msg={t('patchpol.noMatch')} /></Card>
+          : (<>
+            {pageRows.map((p) => (
             <Card key={p.id} className="p-4">
               <div className="flex items-start gap-3">
                 <div className="flex-1 min-w-0">
@@ -504,7 +538,13 @@ function PoliciesTab() {
                 )}
               </div>
             </Card>
-          ))}
+            ))}
+            {(filtered.length > PATCH_PAGE_SIZES[0] || pageCount > 1 || current > 0) && (
+              <Card className="overflow-hidden">
+                <PatchPager name="patch-policies" pageSize={pageSize} onPageSize={changePageSize} info={{ total: filtered.length, first: firstShown, last: lastShown, current, pageCount }} onPage={setPage} />
+              </Card>
+            )}
+          </>)}
       {editing && <PolicyModal policy={editing} onClose={() => setEditing(null)} />}
       {activating && <PatchPolicyActivation policy={activating} onClose={() => setActivating(null)} />}
     </div>

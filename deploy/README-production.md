@@ -274,7 +274,7 @@ so the tag still pins the previous release.
 server image carries its version, shown in Settings ▸ Configuration and printed
 by `rmm-server -version`: the workflow passes the tag's version as the
 Dockerfile's `VERSION` build arg, and a build without it reports `dev` — pass
-`--build-arg VERSION=0.14.0` (or set it under `build.args` in the compose file)
+`--build-arg VERSION=0.14.2` (or set it under `build.args` in the compose file)
 when building one yourself.
 
 ## 6. Database migrations
@@ -520,8 +520,12 @@ faithfully and instantly. Keep the dump and PITR regardless.
 2. Run `backup.sh`, then `verify-backup.sh` against the resulting archive.
 3. Preserve `deploy/.env`, secret files, and the exact previous image/source tag.
 4. Fetch/checkout the intended release tag and run Compose `config --quiet`.
-5. Build/start with `up -d --build --wait`; migrations run before the server
-   listener starts.
+5. Build without the layer cache, then start:
+   `docker compose --env-file deploy/.env -f deploy/docker-compose.prod.yml build --no-cache`,
+   then the same command with `up -d --wait`. A cached build reuses the
+   `apk upgrade` layer of an earlier build, so the images would keep that day's
+   Alpine packages until a pinned base image changes. Migrations run before the
+   server listener starts.
 6. Check service health/logs, console login, scoped reads, an agent heartbeat, and
    a controlled approval-gated job before broad use.
 7. Publish signed agent/sidecar artifacts only after the control plane is healthy.

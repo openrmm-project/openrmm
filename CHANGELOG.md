@@ -20,16 +20,264 @@ tag.
   jobs, alert events and the audit log. `GET /api/devices/{id}/history`
   serves it, each category behind the permission that guards its source.
   See [docs/29-device-history.md](docs/29-device-history.md).
+- **The macOS agents are signed as `io.openrmm.agent`, so an MDM can grant them
+  Full Disk Access.** Go's linker left the Intel agent unsigned and signed the
+  Apple Silicon one ad hoc as `a.out`, an identifier every Go binary shares.
+  macOS applies an MDM privacy grant only to signed code, named by a requirement
+  the code must still meet after it updates. The release now builds both macOS
+  agents on the macOS runner and signs them under `io.openrmm.agent`, with the
+  repository's signing identity when it has one
+  (`scripts/sign-macos-agent.sh`, `make agent-dist-darwin`). A profile can
+  then grant `SystemPolicyAllFiles` to `/usr/local/libexec/openrmm/rmm-agent`
+  with `identifier "io.openrmm.agent"`; see "Full Disk Access on macOS (MDM)"
+  in `docs/02-getting-started.md`. Thanks to ryantgrimes for the contribution
+  in [#386](https://github.com/openrmm-project/openrmm/pull/386).
+- **The macOS agent comes signed or ad hoc, like the remote-desktop bundle.**
+  Each release also publishes `rmm-agent-darwin-<arch>.adhoc`, the same agent
+  signed ad hoc under `io.openrmm.agent`. A Mac installed with
+  `install.sh --macos-bundle adhoc` now takes that agent too, at install and at
+  every self-update, so nothing on it depends on the project's certificate; the
+  choice is the one already recorded in `/etc/rmm-agent/remote-bundle`, and the
+  default stays the signed agent under its earlier name. A Mac that chose
+  `adhoc` before this release runs the signed agent until its first update
+  check after upgrading, then switches. The console's install command calls the
+  choice "Code signature (agent and remote desktop)". `make agent-dist`, which
+  has no `codesign`, publishes the `.adhoc` name as a copy, so a build without a
+  Mac still serves every Mac its update
+  ([#402](https://github.com/openrmm-project/openrmm/pull/402)).
+
+### Changed
+
+- **The console image is built on nginx 1.30.9 (Alpine 3.24).** Its previous
+  base, `nginx:1.29-alpine`, is no longer rebuilt upstream; 1.30 is the
+  current stable line. Builds from source (`deploy/docker-compose.prod.yml`),
+  `deploy/.env.example` and the configuration checks in CI had stayed on
+  nginx 1.27.5 and now use the same image as the release, and CI checks that
+  each image is pinned the same way everywhere
+  ([#403](https://github.com/openrmm-project/openrmm/pull/403)).
+- **Images built from `main` carry Alpine's current packages.** The image
+  workflow still takes the Go and console builds from its layer cache, but now
+  rebuilds the stage each image ships, so its `apk upgrade` runs every time;
+  release images were already built without the cache. The production upgrade
+  runbook now builds without the cache for the same reason. Each image also
+  keeps a cache of its own: the two shared one, and the image built last
+  replaced the other's, which then rebuilt everything. The workflow policy
+  check requires both of any cached image build
+  ([#404](https://github.com/openrmm-project/openrmm/pull/404),
+  [#405](https://github.com/openrmm-project/openrmm/pull/405)).
 
 ### Fixed
 
-- **Patches > Compliance keeps each hostname on one line.** When the table was
-  short of room, the browser narrowed the hostname column and broke names at
-  their hyphens, one piece per line (`AT-` / `REC-` / `01`), even on wide
-  screens when devices sat under a client, site and department. Hostnames now
-  stay on one line, as in Devices, and the other columns use the Devices
-  list's spacing so the table fits from about 1680 px wide; on narrower
-  screens it scrolls sideways.
+- **Notifications have a solid background.** They asked for a translucent fill
+  that the build leaves out, so a notification was see-through over the page
+  behind it. They now use the solid fill of menus and tooltips
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Danger buttons respond to the pointer.** The red buttons that delete, remove
+  or revoke asked for a stronger red fill on hover that the build leaves out, so
+  nothing changed under the pointer. Their border now turns red
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Rows and lists highlight under the pointer.** Table rows, the sidebar's
+  links, the assistant's conversations and other clickable lists asked for a
+  translucent grey on hover that the build left out. That hover is now
+  generated, in both themes. On the dark theme script and policy cards, which
+  have a fill of their own, take the solid grey. In Patches ▸ Compliance a device
+  no longer takes the colour of its site's row on the light theme
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Focused controls show one blue outline.** The build leaves the ring's own
+  colour out, so a focused field showed its blue border inside a fainter 2px ring
+  in the default blue, and a focused button that ring round its own border.
+  Fields, buttons, the code editor, the assistant's prompt box and a job card
+  opened from a link now show a single, stronger 2px blue ring
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **The top bar and the assistant's prompt bar use the panel colour.** Both
+  asked for a translucent panel fill that the build left out, so they showed the
+  page colour instead. The theme button also gets a name that screen readers
+  announce ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Creating a user says what is wrong.** The form only greyed out its button,
+  with a faint hint. It now lists the password rules with a tick or a cross on
+  each, says when a username or email address is already taken or an address is
+  malformed, marks those fields in red and keeps the server's error in the
+  dialog when creating fails
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Menus open toward the side with room.** On a narrow window the Columns menu
+  of Devices and Reports could open under the sidebar and be cut off. It and the
+  other drop-down menus now open toward the side that has room
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Deploy to many devices and New check fit their contents.** The deploy dialog
+  cut the labels of its company, site and department filters, and the
+  reliability fields of a new check were cramped. Both dialogs are wider and the
+  filters show their labels whole
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Changing or resetting a password lists the rules.** Change password and the
+  reset screen only checked the length, so a password the server refuses failed
+  on submit with an error in English. They now list the rules with a tick or a
+  cross, as the create-user form does. Editing a user's email address also
+  checks a new address before saving it
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+
+## [0.14.2] - 2026-12-16
+
+### Changed
+
+- **Dependencies updated.** Go modules: `golang.org/x/crypto` 0.61.0 and
+  `golang.org/x/text` 0.45.0; none of the code OpenRMM runs from them changed
+  ([#392](https://github.com/openrmm-project/openrmm/pull/392)). Console: the
+  Inter font 5.3.2, `postcss` 8.5.35, which builds it, and `ws` 8.23.2, used
+  only by its tests
+  ([#395](https://github.com/openrmm-project/openrmm/pull/395)). Documentation
+  site: Starlight 0.43.3, Astro 7.5.1 and the links validator 0.27.2, and
+  `semver` 7.8.6 in its lockfile, which fixes a regular expression denial of
+  service in range parsing (GHSA-rfgr-cjwv-66j6) that only the documentation
+  build reached ([#394](https://github.com/openrmm-project/openrmm/pull/394)).
+
+### Fixed
+
+- **A page turned on Devices before the sites and groups loaded no longer
+  jumps back to page 1.** When sites and groups answer after the devices, the
+  list becomes the organization tree a moment later, and that switch started
+  the list again at page 1, as if the viewer had picked another view. Only a
+  view the viewer picks does that now. The console smoke test answers sites
+  and groups late to cover it; this was also why its list paging step failed
+  now and then in CI ([#397](https://github.com/openrmm-project/openrmm/pull/397)).
+- **The dark theme no longer draws near-white borders.** Palette border colours
+  with an opacity, such as `border-ok/25`, are left out of the build on purpose
+  and fell back to Tailwind's gray-200: a near-white line on the dark theme
+  around summary cards, status pills, badges and the assistant's prompt, and
+  between table rows. On the dark theme they now draw the theme's line colour,
+  or no border where the element's soft fill already shows its edge. The light
+  theme looks as before. Thanks to H4yuk for the contribution in
+  [#388](https://github.com/openrmm-project/openrmm/pull/388).
+- **Code blocks keep a dark line under their header on the light theme.** Code
+  blocks, the script editor and command output are dark in both themes, but the
+  line under their header followed the theme and drew a near-white stroke
+  across them on the light theme, as did the border of the dry-run badge
+  ([#388](https://github.com/openrmm-project/openrmm/pull/388)).
+- **Native controls follow the dark theme.** The console declared no
+  `color-scheme`, so on the dark theme the browser drew checkboxes and radio
+  buttons as bright white squares, date and time pickers with a black icon on a
+  dark field, and number spinners, open select lists and Firefox's scrollbars in
+  their light look ([#388](https://github.com/openrmm-project/openrmm/pull/388)).
+- **Grey fills show on the light theme.** Cards and the elevated fill were the
+  same white there, so the active item of the sidebar and of the assistant's
+  list, loading skeletons, the disk usage track, pills without a border and the
+  hover of ghost buttons and clickable cards could not be seen. That fill is now
+  a light grey on the light theme, while buttons, menus, tooltips and anything
+  with a border of its own stay white; the scrollbar no longer turns charcoal
+  under the pointer. The dark theme looks as before. Thanks to H4yuk for the
+  contribution in [#390](https://github.com/openrmm-project/openrmm/pull/390).
+- **Status colours are readable on the light theme.** Green, amber, blue and
+  red status text fell short of the 4.5:1 contrast WCAG AA asks of small text,
+  down to 2.6:1 for amber inside its own pill. Each is darkened just enough to
+  reach it on cards, on the page and inside its pill. The success button's text
+  turns white on the light theme to stay readable on the darker green, and
+  status text inside code blocks keeps the dark palette's bright colours
+  ([#390](https://github.com/openrmm-project/openrmm/pull/390)).
+- **Table rows, menu items and select options highlight under the pointer on
+  the light theme.** The compliance, catalog and report rows hovered with a 2%
+  white overlay, and menu items and select options with the card or page
+  colour, all white, or nearly, on the light theme's white cards and menus.
+  There they now take the grey fill
+  ([#390](https://github.com/openrmm-project/openrmm/pull/390)).
+- **Sticky table headers in Reports and Patches stay solid with a bottom line.**
+  Their `bg-elevated/95` class is left out of the build on purpose, so the
+  header had no background and blurred scrolling rows behind it in both themes,
+  and its bottom border scrolled away under `border-collapse`. The sticky
+  headers now paint the solid card colour with an inset divider line underneath
+  ([#390](https://github.com/openrmm-project/openrmm/pull/390)).
+
+### Upgrade notes
+
+- No database migration.
+- Update the agents to `0.14.2` (they self-update from `/dl/`). The agent
+  changes only in its version number and the `golang.org/x/text` update above,
+  and the native remote component is unchanged.
+
+## [0.14.1] - 2026-12-14
+
+### Added
+
+- **Pagination and search across Devices, Clients & Sites, Jobs, Checks,
+  Policies, Scripts, Scheduled tasks, and Patches > Policies.** Each screen now
+  renders one bounded page at a time (50, 100 default, 250, or 500 items per
+  page, remembered per screen in `localStorage`, matching Reports and Patches)
+  alongside a search field with a clear action and explicit
+  empty/no-match/error states. List pagination bars (including Patches >
+  Compliance, Catalog, and Policies) stay hidden on a single page of 50 or
+  fewer items ([#380](https://github.com/openrmm-project/openrmm/pull/380)).
+- **Server-side list search and paging query parameters.** `GET /api/jobs` now
+  supports `status`, `q`, `limit` (`1`–`500`), `offset` (`0`–`1000000`),
+  `group_batches`, and `counts=0`, returning `{jobs, total, limit, offset,
+  next_offset?, counts?}` with a 2000-row expansion budget for grouped bulk
+  batches so multi-batch pages stay bounded while every returned batch stays
+  intact. `GET /api/checks`, `GET /api/tasks`, `GET /api/policies`,
+  `GET /api/scripts` (also `category`), and `GET /api/patch-policies` accept
+  optional `q`, `limit`, and `offset` parameters while remaining backward
+  compatible when omitted ([#380](https://github.com/openrmm-project/openrmm/pull/380)).
+- **A failed-update alert says what failed and opens the device.** The
+  `patch_failure` alert used to read only "N update(s) failed to install on
+  HOST". It now names the updates (title and KB, up to three, then "and N
+  more"), so notifications do too, and the alert detail lists each failed
+  update with the error the agent reported. Alert detail has an **Open device
+  details** button for any alert about a device (`devices.view`): a failed
+  update opens the device on its Patches tab, a failed job on its Jobs tab.
+  The device Patches tab shows a failed update's error under it. The titles
+  and errors a device reported are kept to one line each in the alert, without
+  control or invisible characters, and cut to a bounded length. A different
+  set of failed updates now counts as a new occurrence; the same ones seen
+  again do not, so alerts already open count one more occurrence once after
+  the upgrade, without a notification. Thanks to ryantgrimes for the
+  contribution in [#383](https://github.com/openrmm-project/openrmm/pull/383).
+
+### Fixed
+
+- **macOS updates are named by their title.** The macOS scanner stored the
+  whole detail line `softwareupdate -l` prints under each update as its name,
+  so Patches and alerts read "Title: macOS 27.2.1, Version: 27.2.1, Size:
+  6069131KiB, Recommended: YES, Action: restart,". The agent now reads the
+  title and version from that line ("macOS 27.2.1", "Safari 18.1") and reports
+  the version as well. The server tidies titles from agents that still send
+  the whole line, and replaces a title already stored that way at the next
+  scan. Thanks to ryantgrimes for the contribution in
+  [#385](https://github.com/openrmm-project/openrmm/pull/385).
+- **Patches > Compliance keeps every cell on one line.** When the table was
+  short of room, the browser narrowed the columns that could wrap: hostnames
+  broke at their hyphens (`AT-` / `REC-` / `01`), and OS names, status and
+  reboot badges split over two lines, even on wide screens. Every cell now
+  stays on one line. A long OS name is cut short with the full name in a
+  tooltip, and a Mac reads macOS, as in Devices. The Patches page uses the
+  full window width, as Devices does, and each row's Scan is an icon button
+  (with a tooltip and a screen-reader name). So the table fits in a 1920 px
+  window in English and Portuguese, and scrolls sideways in narrower ones
+  ([#379](https://github.com/openrmm-project/openrmm/pull/379),
+  [#384](https://github.com/openrmm-project/openrmm/pull/384)).
+- **Scoped job visibility and approval-queue paging.** `GET /api/jobs` now
+  enforces device access scope in SQL before `LIMIT`/`OFFSET`, so restricted
+  users no longer lose older in-scope jobs behind newer activity on other
+  tenants, and older `awaiting_approval` jobs stay reachable past 100 entries.
+  `JobsScreen` debounces search input, pauses live polling while searching or
+  on later pages, returns to page 1 when the approval queue drains to zero so
+  live updates resume, and surfaces API load errors instead of showing an empty
+  queue ([#380](https://github.com/openrmm-project/openrmm/pull/380)).
+- **Redacted search filtering on shared checks and tasks.** Searching checks or
+  scheduled tasks via `?q=` runs strictly after attachment redaction so
+  restricted principals cannot infer out-of-scope policy or device attachments
+  ([#380](https://github.com/openrmm-project/openrmm/pull/380)).
+- **Invalid search input validation.** List endpoints reject non-UTF-8 and
+  embedded NUL bytes in `q` and `category` with HTTP 400 instead of reaching
+  PostgreSQL ([#380](https://github.com/openrmm-project/openrmm/pull/380)).
+
+### Upgrade notes
+
+- No database migration.
+- Update the agents to `0.14.1` (they self-update from `/dl/`): a Mac then
+  reads each update's name and version itself. The server already tidies the
+  names older Mac agents send, so Macs read clean names before they update.
+  Nothing else in the agent changed, and the native remote component is
+  unchanged.
+- `GET /api/jobs` now answers `400` to a `limit` outside `1`–`500` or an
+  `offset` outside `0`–`1000000`, where it used to fall back to 100 jobs. Its
+  response keeps the `jobs` array and adds paging fields. The other list
+  endpoints answer as before when called without `q`, `limit` or `offset`.
 
 ## [0.14.0] - 2026-12-12
 

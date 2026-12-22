@@ -73,21 +73,41 @@ const colLabel = (c) => t('rep.col.' + c.key);
 // passes its own.
 function ColumnPicker({ columns, hidden, onToggle, labelOf = colLabel }) {
   const [open, setOpen] = useState(false);
+  const [menuAlign, setMenuAlign] = useState('right');
   const ref = useRef(null);
+  // When the filter bar wraps and pushes this button to the left edge of
+  // <main>, a fixed right-0 menu extends left into <main>'s overflow-y-auto
+  // clip (appearing cut off behind the sidebar). Flip to left-0 when there is
+  // not enough room on the left for the w-60 (240 px) panel.
+  const locate = () => {
+    const r = ref.current?.getBoundingClientRect();
+    if (!r) return;
+    const inOverlay = !!ref.current.closest?.('.fixed');
+    const bounds = !inOverlay ? ref.current.closest?.('main')?.getBoundingClientRect() : null;
+    const minLeft = bounds ? Math.max(8, bounds.left + 8) : 8;
+    const maxRight = bounds ? Math.min(window.innerWidth - 8, bounds.right - 8) : window.innerWidth - 8;
+    const leftSpace = r.right - minLeft;
+    const rightSpace = maxRight - r.left;
+    setMenuAlign(leftSpace < 240 && rightSpace > leftSpace ? 'left' : 'right');
+  };
   useEffect(() => {
     if (!open) return;
     const h = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
     window.addEventListener('mousedown', h);
-    return () => window.removeEventListener('mousedown', h);
+    window.addEventListener('resize', locate);
+    return () => {
+      window.removeEventListener('mousedown', h);
+      window.removeEventListener('resize', locate);
+    };
   }, [open]);
   const shown = columns.length - hidden.length;
   return (
     <div className="relative" ref={ref}>
-      <Button variant="secondary" icon="list" iconRight="chevdown" onClick={() => setOpen((o) => !o)}>
+      <Button variant="secondary" icon="list" iconRight="chevdown" onClick={() => { if (!open) locate(); setOpen((o) => !o); }}>
         {t('rep.columns')} <span className="text-faint tabular ml-0.5">{shown}/{columns.length}</span>
       </Button>
       {open && (
-        <div className="absolute right-0 mt-1.5 z-30 w-60 rounded-xl border border-line bg-panel shadow-2xl p-1.5 max-h-[60vh] overflow-auto scroll-area">
+        <div className={cx('absolute mt-1.5 z-30 w-60 max-w-[calc(100vw-2rem)] rounded-xl border border-line bg-panel shadow-2xl p-1.5 max-h-[60vh] overflow-auto scroll-area', menuAlign === 'left' ? 'left-0' : 'right-0')}>
           <div className="px-2 py-1.5 text-[10.5px] uppercase tracking-wide text-faint">{t('rep.showColumns')}</div>
           {columns.map((c) => {
             const vis = !hidden.includes(c.key);
@@ -241,14 +261,14 @@ function ReportsScreen() {
         ) : (
           <div className="overflow-auto scroll-area max-h-[calc(100vh-280px)]">
             <table className="w-full text-[12.5px] border-collapse">
-              <thead className="sticky top-0 z-10 bg-elevated/95 backdrop-blur-sm">
+              <thead className="sticky top-0 z-10 bg-card [&_th]:shadow-[inset_0_-1px_0_var(--line)]">
                 <tr className="text-left text-faint">
-                  {visibleCols.map((c) => <th key={c.key} className="font-medium px-4 py-2.5 whitespace-nowrap border-b border-line">{colLabel(c)}</th>)}
+                  {visibleCols.map((c) => <th key={c.key} className="font-medium px-4 py-2.5 whitespace-nowrap">{colLabel(c)}</th>)}
                 </tr>
               </thead>
               <tbody>
                 {pageRows.map((r, i) => (
-                  <tr key={i} className="border-b border-line/60 hover:bg-white/[0.02]">
+                  <tr key={i} className="border-b border-line hover:bg-white/[0.02] [.light_&]:hover:bg-elevated">
                     {visibleCols.map((c) => (
                       <td key={c.key} className={cx('px-4 py-2 align-top', c.className)}>
                         {c.cell ? c.cell(r) : (c.text(r) || <span className="text-faint">—</span>)}

@@ -130,7 +130,55 @@ const patchScanTime = new Date().toISOString();
 let patchScanState = { status: 'failed', scan_mode: 'cached', error_code: 'refresh_failed', last_attempt: patchScanTime, last_success: patchScanTime, last_metadata_refresh: patchScanTime, freshness: 'unverified' };
 let patchScanCalls = 0;
 let patchScanScenario = false;
+let listPagingScenario = false;
+const pagedJobs = Array.from({ length: 125 }, (_, i) => ({
+  id: 'pjob-' + (i + 1), agent_id: 'dev-1', status: 'awaiting_approval',
+  description: i === 120 ? 'NeedleJob rollout' : 'Queued job ' + String(i + 1).padStart(3, '0'),
+  created_by: 'smoke-admin', shell: 'bash', script: 'echo ok', created_at: '2026-01-01T00:00:00Z',
+}));
+const pagedChecks = Array.from({ length: 125 }, (_, i) => ({
+  id: 'pchk-' + (i + 1), name: i === 120 ? 'NeedleCheck disk' : 'Paged check ' + String(i + 1).padStart(3, '0'),
+  type: 'diskspace', enabled: true, interval_sec: 300, attachments: [{ agent_id: 'dev-1', name: 'SMOKE-PC' }],
+  summary: { total: 1, passing: 1 },
+}));
+const pagedTasks = Array.from({ length: 125 }, (_, i) => ({
+  id: 'ptask-' + (i + 1), name: i === 120 ? 'NeedleTask cleanup' : 'Paged task ' + String(i + 1).padStart(3, '0'),
+  schedule_kind: 'interval', interval_sec: 3600, shell: 'bash', script: 'true', enabled: true, timeout_sec: 600,
+  attachments: [{ agent_id: 'dev-1', name: 'SMOKE-PC' }],
+}));
+const pagedPolicies = Array.from({ length: 125 }, (_, i) => ({
+  id: 'ppol-' + (i + 1), name: i === 120 ? 'NeedlePolicy baseline' : 'Paged policy ' + String(i + 1).padStart(3, '0'),
+  description: 'Policy description ' + (i + 1), enabled: true,
+}));
+const pagedScripts = Array.from({ length: 125 }, (_, i) => ({
+  id: 'psc-' + (i + 1), name: i === 120 ? 'NeedleScript audit' : 'Paged script ' + String(i + 1).padStart(3, '0'),
+  description: 'Script description ' + (i + 1), category: 'Tests', shell: 'bash', body: 'echo ok',
+}));
+const pagedPatchPolicies = Array.from({ length: 125 }, (_, i) => ({
+  id: 'pppol-' + (i + 1), name: i === 120 ? 'NeedlePatchPol servers' : 'Paged patch policy ' + String(i + 1).padStart(3, '0'),
+  enabled: true, auto_approve: ['security'], auto_approve_age_days: 3, exclusions: [],
+  window_days: [0], window_start_min: 60, window_end_min: 180, timezone: 'UTC', reboot: 'if_required',
+}));
+const pagedDevices = Array.from({ length: 125 }, (_, i) => ({
+  id: 'pdev-' + (i + 1), hostname: i === 120 ? 'ZNeedleDevice-121' : 'PagedDev-' + String(i + 1).padStart(3, '0'),
+  description: i === 120 ? 'ZNeedleDevice desc' : '', os: 'linux', arch: 'amd64', status: 'online',
+  tags: [], site_id: 'psite-1', group_id: i < 20 ? '' : 'pgrp-1', last_seen: '2026-01-01T00:00:00Z',
+}));
 const patchFindings = [{ patch_id: 'patch-openssl', identifier: 'openssl', title: 'OpenSSL security update', classification: 'security', status: 'missing' }];
+// Alert to device: a patch_failure alert about dev-1, whose failed update keeps
+// the error the agent reported. Served only while the flow runs.
+let alertDeviceScenario = false;
+const alertDevicePatches = [
+  ...patchFindings,
+  { patch_id: 'patch-kb-failed', identifier: 'KB5034441', title: '2024-01 Security Update', kb: 'KB5034441', classification: 'security', status: 'failed', error: 'Installer exited with 0x80070643' },
+];
+const patchFailureAlert = {
+  id: 'alert-patch-e2e', agent_id: 'dev-1', source_type: 'rule', source_id: 'dev-1', condition_key: 'patch_failure',
+  severity: 'warning', status: 'new', occurrence_count: 1, version: 1,
+  message: 'Update failed to install on SMOKE-PC: 2024-01 Security Update (KB5034441).',
+  output: '2024-01 Security Update (KB5034441)\n  Error: Installer exited with 0x80070643',
+  first_seen_at: '2026-12-14T12:00:00Z', last_seen_at: '2026-12-14T12:05:00Z', created_at: '2026-12-14T12:00:00Z',
+};
 
 const server = createServer(async (req, res) => {
   try {
@@ -162,6 +210,30 @@ const server = createServer(async (req, res) => {
       if (routingBrowserMode && pathname === '/api/clients') return json(res, 200, { clients: [{ id: 'routing-client', name: 'Routing client' }] });
       if (routingBrowserMode && pathname === '/api/sites') return json(res, 200, { sites: [{ id: 'routing-site', client_id: 'routing-client', name: 'Routing office' }] });
       if (pathname === '/api/me') return json(res, 200, user);
+      if (listPagingScenario) {
+        if (pathname === '/api/jobs') {
+          const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+          const status = url.searchParams.get('status') || '';
+          const limit = Number(url.searchParams.get('limit')) || 100;
+          const offset = Number(url.searchParams.get('offset')) || 0;
+          const filtered = pagedJobs.filter((j) => (!status || j.status === status) && (!q || j.description.toLowerCase().includes(q)));
+          return json(res, 200, { jobs: filtered.slice(offset, offset + limit), total: filtered.length, limit, offset, counts: { all: pagedJobs.length, awaiting: pagedJobs.length } });
+        }
+        if (pathname === '/api/checks') return json(res, 200, { checks: url.searchParams.get('policy_id') ? [] : pagedChecks, total: pagedChecks.length });
+        if (pathname === '/api/tasks') return json(res, 200, { tasks: url.searchParams.get('policy_id') ? [] : pagedTasks, total: pagedTasks.length });
+        if (pathname === '/api/policies') return json(res, 200, { policies: pagedPolicies, total: pagedPolicies.length });
+        if (/^\/api\/policies\/ppol-\d+\/assignments$/.test(pathname)) return json(res, 200, { assignments: [] });
+        if (pathname === '/api/scripts') return json(res, 200, { scripts: pagedScripts, total: pagedScripts.length });
+        if (pathname === '/api/patch-policies') return json(res, 200, { policies: pagedPatchPolicies, total: pagedPatchPolicies.length });
+        if (pathname === '/api/devices') return json(res, 200, { devices: pagedDevices });
+        if (pathname === '/api/clients') return json(res, 200, { clients: [{ id: 'pclient-1', name: 'Paged Client' }] });
+        // Sites and groups answer after the devices and after the flow has
+        // started, as they can on a busy server. They turn the Devices list
+        // into the organization tree, which must keep a page already turned.
+        if (pathname === '/api/sites') { setTimeout(() => json(res, 200, { sites: [{ id: 'psite-1', client_id: 'pclient-1', name: 'Paged HQ' }] }), 3000); return; }
+        if (pathname === '/api/groups') { setTimeout(() => json(res, 200, { groups: [{ id: 'pgrp-1', site_id: 'psite-1', name: 'Operations' }] }), 3000); return; }
+        if (pathname === '/api/enroll-tokens') return json(res, 200, []);
+      }
       if (patchScanScenario) {
         if (pathname === '/api/reports/compliance') return json(res, 200, { rows: [
           { agent_id: 'dev-1', hostname: 'SMOKE-PC', os: 'linux', status: 'critical', missing_total: 1, missing_security: 1, failed: 0, scan_state: patchScanState },
@@ -348,6 +420,11 @@ const server = createServer(async (req, res) => {
         Object.assign(row, { canceled_at: new Date().toISOString(), canceled_by: user.id });
         return json(res, 200, { status: 'canceled' });
       }
+      if (alertDeviceScenario) {
+        if (pathname === '/api/alerts') return json(res, 200, { alerts: [patchFailureAlert] });
+        if (pathname === '/api/alerts/alert-patch-e2e' && req.method === 'GET') return json(res, 200, { alert: patchFailureAlert, events: [] });
+        if (pathname === '/api/devices/dev-1/patches' && req.method === 'GET') return json(res, 200, { patches: alertDevicePatches });
+      }
       if (pathname === '/api/alerts') return json(res, 200, { alerts: [] });
       if (pathname === '/api/sites') return json(res, 200, { sites: [{ id: 'site-main', client_id: 'client-north', name: 'Primary' }, { id: 'site-remote', client_id: 'client-south', name: 'Remote site' }] });
       if (pathname === '/api/clients') return json(res, 200, { clients: [{ id: 'client-north', name: 'Acme North' }, { id: 'client-south', name: 'Acme South' }] });
@@ -497,6 +574,78 @@ async function runMobileChrome(chrome, url, { width = 375, flow } = {}) {
 
 // Actual browser interactions against the bundled console and HTTP fixture.
 // This script starts listeners and is run only by the CI smoke step.
+async function listPagingSearchBrowserFlow() {
+  const wait = async (fn, label = '') => {
+    for (let i = 0; i < 160; i++) {
+      const value = fn();
+      if (value) return value;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error('List paging E2E timed out: ' + label);
+  };
+  const navBtn = (text) => [...document.querySelectorAll('aside button')].find((el) => el.textContent.trim().startsWith(text));
+  const typeIn = (el, value) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, value);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const choose = (el, value) => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, value);
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  const verifyScreen = async (navLabel, pagerName, searchPlaceholder, needleText, extraTab, emptyText = 'No matches', settled) => {
+    (await wait(() => navBtn(navLabel), 'nav ' + navLabel)).click();
+    if (extraTab) {
+      (await wait(() => [...document.querySelectorAll('main button')].find((el) => el.textContent.trim() === extraTab), 'tab ' + extraTab)).click();
+    }
+    const pager = () => document.querySelector(`[data-pager="${pagerName}"]`);
+    await wait(() => pager()?.textContent.includes('1–100') && pager()?.textContent.includes('125'), pagerName + ' page 1');
+    pager().querySelector('button[title="Next page"]').click();
+    await wait(() => pager()?.textContent.includes('101–125') && document.body.textContent.includes(needleText), pagerName + ' page 2');
+    if (settled) {
+      await wait(settled, pagerName + ' settled');
+      await wait(() => pager()?.textContent.includes('101–125'), pagerName + ' page 2 kept');
+    }
+    choose(pager().querySelector('select'), '50');
+    await wait(() => pager()?.textContent.includes('1–50') && pager()?.textContent.includes('Page 1 of 3'), pagerName + ' page size 50');
+    const input = await wait(() => document.querySelector(`input[placeholder*="${searchPlaceholder}"]`), pagerName + ' search input');
+    typeIn(input, needleText);
+    await wait(() => !pager() && document.body.textContent.includes(needleText), pagerName + ' filtered');
+    typeIn(input, 'no-such-row-ever');
+    await wait(() => !pager() && document.body.textContent.includes(emptyText), pagerName + ' empty search');
+    typeIn(input, '');
+    await wait(() => pager()?.textContent.includes('1–50'), pagerName + ' restored');
+  };
+
+  // The view choice appears once sites or groups have loaded.
+  const fleetViewChoice = () => document.querySelector('main [role="group"][aria-label="View"]');
+  await verifyScreen('Devices', 'devices', 'Search hostname', 'ZNeedleDevice-121', undefined, 'No devices match', fleetViewChoice);
+  await verifyScreen('Jobs', 'jobs', 'Search jobs', 'NeedleJob');
+  await verifyScreen('Checks', 'checks', 'Search checks', 'NeedleCheck');
+  await verifyScreen('Scheduled tasks', 'tasks', 'Search scheduled tasks', 'NeedleTask');
+  await verifyScreen('Policies', 'policies', 'Search policies', 'NeedlePolicy');
+  await verifyScreen('Scripts', 'scripts', 'Search scripts', 'NeedleScript');
+  await verifyScreen('Patches', 'patch-policies', 'Search patch policies', 'NeedlePatchPol', 'Policies');
+
+  // Clients & Sites -> site devices pagination using existing Clients search (no duplicate input)
+  (await wait(() => navBtn('Clients & Sites'), 'nav Clients & Sites')).click();
+  (await wait(() => [...document.querySelectorAll('main button')].find((el) => el.textContent.includes('Paged HQ')), 'select Paged HQ')).click();
+  const sitePager = () => document.querySelector('[data-pager="site-devices"]');
+  await wait(() => sitePager()?.textContent.includes('1–100') && sitePager()?.textContent.includes('125'), 'site-devices page 1');
+  if (document.querySelector('input[placeholder*="Search hostname"]')) throw new Error('Clients & Sites must not render a duplicate device search input');
+  sitePager().querySelector('button[title="Next page"]').click();
+  await wait(() => sitePager()?.textContent.includes('101–125') && document.body.textContent.includes('ZNeedleDevice-121'), 'site-devices page 2');
+  choose(sitePager().querySelector('select'), '50');
+  await wait(() => sitePager()?.textContent.includes('1–50') && sitePager()?.textContent.includes('Page 1 of 3'), 'site-devices page size 50');
+  const siteSearch = await wait(() => document.querySelector('input[placeholder*="Search client, site or device"]'), 'clients search input');
+  typeIn(siteSearch, 'ZNeedleDevice-121');
+  await wait(() => !sitePager() && document.body.textContent.includes('ZNeedleDevice-121'), 'site-devices filtered hides pager');
+  typeIn(siteSearch, '');
+  await wait(() => sitePager()?.textContent.includes('1–50'), 'site-devices restored');
+
+  document.documentElement.dataset.listPagingE2e = 'passed';
+  return true;
+}
+
 async function parentRuleOverrideBrowserFlow() {
   const wait = async (fn) => { for (let i=0;i<150;i++) { const x=fn(); if(x) return x; await new Promise((r)=>setTimeout(r,50)); } throw new Error('Parent override timed out: '+fn); };
   const button = (text, root=document) => [...root.querySelectorAll('button')].find((el)=>el.textContent.trim()===text);
@@ -890,6 +1039,8 @@ async function patchComplianceBrowserFlow() {
   };
   const button = (label, root = document) => [...root.querySelectorAll('button')].find((el) => el.textContent.trim() === label);
   const rows = () => [...document.querySelectorAll('tbody tr[data-agent-id]')];
+  // A row's scan is an icon button, named by its aria-label.
+  const scanButton = (root) => root?.querySelector('button[aria-label="Scan"]');
   const order = () => rows().map((r) => r.cells[0].textContent).join(',');
   const assert = (condition, message) => { if (!condition) throw new Error(message); };
   (await wait(() => button('Patches'))).click();
@@ -916,20 +1067,39 @@ async function patchComplianceBrowserFlow() {
   };
   filter('ROOM 2');
   await wait(() => order() === 'ALPHA-WS');
-  button('Scan', rows()[0]).click();
+  scanButton(rows()[0]).click();
   await wait(() => document.body.textContent.includes('Scan requested'));
   filter('BETA-SRV');
   await wait(() => order() === 'BETA-SRV');
-  button('Scan', rows()[0]).click();
+  scanButton(rows()[0]).click();
   await wait(() => document.body.textContent.includes('Device offline'));
   document.documentElement.dataset.patchComplianceE2e = 'passed';
   return true;
+}
+
+// Alerts: a failed update's alert opens its device on Patches, where the error
+// the agent reported is shown; the alert's drawer gives way to the device's.
+async function alertOpenDeviceBrowserFlow() {
+  const wait = async (fn) => { for (let i = 0; i < 150; i++) { const value = fn(); if (value) return value; await new Promise((r) => setTimeout(r, 50)); } throw new Error('Alert to device E2E timed out: ' + fn.toString()); };
+  (await wait(() => [...document.querySelectorAll('aside button, nav button')].find((el) => el.textContent.trim().startsWith('Alerts')))).click();
+  (await wait(() => [...document.querySelectorAll('tbody tr')].find((tr) => tr.textContent.includes('2024-01 Security Update')))).click();
+  const open = await wait(() => document.querySelector('[data-alert-open-device]'));
+  if (open.textContent.trim() !== 'Open device details') throw new Error('Open device button label: ' + open.textContent);
+  open.click();
+  const error = await wait(() => document.querySelector('[data-patch-error]'));
+  if (!error.textContent.includes('Installer exited with 0x80070643')) throw new Error('Failed update error missing: ' + error.textContent);
+  const tab = [...document.querySelectorAll('button.border-b-2')].find((el) => el.textContent.trim() === 'Patches');
+  if (!tab?.classList.contains('border-brand')) throw new Error('The device panel did not open on its Patches tab');
+  if (document.querySelector('[data-alert-open-device]')) throw new Error('The alert drawer stayed open under the device panel');
+  if (!document.body.textContent.includes('OpenSSL security update')) throw new Error('Patches tab lost the other findings');
+  document.documentElement.dataset.alertOpenDeviceE2e = 'passed'; return true;
 }
 
 async function patchScanFreshnessBrowserFlow() {
   const wait = async (fn) => { for (let i = 0; i < 180; i++) { const value = fn(); if (value) return value; await new Promise((r) => setTimeout(r, 50)); } throw new Error('Patch scan E2E timed out: ' + fn.toString()); };
   const button = (text, root = document) => [...root.querySelectorAll('button')].find((el) => el.textContent.trim() === text);
   const row = (name) => [...document.querySelectorAll('tbody tr')].find((tr) => tr.textContent.includes(name));
+  const scanButton = (root) => root?.querySelector('button[aria-label="Scan"]');
   (await wait(() => button('Patches'))).click();
   await wait(() => row('SMOKE-PC') && row('LEGACY-CLEAN'));
   if (!row('SMOKE-PC').textContent.includes('Critical')) throw new Error('Known security finding hidden');
@@ -937,12 +1107,12 @@ async function patchScanFreshnessBrowserFlow() {
   if (!row('LEGACY-CLEAN').querySelector('[data-patch-freshness="unverified"]')) throw new Error('Legacy freshness missing');
   const refresh = [...document.querySelectorAll('label')].find((el) => el.textContent.includes('Refresh package metadata'))?.querySelector('input');
   if (!refresh) throw new Error('Fresh scan option missing'); refresh.click();
-  (await wait(() => button('Scan', row('SMOKE-PC')))).click();
+  (await wait(() => scanButton(row('SMOKE-PC')))).click();
   await wait(() => document.body.textContent.includes('patch scan already pending'));
   if (document.body.textContent.includes('Scan requested')) throw new Error('Conflict announced success');
-  (await wait(() => button('Scan', row('SMOKE-PC')))).click();
+  (await wait(() => scanButton(row('SMOKE-PC')))).click();
   await wait(() => row('SMOKE-PC')?.querySelector('[data-patch-freshness="pending"]'));
-  if (!button('Scan', row('SMOKE-PC')).disabled) throw new Error('Pending scan can be dispatched twice');
+  if (!scanButton(row('SMOKE-PC')).disabled) throw new Error('Pending scan can be dispatched twice');
   // The per-device view reads the same failure and preserves the known finding.
   await new Promise((r) => setTimeout(r, 650));
   (await wait(() => button('Devices'))).click();
@@ -1577,6 +1747,13 @@ try {
     assert.equal(copies.length, 1, 'only the edited copy went as a one-off job');
     assert.ok(copies[0].payload.script.includes('echo edited'));
     assert.deepEqual(copies[0].payload.variables, ['customerKey'], 'the edited copy asked for the script variable');
+    alertDeviceScenario = true;
+    try {
+      const alertDeviceFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: alertOpenDeviceBrowserFlow });
+      assertBrowser(alertDeviceFlow, /data-alert-open-device-e2e="passed"/);
+    } finally {
+      alertDeviceScenario = false;
+    }
     const complianceFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: patchComplianceBrowserFlow });
     assertBrowser(complianceFlow, /data-patch-compliance-e2e="passed"/);
     assert.deepEqual(apiRequests.filter((r) => r.method === 'POST' && /\/patches\/scan$/.test(r.pathname)).map((r) => r.pathname), [
@@ -1671,6 +1848,10 @@ try {
     const scopedFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: scopedParentRuleBrowserFlow });
     assertBrowser(scopedFlow, /data-scoped-override-e2e="passed"/);
     assert.equal(apiRequests.filter((r) => r.method !== 'GET').length, mutationCount);
+    listPagingScenario = true;
+    const listPagingFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: listPagingSearchBrowserFlow });
+    listPagingScenario = false;
+    assertBrowser(listPagingFlow, /data-list-paging-e2e="passed"/);
     assert.ok(apiRequests.some((request) => request.pathname === '/api/me' && request.token === 'smoke-token'), 'authenticated API requests must include the bearer token');
     assert.ok(apiRequests.some((request) => request.pathname === '/api/me' && request.token === 'expire-token'), '401 scenario must exercise an authenticated request');
   }

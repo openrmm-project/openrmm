@@ -124,7 +124,7 @@ function RebootStatusBadge({ device }) {
   const view = rebootPresentation(device);
   const label = view.lastKnown ? 'reboot.lastKnownRequired' : 'reboot.state.' + view.state;
   const tooltip = [device.reboot_reason, device.reboot_checked_at ? t('reboot.checked', { when: timeAgo(device.reboot_checked_at) }) : t('reboot.neverChecked')].filter(Boolean).join(' · ');
-  return <span title={tooltip} className={cx('inline-flex rounded-md border px-2 py-0.5 text-[11px]', view.state === 'required' ? 'text-warn border-warn/25 bg-warnsoft' : view.state === 'not_required' ? 'text-ok border-ok/25 bg-oksoft' : 'text-faint border-line bg-elevated')}>{t(label)}</span>;
+  return <span title={tooltip} className={cx('inline-flex rounded-md border px-2 py-0.5 text-[11px]', view.state === 'required' ? 'text-warn border-warn/25 bg-warnsoft' : view.state === 'not_required' ? 'text-ok border-ok/25 bg-oksoft' : 'text-faint border-line bg-raised')}>{t(label)}</span>;
 }
 
 function RebootDetails({ device }) {
@@ -240,6 +240,11 @@ function DevicesScreen({ navigate }) {
     siteDir: sort.key === 'site' ? sort.dir : 'asc',
     deptDir: sort.key === 'department' ? sort.dir : 'asc',
   }) : filtered.map((row) => ({ kind: 'agent', key: 'agent:' + row.id, row }));
+  // A view the viewer picks starts again at page 1. The switch from the list to
+  // the tree when sites and groups arrive after the devices does not, or a page
+  // turned in that moment would be thrown back to page 1.
+  const paging = useListPaging('rmm-devices-page-size', filterKey + '\n' + sort.key + ':' + sort.dir + '\n' + tree.preferred);
+  const paged = window.FleetTree.page(entries, paging.page, paging.pageSize);
   // A sortable header cell (a render helper, not a component, so the header
   // keeps its focus across renders).
   const sortTh = (k, label, className = 'px-3') => (
@@ -262,6 +267,7 @@ function DevicesScreen({ navigate }) {
             <Icon name="search" size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
             <input value={q} onChange={(e) => setQ(e.target.value)}  placeholder={t('devices.searchPlaceholder')} className={cx(inputCls, 'pl-9')} />
           </div>
+          {q && <Button variant="ghost" onClick={() => setQ('')}>{t('action.clear')}</Button>}
           <Select value={osF} onChange={(e) => setOsF(e.target.value)} className="w-auto min-w-[120px]">
             <option value="all">{t('devices.filter.allOs')}</option><option>Windows</option><option>macOS</option><option>Linux</option>
           </Select>
@@ -295,6 +301,13 @@ function DevicesScreen({ navigate }) {
 
       <PendingDeviceOperations devices={devices} sites={sites} groups={groups} />
 
+      {devicesQ.error && devices.length > 0 && (
+        <div role="alert" className="mb-4 rounded-xl border border-bad/30 bg-badsoft px-4 py-3 text-[12.5px] text-bad flex items-center justify-between gap-3">
+          <div><div className="font-medium">{t('dmon.loadFailed')}</div>{devicesQ.error.message && <div className="text-[12px] opacity-90">{devicesQ.error.message}</div>}</div>
+          <Button size="sm" variant="ghost" onClick={devicesQ.refetch}>{t('action.retry')}</Button>
+        </div>
+      )}
+
       <Card className="overflow-hidden">
         <table className="w-full text-left">
           <thead>
@@ -317,7 +330,7 @@ function DevicesScreen({ navigate }) {
             {devicesQ.loading && Array.from({ length: 6 }).map((_, i) => (
               <tr key={i}><td className="px-4 py-3" colSpan={visibleCount}><Skeleton className="h-5 w-full" /></td></tr>
             ))}
-            {!devicesQ.loading && entries.map((entry) => {
+            {!devicesQ.loading && paged.entries.map((entry) => {
               if (entry.kind !== 'agent') return <window.FleetTree.GroupRow key={entry.key} node={entry} colSpan={visibleCount} onToggle={tree.toggle} />;
               const d = entry.row;
               return <tr key={entry.key} data-agent-id={d.id} onClick={() => setSelected(d.id)} className="cursor-pointer hover:bg-elevated/50 transition group">
@@ -335,7 +348,7 @@ function DevicesScreen({ navigate }) {
                 {shows('site') && <td className="px-3 py-3 hidden md:table-cell text-[12.5px] text-muted">{siteName(d.site_id)}</td>}
                 {shows('department') && <td className="px-3 py-3 hidden md:table-cell text-[12.5px] text-muted truncate max-w-[180px]">{departmentName(d.group_id)}</td>}
                 {shows('tags') && <td className="px-3 py-3 hidden lg:table-cell">
-                  <div className="flex gap-1 flex-wrap max-w-[200px]">{d.tags.slice(0, 3).map((tag) => <span key={tag} className="rounded-md bg-elevated border border-line text-[10.5px] text-muted px-1.5 py-0.5">{tag}</span>)}</div>
+                  <div className="flex gap-1 flex-wrap max-w-[200px]">{d.tags.slice(0, 3).map((tag) => <span key={tag} className="rounded-md bg-raised border border-line text-[10.5px] text-muted px-1.5 py-0.5">{tag}</span>)}</div>
                 </td>}
                 {shows('last_boot') && <td className="px-3 py-3 hidden md:table-cell text-[12px] whitespace-nowrap"><LastBoot device={d} /></td>}
                 <td className="px-3 py-3"><StatusPill status={d.status} size="sm" /></td>
@@ -344,7 +357,12 @@ function DevicesScreen({ navigate }) {
             })}
           </tbody>
         </table>
-        {!devicesQ.loading && filtered.length === 0 && <EmptyState icon="devices" title={t('devices.empty.title')} msg={t('devices.empty.msg')} />}
+        {!devicesQ.loading && devicesQ.error && devices.length === 0 && (
+          <EmptyState icon="alert" title={t('dmon.loadFailed')} msg={devicesQ.error.message}
+            action={<Button variant="secondary" icon="refresh" onClick={devicesQ.refetch}>{t('action.retry')}</Button>} />
+        )}
+        {!devicesQ.loading && (!devicesQ.error || devices.length > 0) && filtered.length === 0 && <EmptyState icon="devices" title={t('devices.empty.title')} msg={t('devices.empty.msg')} />}
+        {!devicesQ.loading && <ListPager name="devices" pageSize={paging.pageSize} onPageSize={paging.onPageSize} info={paged} onPage={paging.setPage} />}
       </Card>
 
       <DeviceDetail id={selected} onClose={() => setSelected(null)} navigate={navigate} sites={sites} clients={clients} />
@@ -526,18 +544,18 @@ function BulkDeployModal({ open, onClose, devices, sites, clients, navigate }) {
   };
 
   return (
-    <Modal open={open} onClose={onClose} width="max-w-3xl">
+    <Modal open={open} onClose={onClose} width="max-w-5xl">
       <div className="p-5 space-y-4">
         <div className="flex items-center gap-2.5">
           <div className="h-9 w-9 rounded-xl bg-brandsoft border border-brand/25 flex items-center justify-center text-brandhi"><Icon name="flash" size={18} /></div>
           <div><div className="text-[15px] font-semibold text-ink">{t('deploy.title')}</div><div className="text-[12.5px] text-muted">{t('deploy.subtitle')}</div></div>
         </div>
         <div className="grid md:grid-cols-2 gap-4">
-          <div className="space-y-2">
-            <div className="grid grid-cols-3 gap-1.5">
-              <Select value={companyF} onChange={(e) => { setCompanyF(e.target.value); setSiteF(''); setDeptF(''); }} className="h-8 text-[12px]"><option value="">{t('deploy.allCompanies')}</option>{clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select>
-              <Select value={siteF} onChange={(e) => { setSiteF(e.target.value); setDeptF(''); }} className="h-8 text-[12px]"><option value="">{t('deploy.allSites')}</option>{sites.filter((s) => !companyF || s.client_id === companyF).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select>
-              <Select value={deptF} onChange={(e) => setDeptF(e.target.value)} disabled={!siteF} className="h-8 text-[12px]"><option value="">{siteF ? t('deploy.allDepts') : t('deploy.pickSite')}</option>{groups.filter((g) => g.site_id === siteF).map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</Select>
+          <div className="space-y-2 min-w-0">
+            <div className="flex flex-wrap sm:flex-nowrap gap-1.5">
+              <div className="min-w-0 max-w-full"><Select compact value={companyF} onChange={(e) => { setCompanyF(e.target.value); setSiteF(''); setDeptF(''); }}><option value="">{t('deploy.allCompanies')}</option>{clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></div>
+              <div className="min-w-0 max-w-full"><Select compact value={siteF} onChange={(e) => { setSiteF(e.target.value); setDeptF(''); }}><option value="">{t('deploy.allSites')}</option>{sites.filter((s) => !companyF || s.client_id === companyF).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select></div>
+              <div className="min-w-0 max-w-full"><Select compact value={deptF} onChange={(e) => setDeptF(e.target.value)} disabled={!siteF}><option value="">{siteF ? t('deploy.allDepts') : t('deploy.pickSite')}</option>{groups.filter((g) => g.site_id === siteF).map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</Select></div>
             </div>
             <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('deploy.filterHost')} className="h-8" />
             <div className="flex items-center justify-between text-[11.5px] text-faint"><span>{t('deploy.selection', { selected: ids.length, companies: tn('deploy.companies', selCompanies), batches: tn('deploy.batches', selCompanies) })}</span><span className="flex gap-3"><button onClick={selectAll} className="hover:text-ink">{t('action.selectAll')}</button><button onClick={() => setSel({})} className="hover:text-ink">{t('action.clear')}</button></span></div>
@@ -553,12 +571,12 @@ function BulkDeployModal({ open, onClose, devices, sites, clients, navigate }) {
               {filtered.length === 0 && <div className="px-3 py-6 text-center text-[12px] text-faint">{t('deploy.noDevices')}</div>}
             </div>
           </div>
-          <div className="space-y-3">
+          <div className="space-y-3 min-w-0">
             {canLibrary && (
               <div role="group" aria-label={t('deploy.source')} className="flex gap-1 p-0.5 bg-app rounded-lg border border-line2 w-fit">
                 {['text', 'library'].map((v) => (
                   <button key={v} type="button" aria-pressed={source === v} onClick={() => setSource(v)}
-                    className={cx('px-3 h-7 rounded-md text-[12px] font-medium transition', source === v ? 'bg-elevated text-ink shadow-sm' : 'text-muted hover:text-ink')}>{t('deploy.source.' + v)}</button>
+                    className={cx('px-3 h-7 rounded-md text-[12px] font-medium transition', source === v ? 'bg-raised text-ink shadow-sm' : 'text-muted hover:text-ink')}>{t('deploy.source.' + v)}</button>
                 ))}
               </div>
             )}
@@ -596,7 +614,7 @@ function BulkDeployModal({ open, onClose, devices, sites, clients, navigate }) {
             <JobTimeoutField value={timeoutSec} onChange={setTimeoutSec} />
           </div>
         </div>
-        <div className="flex items-center justify-between gap-3 pt-3 border-t border-line/60">
+        <div className="flex items-center justify-between gap-3 pt-3 border-t border-line">
           <div className="text-[11.5px] text-faint flex items-center gap-1.5 max-w-[60%]"><Icon name="shield" size={13} className="shrink-0" />{t('deploy.companyNote')}</div>
           <div className="flex gap-2">
             <Button variant="ghost" onClick={onClose}>{t('action.cancel')}</Button>
@@ -635,11 +653,11 @@ function DeviceRole({ device, canEdit }) {
   );
 }
 
-function DeviceDetail({ id, onClose, navigate, sites, clients }) {
+function DeviceDetail({ id, onClose, navigate, sites, clients, initialTab }) {
   const { can } = useAuth();
   const toast = useToast();
-  const [tab, setTab] = useState('inventory');
-  useEffect(() => { setTab('inventory'); }, [id]);
+  const [tab, setTab] = useState(initialTab || 'inventory');
+  useEffect(() => { setTab(initialTab || 'inventory'); }, [id, initialTab]);
   const devQ = useQuery([id, 'dev'], () => id ? api.getDevice(id) : Promise.resolve(null), { invalidateOn: ['devices'], poll: 15000 });
   const d = devQ.data;
   const cfgQ = useQuery(['config'], () => api.getConfig(), {});
@@ -721,7 +739,7 @@ function DeviceDetail({ id, onClose, navigate, sites, clients }) {
         <>
           <div className="px-5 pt-4 pb-4 border-b border-line">
             <div className="flex items-start gap-3">
-              <div className="h-11 w-11 rounded-xl bg-elevated border border-line flex items-center justify-center text-muted shrink-0"><OsIcon os={d.os} size={22} /></div>
+              <div className="h-11 w-11 rounded-xl bg-raised border border-line flex items-center justify-center text-muted shrink-0"><OsIcon os={d.os} size={22} /></div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2.5">
                   <h2 className="text-[17px] font-semibold text-ink tracking-tight truncate">{d.hostname}</h2>
@@ -1166,7 +1184,7 @@ function ShareAccessModal({ open, onClose, device }) {
           <div className="text-[11px] uppercase tracking-wide text-faint font-semibold mb-1.5">{t('share.open')}</div>
           {shares.length === 0 && <div className="text-[12px] text-faint">{t('share.none')}</div>}
           {shares.map((s) => (
-            <div key={s.id} className="flex items-center gap-2 border-b border-line/50 py-1.5 text-[12px]">
+            <div key={s.id} className="flex items-center gap-2 border-b border-line py-1.5 text-[12px]">
               <span className="text-ink">{s.guest_name || tEnum('guest.mode', s.mode)}</span>
               <span className="text-[11px] px-1.5 py-0.5 rounded-sm bg-elevated text-muted">{tEnum('share.status', s.status)}</span>
               {!s.reusable && <span className="text-[11px] px-1.5 py-0.5 rounded-sm bg-elevated text-muted">{t('share.singleUse')}</span>}
@@ -1209,7 +1227,7 @@ function ThemeButton({ theme, onToggle, className }) {
   const label = theme === 'dark' ? t('app.lightMode') : t('app.darkMode');
   return (
     <button onClick={onToggle} title={label} aria-label={label}
-      className={cx('h-8 w-8 shrink-0 flex items-center justify-center rounded-lg border border-line2 bg-elevated text-muted hover:text-ink transition', className)}>
+      className={cx('h-8 w-8 shrink-0 flex items-center justify-center rounded-lg border border-line2 bg-raised text-muted hover:text-ink transition', className)}>
       <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={15} />
     </button>
   );
@@ -1942,7 +1960,7 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
   };
   return (
     <div ref={viewerRef} className="fixed inset-0 z-[80] bg-black flex flex-col">
-      <div className="flex items-center gap-2 px-2 sm:px-4 min-h-11 bg-elevated border-b border-line shrink-0 overflow-x-auto scroll-area">
+      <div className="flex items-center gap-2 px-2 sm:px-4 min-h-11 bg-raised border-b border-line shrink-0 overflow-x-auto scroll-area">
         <Icon name={filesOnly ? 'devices' : 'remote'} size={15} className="text-muted" />
         <span className="text-[13px] font-semibold text-ink whitespace-nowrap">{filesOnly ? t('viewer.fileTransferOn', { host: hostname }) : hostname}</span>
         <span className={cx('text-[11px] px-2 py-0.5 rounded-md', statusCls)}>{tEnum('viewer.status', status)}</span>
@@ -2010,7 +2028,7 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
               {fb.entries === null && <div className="p-6 text-center text-faint text-[12px]">{t('common.loading')}</div>}
               {fb.entries && fb.entries.length === 0 && <div className="p-6 text-center text-faint text-[12px]">{t('viewer.emptyFolder')}</div>}
               {fb.entries && fb.entries.map((en, i) => (
-                <div key={i} className={cx('flex items-center gap-2 px-3 py-1.5 border-b border-line/40', fbSel.includes(en.name) ? 'bg-brand/10' : 'hover:bg-elevated')}>
+                <div key={i} className={cx('flex items-center gap-2 px-3 py-1.5 border-b border-line', fbSel.includes(en.name) ? 'bg-brand/10' : 'hover:bg-elevated')}>
                   <input type="checkbox" checked={fbSel.includes(en.name)} onChange={() => toggleSel(en.name)} className="h-3.5 w-3.5 accent-brand shrink-0" />
                   <button onClick={() => en.dir ? browse(joinPath(fb.path, en.name)) : toggleSel(en.name)} onDoubleClick={() => !en.dir && downloadEntry(en.name)} className="flex items-center gap-2 flex-1 text-left min-w-0">
                     <Icon name={en.dir ? 'folder' : 'file'} size={14} className={en.dir ? 'text-brand' : 'text-faint'} />
@@ -2065,7 +2083,7 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
           <div ref={chatBoxRef} onScroll={(e) => { const el = e.currentTarget; chatStickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48; }} className="flex-1 overflow-y-auto p-3 space-y-2">
             {chat.length === 0 && <div className="text-[11.5px] text-faint">{isGuest ? t('guest.chatEmpty') : t('viewer.noMessages', { host: hostname })}</div>}
             {chat.map((m, i) => (
-              <div key={i} className={cx('text-[12px] max-w-[85%] rounded-lg px-2.5 py-1.5', m.from === 'self' ? 'ml-auto bg-brand text-white shadow-xs shadow-brand/20' : 'mr-auto bg-elevated text-ink border border-line2')}>
+              <div key={i} className={cx('text-[12px] max-w-[85%] rounded-lg px-2.5 py-1.5', m.from === 'self' ? 'ml-auto bg-brand text-white shadow-xs shadow-brand/20' : 'mr-auto bg-raised text-ink border border-line2')}>
                 <div className={cx('text-[10px] mb-0.5 font-semibold', m.from === 'self' ? 'text-white/75' : m.from === 'guest' ? 'text-warn' : m.from === 'tech' ? 'text-brandhi' : 'text-run')}>{chatLabel(m)}</div>{m.text}
               </div>
             ))}
@@ -2266,7 +2284,7 @@ function TerminalViewer({ deviceId, hostname, onClose }) {
   const statusCls = status === 'connected' ? 'bg-oksoft text-ok' : status === 'closed' ? 'bg-badsoft text-bad' : 'bg-warnsoft text-warn';
   return (
     <div className="fixed inset-0 z-[80] bg-[#0b0e14] flex flex-col">
-      <div className="flex items-center gap-2 px-2 sm:px-4 min-h-11 bg-elevated border-b border-line shrink-0 overflow-x-auto scroll-area">
+      <div className="flex items-center gap-2 px-2 sm:px-4 min-h-11 bg-raised border-b border-line shrink-0 overflow-x-auto scroll-area">
         <Icon name="terminal" size={15} className="text-muted" />
         <span className="text-[13px] font-semibold text-ink">{hostname}</span>
         <span className={cx('text-[11px] px-2 py-0.5 rounded-md', statusCls)}>{tEnum('viewer.status', status)}</span>
@@ -2312,7 +2330,7 @@ function InfoGrid({ rows }) {
   return (
     <div className="grid grid-cols-2 gap-x-6 gap-y-2.5">
       {rows.map(([k, v]) => (
-        <div key={k} className="flex items-center justify-between gap-3 border-b border-line/60 pb-2">
+        <div key={k} className="flex items-center justify-between gap-3 border-b border-line pb-2">
           <span className="text-[12px] text-faint">{k}</span>
           <span className={cx('text-[12.5px] text-ink font-medium text-right mono', String(v || '').includes('\n') ? 'whitespace-pre-line break-words' : 'truncate')}>{v}</span>
         </div>
@@ -2434,7 +2452,7 @@ function InstalledSoftware({ software }) {
         )}
       </div>
       <div className="grid sm:grid-cols-2 gap-x-6 gap-y-1.5">
-        {shown.map((s, i) => <div key={i} className="flex items-center justify-between border-b border-line/60 pb-1.5"><span className="text-[12.5px] text-ink">{s.name}</span><span className="text-[11.5px] text-faint mono">{s.version}</span></div>)}
+        {shown.map((s, i) => <div key={i} className="flex items-center justify-between border-b border-line pb-1.5"><span className="text-[12.5px] text-ink">{s.name}</span><span className="text-[11.5px] text-faint mono">{s.version}</span></div>)}
       </div>
       {list.length === 0 && <div className="text-[12.5px] text-faint">{t('inv.noSoftware')}</div>}
       {list.length > 0 && !matching.length && <div className="text-[12.5px] text-faint">{t('inv.nothingMatches', { q })}</div>}
@@ -2730,7 +2748,7 @@ function RunScriptForm({ device, onCreated }) {
             : <div className="space-y-2" data-run="variables">
                 <div aria-label={t('vars.selected')} className="flex flex-wrap gap-1.5">{vars.length === 0
                   ? <span className="text-[12px] text-faint">{t('vars.noneSelected')}</span>
-                  : vars.map((name) => <span key={name} className="inline-flex items-center gap-1 rounded-md border border-line bg-elevated px-1.5 py-0.5 text-[11.5px]"><code>{name}</code><button type="button" aria-label={t('action.remove') + ': ' + name} onClick={() => setVars((v) => v.filter((x) => x !== name))} className="text-faint hover:text-ink">×</button></span>)}</div>
+                  : vars.map((name) => <span key={name} className="inline-flex items-center gap-1 rounded-md border border-line bg-raised px-1.5 py-0.5 text-[11.5px]"><code>{name}</code><button type="button" aria-label={t('action.remove') + ': ' + name} onClick={() => setVars((v) => v.filter((x) => x !== name))} className="text-faint hover:text-ink">×</button></span>)}</div>
                 <Combobox value="" onChange={(name) => name && setVars((v) => (v.includes(name) ? v : [...v, name]))} options={pickable} placeholder={t('run.addVariable')} />
               </div>}
         </Field>
@@ -2770,11 +2788,14 @@ function DevicePatches({ id, hostname }) {
       {q.loading ? <Skeleton className="h-20 w-full" />
         : !patches.length ? <EmptyState icon="shield" title={t(patchScanVerified(q.data?.scan_state) ? 'dpatch.none' : 'pscan.noneRecorded')} msg={t(patchScanVerified(q.data?.scan_state) ? 'dpatch.noneMsg' : 'pscan.unverified')} />
           : <div className="space-y-1.5">{patches.map((p) => (
-            <div key={p.patch_id} className="flex items-center gap-2.5 rounded-lg border border-line bg-card px-3 py-2 text-[12.5px]">
+            <div key={p.patch_id} className="rounded-lg border border-line bg-card px-3 py-2 text-[12.5px]">
+              <div className="flex items-center gap-2.5">
               <span className={cx('text-[10.5px] font-semibold uppercase tracking-wide w-16 shrink-0', classColor(p.classification))}>{tEnum('patch.class', p.classification)}</span>
               <span className="flex-1 min-w-0 truncate text-ink" title={p.title}>{p.title || p.identifier}</span>
               {p.kb && <span className="mono text-faint shrink-0">{p.kb}</span>}
               <span className={cx('text-[11px] shrink-0', p.status === 'installed' ? 'text-ok' : p.status === 'failed' ? 'text-bad' : p.status === 'approved' ? 'text-brandhi' : 'text-faint')}>{tEnum('patch.status', p.status)}</span>
+              </div>
+              {p.status === 'failed' && p.error && <div data-patch-error className="mt-1 pl-[74px] text-[11.5px] text-bad whitespace-pre-wrap break-words max-h-24 overflow-y-auto">{p.error}</div>}
             </div>
           ))}</div>}
       <ConfirmDialog open={confirmReboot} onClose={() => setConfirmReboot(false)} danger
@@ -2787,6 +2808,19 @@ function DevicePatches({ id, hostname }) {
 
 window.DevicesScreen = DevicesScreen;
 window.DeviceDetail = DeviceDetail;
+
+// DevicePanel opens a device's full panel from another screen (an alert, for
+// one), optionally on a given tab. Mounted only while open, so the organization
+// lists the panel needs are not fetched until then.
+function DevicePanel({ id, initialTab, onClose, navigate }) {
+  const { can } = useAuth();
+  const canSeeOrg = can('clients.view');
+  const sitesQ = useQuery(['sites-all'], () => canSeeOrg ? api.listSites() : Promise.resolve({ sites: [] }), { invalidateOn: ['org'] });
+  const clientsQ = useQuery(['clients-all'], () => canSeeOrg ? api.listClients() : Promise.resolve({ clients: [] }), { invalidateOn: ['org'] });
+  return <DeviceDetail id={id} initialTab={initialTab} onClose={onClose} navigate={navigate}
+    sites={canSeeOrg ? sitesQ.data?.sites || [] : []} clients={canSeeOrg ? clientsQ.data?.clients || [] : []} />;
+}
+window.DevicePanel = DevicePanel;
 window.DevicePatches = DevicePatches;
 window.RemoteViewer = RemoteViewer;
 

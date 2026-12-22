@@ -95,7 +95,7 @@ function renderRich(text) {
         <div key={bi} className="my-2 overflow-x-auto rounded-lg border border-line">
           <table className="w-full text-[12px] border-collapse">
             <thead><tr className="bg-elevated/60">{b.headers.map((h, j) => <th key={j} className="text-left font-semibold text-ink px-2.5 py-1.5 border-b border-line whitespace-nowrap">{inlineBold(h, bi + '-h' + j + '-')}</th>)}</tr></thead>
-            <tbody>{b.rows.map((r, ri) => <tr key={ri} className="odd:bg-card/40">{r.map((c, ci) => <td key={ci} className="px-2.5 py-1.5 border-b border-line/50 text-muted align-top">{inlineBold(c, bi + '-' + ri + '-' + ci + '-')}</td>)}</tr>)}</tbody>
+            <tbody>{b.rows.map((r, ri) => <tr key={ri} className="odd:bg-card/40">{r.map((c, ci) => <td key={ci} className="px-2.5 py-1.5 border-b border-line text-muted align-top">{inlineBold(c, bi + '-' + ri + '-' + ci + '-')}</td>)}</tr>)}</tbody>
           </table>
         </div>
       );
@@ -220,9 +220,9 @@ function ChatThread({ sessionId, navigate, onOpenSessions }) {
         </div>
       </div>
 
-      <div className="border-t border-line bg-panel/70 backdrop-blur-sm px-2 sm:px-5 py-2.5 sm:py-3.5">
+      <div className="border-t border-line bg-panel px-2 sm:px-5 py-2.5 sm:py-3.5">
         <div className="max-w-[760px] mx-auto">
-          <div className="flex items-end gap-2 rounded-2xl border border-line2 bg-app px-3 py-2 focus-within:border-brand focus-within:ring-2 focus-within:ring-brand/25 transition">
+          <div className="flex items-end gap-2 rounded-2xl border border-line2 bg-app px-3 py-2 focus-within:border-transparent focus-within:ring-2 focus-within:ring-run/70 transition">
             <textarea value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} rows={1} placeholder={t('chat.placeholder')} className="flex-1 bg-transparent resize-none outline-hidden text-[13.5px] text-ink placeholder:text-faint py-1.5 max-h-32 chat-input" />
             <Button variant="primary" size="icon" onClick={() => send()} disabled={!input.trim() || working}><Icon name="send" size={16} /></Button>
           </div>
@@ -249,7 +249,7 @@ function ChatMessage({ m, navigate }) {
   if (m.role === 'user') {
     return (
       <div className="flex justify-end animate-fade-in">
-        <div className="max-w-[80%] rounded-2xl rounded-br-md bg-elevated border border-line2 px-3.5 py-2.5 text-[13.5px] text-ink">{m.content}</div>
+        <div className="max-w-[80%] rounded-2xl rounded-br-md bg-raised border border-line2 px-3.5 py-2.5 text-[13.5px] text-ink">{m.content}</div>
       </div>
     );
   }
@@ -300,7 +300,7 @@ function ExportDownload({ path }) {
   return (
     <div className="mt-2">
       <button onClick={save} disabled={busy}
-        className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-card hover:border-line2 hover:bg-elevated/60 transition px-2.5 py-1.5 text-[12px] text-muted hover:text-ink disabled:opacity-50">
+        className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-card hover:border-line2 hover:bg-elevated [.light_&]:hover:bg-elevated/60 transition px-2.5 py-1.5 text-[12px] text-muted hover:text-ink disabled:opacity-50">
         <Icon name="download" size={13} className="text-brandhi" />
         {busy ? t('chat.downloading') : t('chat.downloadCsv')}
       </button>
@@ -313,9 +313,9 @@ function ToolStep({ m }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="flex items-start gap-3 animate-fade-in">
-      <div className="h-7 w-7 rounded-lg bg-elevated border border-line flex items-center justify-center text-faint shrink-0 mt-0.5"><Icon name="wrench" size={13} /></div>
+      <div className="h-7 w-7 rounded-lg bg-raised border border-line flex items-center justify-center text-faint shrink-0 mt-0.5"><Icon name="wrench" size={13} /></div>
       <div className="min-w-0 flex-1">
-        <button onClick={() => setOpen((o) => !o)} className="inline-flex items-center gap-2 rounded-lg border border-line bg-card hover:border-line2 hover:bg-elevated/50 transition px-2.5 py-1.5 text-[12px] text-muted">
+        <button onClick={() => setOpen((o) => !o)} className="inline-flex items-center gap-2 rounded-lg border border-line bg-card hover:border-line2 hover:bg-elevated [.light_&]:hover:bg-elevated/50 transition px-2.5 py-1.5 text-[12px] text-muted">
           <span className="text-faint mono text-[11px]">{m.name || 'tool'}</span>
           <span className="text-ink">{m.name && tEnum('chat.tool', m.name) !== m.name ? tEnum('chat.tool', m.name) : t('chat.toolStep')}</span>
           <Icon name={open ? 'chevdown' : 'chevright'} size={13} className="text-faint" />
@@ -343,7 +343,7 @@ function ProposedJob({ jobId, navigate }) {
 
   return (
     <div className={cx('mt-3 rounded-2xl border overflow-hidden animate-scale-in', auto ? 'border-brand/30 bg-brandsoft/30' : 'border-warn/30 bg-warn/[0.03]')}>
-      <div className="flex items-center justify-between px-3.5 h-11 border-b border-line/60">
+      <div className="flex items-center justify-between px-3.5 h-11 border-b border-line">
         <div className="flex items-center gap-2 min-w-0">
           <Icon name={auto ? 'sparkle' : 'flash'} size={15} className={cx('shrink-0', auto ? 'text-brandhi' : 'text-warn')} />
           <span className="text-[12.5px] font-semibold text-ink truncate">{auto ? t('chat.ranAutomatically') : t('chat.proposedJob')}</span>

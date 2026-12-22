@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -485,8 +486,8 @@ func TestGatedWSConnStopForwardingBlocksBufferedFrames(t *testing.T) {
 }
 
 func TestReadSessionFileTruncatesWhenParentDirBlocksUnlink(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root bypasses 0500 directory unlink restrictions")
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("Windows and root bypass POSIX 0500 directory unlink restrictions")
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "session.json")

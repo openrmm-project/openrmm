@@ -2391,6 +2391,7 @@
   'history.outcome.ok': "Berjaya",
   'history.outcome.failed': "Gagal",
   'history.system': "Sistem",
+  'history.agent': "Ejen",
   'history.ai': "Pembantu AI",
   'history.error': "Ralat",
   'history.output': "Output (akhir)",

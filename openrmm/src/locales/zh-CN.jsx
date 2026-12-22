@@ -2446,6 +2446,7 @@
   'history.outcome.ok': "成功",
   'history.outcome.failed': "失败",
   'history.system': "系统",
+  'history.agent': "代理",
   'history.ai': "AI 助手",
   'history.error': "错误",
   'history.output': "输出（末尾）",

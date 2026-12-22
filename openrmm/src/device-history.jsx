@@ -8,7 +8,7 @@
 const HISTORY_CATEGORIES = ['updates', 'scripts', 'tasks', 'alerts', 'remote', 'device', 'connection'];
 // Online/offline is noise most of the time, so it starts switched off.
 const HISTORY_DEFAULT = HISTORY_CATEGORIES.filter((c) => c !== 'connection');
-const HISTORY_ICONS = { updates: 'package', scripts: 'script', tasks: 'tasks', alerts: 'alert', remote: 'remote', device: 'devices', connection: 'network' };
+const HISTORY_ICONS = { updates: 'shield', scripts: 'script', tasks: 'tasks', alerts: 'alert', remote: 'remote', device: 'devices', connection: 'network' };
 const HISTORY_TONES = { ok: 'text-ok', failed: 'text-bad', warning: 'text-warn', pending: 'text-run', info: 'text-faint' };
 const HISTORY_AUDIT_KINDS = ['patch.install', 'patch.scan', 'reboot', 'remote.start', 'device.enrolled', 'device.update', 'device.move', 'device.role', 'device.revoke', 'device.credential_rotate'];
 const HISTORY_SCAN_ERRORS = ['busy', 'timeout', 'permission', 'output_limit', 'refresh_failed', 'scan_failed', 'unsupported', 'offline', 'refresh_unverified'];
@@ -43,6 +43,7 @@ function historyTitle(it) {
 
 function historyActor(it) {
   if (!it.actor || it.actor === 'system') return t('history.system');
+  if (it.actor === 'agent') return t('history.agent');
   if (it.actor.startsWith('ai:')) return t('history.ai');
   return it.actor;
 }
@@ -86,8 +87,8 @@ function HistoryDetail({ it, navigate, onClose }) {
       {facts.length > 0 && <div className="text-[11.5px] text-muted mono">{facts.join(' · ')}</div>}
       {d.reboot_required && <div className="text-[12px] text-warn">{t('history.rebootRequired')}</div>}
       {scanError && <div className="text-[12px] text-bad">{t('pscan.error.' + scanError)}</div>}
-      {d.error && <div><div className="text-[10.5px] uppercase tracking-wide text-faint mb-1">{t('history.error')}</div><pre className="mono text-[11.5px] text-bad whitespace-pre-wrap break-words rounded-lg bg-elevated border border-line p-2.5">{d.error}</pre></div>}
-      {d.output_tail && <div><div className="text-[10.5px] uppercase tracking-wide text-faint mb-1">{t('history.output')}</div><pre className="mono text-[11.5px] text-muted whitespace-pre-wrap break-words rounded-lg bg-elevated border border-line p-2.5">{d.output_tail}</pre></div>}
+      {d.error && <div><div className="text-[10.5px] uppercase tracking-wide text-faint mb-1">{t('history.error')}</div><pre className="mono text-[11.5px] text-bad whitespace-pre-wrap break-words rounded-lg bg-raised border border-line p-2.5">{d.error}</pre></div>}
+      {d.output_tail && <div><div className="text-[10.5px] uppercase tracking-wide text-faint mb-1">{t('history.output')}</div><pre className="mono text-[11.5px] text-muted whitespace-pre-wrap break-words rounded-lg bg-raised border border-line p-2.5">{d.output_tail}</pre></div>}
       {d.job_id && navigate && can('jobs.view') && (
         <div className="flex justify-end">
           <Button size="sm" variant="ghost" icon="arrowright" onClick={() => { onClose && onClose(); navigate('jobs', { focus: d.job_id }); }}>{t('history.openJob')}</Button>
@@ -180,7 +181,8 @@ function DeviceHistory({ device, navigate, onClose }) {
   if (q.error && !view) return <div>{filters}<EmptyState icon="alert" title={t('history.loadFailed')} msg={q.error.message} /></div>;
   const items = view?.items || [];
   if (!items.length) {
-    const filtered = problems || cats.length !== HISTORY_DEFAULT.filter((c) => allowed.includes(c)).length;
+    // Categories this person may not see are not something they filtered out.
+    const filtered = problems || HISTORY_DEFAULT.some((c) => allowed.includes(c) && !cats.includes(c));
     return <div>{filters}<EmptyState icon="history" title={t(filtered ? 'history.emptyFiltered' : 'history.empty')} msg={t(filtered ? 'history.emptyFilteredMsg' : 'history.emptyMsg')} /></div>;
   }
 

@@ -2446,6 +2446,7 @@
   'history.outcome.ok': "Erfolgreich",
   'history.outcome.failed': "Fehlgeschlagen",
   'history.system': "System",
+  'history.agent': "Agent",
   'history.ai': "KI-Assistent",
   'history.error': "Fehler",
   'history.output': "Ausgabe (Ende)",

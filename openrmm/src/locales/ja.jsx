@@ -2446,6 +2446,7 @@
   'history.outcome.ok': "成功",
   'history.outcome.failed': "失敗",
   'history.system': "システム",
+  'history.agent': "エージェント",
   'history.ai': "AI アシスタント",
   'history.error': "エラー",
   'history.output': "出力（末尾）",

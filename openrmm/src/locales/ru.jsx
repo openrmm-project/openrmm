@@ -2417,6 +2417,7 @@
   'history.outcome.ok': "Успешно",
   'history.outcome.failed': "Ошибка",
   'history.system': "Система",
+  'history.agent': "Агент",
   'history.ai': "ИИ-ассистент",
   'history.error': "Ошибка",
   'history.output': "Вывод (конец)",

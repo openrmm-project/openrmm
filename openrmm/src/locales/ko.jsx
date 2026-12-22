@@ -2391,6 +2391,7 @@
   'history.outcome.ok': "성공",
   'history.outcome.failed': "실패",
   'history.system': "시스템",
+  'history.agent': "에이전트",
   'history.ai': "AI 도우미",
   'history.error': "오류",
   'history.output': "출력(끝부분)",

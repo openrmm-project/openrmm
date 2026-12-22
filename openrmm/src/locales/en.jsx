@@ -2459,6 +2459,7 @@
   'history.outcome.ok': "Succeeded",
   'history.outcome.failed': "Failed",
   'history.system': "System",
+  'history.agent': "Agent",
   'history.ai': "AI assistant",
   'history.error': "Error",
   'history.output': "Output (end)",

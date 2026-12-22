@@ -117,8 +117,12 @@ designed defense-first. This summarizes the posture; details live in
 
 ## Known limitations
 
-- Scripts and the terminal run with the agent service's root/SYSTEM privileges;
-  there is no sandbox.
+- `elevated` scripts and the terminal run with the agent service's root/SYSTEM
+  privileges. `sandboxed` scripts, the default for new ones, run in an
+  unprivileged worker from agent `0.15.0`; scripts saved before that stay
+  `elevated` until somebody changes them. What the sandbox does and does not
+  contain is in
+  [docs/26-script-privilege-separation.md](docs/26-script-privilege-separation.md).
 - Native remote sessions (desktop, terminal, file transfer, and guest chat) use
   end-to-end authenticated encryption (`rmm-e2e-p256-aes256gcm-v1`) once the
   agent registers its device identity key; the application origin and control

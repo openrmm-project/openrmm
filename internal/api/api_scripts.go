@@ -668,5 +668,10 @@ func (s *Server) runLibraryScript(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, httpStatusFor(err), err.Error())
 		return
 	}
+	// Running a script is not reading it. The code is for whoever may open the
+	// library, or the jobs, where the person who approves one reads it.
+	if !hasPermission(r, models.PermScriptsView) && !hasPermission(r, models.PermJobsView) {
+		job.Script = ""
+	}
 	writeJSON(w, http.StatusCreated, job)
 }

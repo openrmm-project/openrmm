@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+
+	"github.com/p1ngu/rmm/internal/protocol"
 )
 
 // Tasks and script checks run a library script and nothing else (RFC #349).
@@ -89,15 +91,14 @@ func ParseScriptCheckConfig(raw json.RawMessage) (ScriptCheckConfig, error) {
 // AgentScriptCheckConfig is the config the agent receives for a script check:
 // the library script resolved into what the agent runs, with the check's own
 // sandbox options. The agent has no library; the server is what resolves the
-// reference, at the moment the check is sent.
-func AgentScriptCheckConfig(sc *Script, cfg ScriptCheckConfig) json.RawMessage {
-	raw, _ := json.Marshal(struct {
-		ScriptID            string `json:"script_id"`
-		Shell               string `json:"shell"`
-		Script              string `json:"script"`
-		Network             string `json:"network,omitempty"`
-		ConstrainedLanguage bool   `json:"constrained_language,omitempty"`
-	}{sc.ID, sc.Shell, sc.Body, cfg.Network, cfg.ConstrainedLanguage})
+// reference, at the moment the check is sent. mode is the one the check runs in.
+func AgentScriptCheckConfig(sc *Script, cfg ScriptCheckConfig, mode string) json.RawMessage {
+	run := protocol.ScriptCheckRun{
+		ScriptID: sc.ID, Shell: sc.Shell, Script: sc.Body,
+		Network: cfg.Network, ConstrainedLanguage: cfg.ConstrainedLanguage,
+	}
+	run.ScriptSignature, run.ScriptParamDefs, run.ScriptVarNames = sc.SignatureFor(sc.Shell, sc.Body, mode)
+	raw, _ := json.Marshal(run)
 	return raw
 }
 

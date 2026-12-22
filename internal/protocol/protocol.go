@@ -376,6 +376,22 @@ type RunCheckMsg struct {
 	ExecutionMode string `json:"execution_mode,omitempty"`
 }
 
+// ScriptCheckRun is RunCheckMsg.Config for a script check: the library script
+// the check names, resolved into what the agent runs, with the check's own
+// sandbox options. ScriptID and what follows Script are what a JobMsg carries
+// for the same purpose, so a device that asks for signed scripts verifies a
+// check as it verifies a job.
+type ScriptCheckRun struct {
+	ScriptID            string           `json:"script_id"`
+	Shell               string           `json:"shell"`
+	Script              string           `json:"script"`
+	ScriptSignature     string           `json:"script_signature,omitempty"`
+	ScriptParamDefs     []ScriptParamDef `json:"script_param_defs,omitempty"`
+	ScriptVarNames      []string         `json:"script_var_names,omitempty"`
+	Network             string           `json:"network,omitempty"`
+	ConstrainedLanguage bool             `json:"constrained_language,omitempty"`
+}
+
 // CheckResultMsg is the raw outcome of a check on the endpoint.
 type CheckResultMsg struct {
 	CheckID     string   `json:"check_id"`

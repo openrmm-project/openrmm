@@ -60,13 +60,14 @@ func TestLocalPolicyMatrix(t *testing.T) {
 	signedSandbox := signedTestJob(t, priv, protocol.ExecSandboxed)
 	unsignedElev := protocol.JobMsg{JobID: "j2", Type: "run_script", Shell: "sh", Script: "echo root", ExecutionMode: protocol.ExecElevated}
 	unsignedSandbox := protocol.JobMsg{JobID: "j3", Type: "run_script", Shell: "sh", Script: "echo ok", ExecutionMode: protocol.ExecSandboxed}
+	unsignedCheck := protocol.ScriptCheckRun{ScriptID: "script-1", Shell: "sh", Script: "echo ok"}
 
 	// 1. PolicyFull (default): allows everything including terminal.
 	full := localPolicy{ExecutionPolicy: PolicyFull, AllowAdhocScripts: true}
 	if _, _, err := full.evaluateScriptJob(unsignedElev, protocol.ExecElevated); err != nil {
 		t.Errorf("full refused elevated job: %v", err)
 	}
-	if _, _, err := full.evaluateScriptCheck(protocol.ExecElevated, "", false); err != nil {
+	if _, _, err := full.evaluateScriptCheck(unsignedCheck, protocol.ExecElevated); err != nil {
 		t.Errorf("full refused elevated check: %v", err)
 	}
 	if err := full.allowTerminal(); err != nil {
@@ -81,7 +82,7 @@ func TestLocalPolicyMatrix(t *testing.T) {
 			t.Errorf("read_only allowed job %s (%s)", job.JobID, mode)
 		}
 	}
-	if _, _, err := ro.evaluateScriptCheck(protocol.ExecSandboxed, "", false); err == nil {
+	if _, _, err := ro.evaluateScriptCheck(unsignedCheck, protocol.ExecSandboxed); err == nil {
 		t.Errorf("read_only allowed sandboxed script check")
 	}
 	if err := ro.allowTerminal(); err == nil {
@@ -93,7 +94,7 @@ func TestLocalPolicyMatrix(t *testing.T) {
 	if _, _, err := sbo.evaluateScriptJob(unsignedSandbox, protocol.ExecSandboxed); err != nil {
 		t.Errorf("sandbox_only refused sandboxed job: %v", err)
 	}
-	if _, _, err := sbo.evaluateScriptCheck(protocol.ExecSandboxed, "", false); err != nil {
+	if _, _, err := sbo.evaluateScriptCheck(unsignedCheck, protocol.ExecSandboxed); err != nil {
 		t.Errorf("sandbox_only refused sandboxed check: %v", err)
 	}
 	if _, _, err := sbo.evaluateScriptJob(unsignedElev, protocol.ExecElevated); err == nil {
@@ -102,7 +103,7 @@ func TestLocalPolicyMatrix(t *testing.T) {
 	if _, _, err := sbo.evaluateScriptJob(signedElev, protocol.ExecElevated); err == nil {
 		t.Errorf("sandbox_only allowed signed elevated job")
 	}
-	if _, _, err := sbo.evaluateScriptCheck(protocol.ExecElevated, "", false); err == nil {
+	if _, _, err := sbo.evaluateScriptCheck(unsignedCheck, protocol.ExecElevated); err == nil {
 		t.Errorf("sandbox_only allowed elevated check")
 	}
 	if err := sbo.allowTerminal(); err == nil {
@@ -120,7 +121,7 @@ func TestLocalPolicyMatrix(t *testing.T) {
 	if _, _, err := seo.evaluateScriptJob(unsignedElev, protocol.ExecElevated); err == nil {
 		t.Errorf("signed_elevated_only allowed unsigned elevated job")
 	}
-	if _, _, err := seo.evaluateScriptCheck(protocol.ExecElevated, "", false); err == nil {
+	if _, _, err := seo.evaluateScriptCheck(unsignedCheck, protocol.ExecElevated); err == nil {
 		t.Errorf("signed_elevated_only allowed elevated script check")
 	}
 	if err := seo.allowTerminal(); err == nil {
@@ -166,7 +167,7 @@ func TestLocalPolicyMatrix(t *testing.T) {
 	if _, _, err := noAdhoc.evaluateScriptJob(signedNoID, protocol.ExecSandboxed); err == nil {
 		t.Errorf("allow_adhoc_scripts=false allowed signed script without ScriptID")
 	}
-	if _, _, err := noAdhoc.evaluateScriptCheck(protocol.ExecSandboxed, "", false); err == nil {
+	if _, _, err := noAdhoc.evaluateScriptCheck(unsignedCheck, protocol.ExecSandboxed); err == nil {
 		t.Errorf("allow_adhoc_scripts=false allowed ad-hoc script check")
 	}
 
@@ -183,6 +184,100 @@ func TestLocalPolicyMatrix(t *testing.T) {
 	}
 	if netMode != protocol.SandboxNetworkNone || !clm {
 		t.Fatalf("expected local policy overrides (none, true), got (%q, %v)", netMode, clm)
+	}
+}
+
+// A script check runs a library script, so a device that asks for signed
+// scripts verifies the check's as it verifies a job's.
+func TestLocalPolicyVerifiesTheScriptOfACheck(t *testing.T) {
+	pub, priv, _ := genAgentSigningKey(t)
+	_, otherPriv, _ := genAgentSigningKey(t)
+	signedCheck := func(key ed25519.PrivateKey, mode string) protocol.ScriptCheckRun {
+		payload := protocol.ScriptSignaturePayload{Version: protocol.ScriptSignatureVersion, Shell: "sh", ExecutionMode: mode, Body: "echo ok"}
+		sig, err := protocol.SignScriptPayload(payload, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return protocol.ScriptCheckRun{ScriptID: "script-1", Shell: "sh", Script: "echo ok", ScriptSignature: sig}
+	}
+	policies := map[string]struct {
+		pol  localPolicy
+		mode string
+	}{
+		"signed_elevated_only":      {localPolicy{ExecutionPolicy: PolicySignedElevatedOnly, AllowAdhocScripts: true, ScriptSigningKeys: []ed25519.PublicKey{pub}}, protocol.ExecElevated},
+		"allow_adhoc_scripts=false": {localPolicy{ExecutionPolicy: PolicyFull, ScriptSigningKeys: []ed25519.PublicKey{pub}}, protocol.ExecSandboxed},
+	}
+	for name, p := range policies {
+		if _, _, err := p.pol.evaluateScriptCheck(signedCheck(priv, p.mode), p.mode); err != nil {
+			t.Errorf("%s: a check with a signed script was refused: %v", name, err)
+		}
+		changed := signedCheck(priv, p.mode)
+		changed.Script = "echo other"
+		noScript := signedCheck(priv, p.mode)
+		noScript.ScriptSignature = ""
+		withParam := signedCheck(priv, p.mode)
+		withParam.ScriptParamDefs = []protocol.ScriptParamDef{{Name: "target", Kind: "enum", Values: []string{"web"}}}
+		otherMode := protocol.ExecElevated
+		if p.mode == protocol.ExecElevated {
+			otherMode = protocol.ExecSandboxed
+		}
+		for what, run := range map[string]protocol.ScriptCheckRun{
+			"no signature":                      noScript,
+			"another key's signature":           signedCheck(otherPriv, p.mode),
+			"code changed after signing":        changed,
+			"a declaration that was not signed": withParam,
+			"a signature for the other mode":    signedCheck(priv, otherMode),
+		} {
+			if _, _, err := p.pol.evaluateScriptCheck(run, p.mode); err == nil {
+				t.Errorf("%s allowed a check with %s", name, what)
+			}
+		}
+	}
+	// Parameters are given by whoever runs a job; a check gives none, so a
+	// signed script that asks for one is not what its author signed.
+	job := signedTestJob(t, priv, protocol.ExecElevated)
+	needsInput := protocol.ScriptCheckRun{ScriptID: job.ScriptID, Shell: job.Shell, Script: job.Script,
+		ScriptSignature: job.ScriptSignature, ScriptParamDefs: job.ScriptParamDefs, ScriptVarNames: job.ScriptVarNames}
+	if _, _, err := policies["signed_elevated_only"].pol.evaluateScriptCheck(needsInput, protocol.ExecElevated); err == nil || !strings.Contains(err.Error(), "missing required parameter") {
+		t.Errorf("a check with a script that asks for a parameter: %v", err)
+	}
+	// The sandbox options of the device's policy hold for checks too.
+	strict := localPolicy{ExecutionPolicy: PolicySandboxOnly, AllowAdhocScripts: true, SandboxNetwork: protocol.SandboxNetworkNone, SandboxConstrainedLanguage: true}
+	if network, constrained, err := strict.evaluateScriptCheck(protocol.ScriptCheckRun{Shell: "sh", Script: "echo ok"}, protocol.ExecSandboxed); err != nil || network != protocol.SandboxNetworkNone || !constrained {
+		t.Errorf("the policy's sandbox options on a check = (%q, %v, %v)", network, constrained, err)
+	}
+}
+
+// The whole way: a check message under allow_adhoc_scripts=false runs a signed
+// script and refuses the same one without its signature.
+func TestRunCheckUnderAPolicyThatAsksForSignedScripts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses bash")
+	}
+	_, priv, pub := genAgentSigningKey(t)
+	dir := t.TempDir()
+	policy, _ := json.Marshal(map[string]any{"execution_policy": "full", "allow_adhoc_scripts": false, "script_signing_public_keys": []string{pub}})
+	if err := os.WriteFile(filepath.Join(dir, "policy.json"), policy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const script = "echo signed-check-ran"
+	sig, err := protocol.SignScriptPayload(protocol.ScriptSignaturePayload{Version: protocol.ScriptSignatureVersion,
+		Shell: "bash", ExecutionMode: protocol.ExecElevated, Body: script}, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(signature string) protocol.CheckResultMsg {
+		t.Helper()
+		a := &agent{send: make(chan []byte, 2), statePath: filepath.Join(dir, "state.json")}
+		config, _ := json.Marshal(protocol.ScriptCheckRun{ScriptID: "script-1", Shell: "bash", Script: script, ScriptSignature: signature})
+		a.runCheck(protocol.RunCheckMsg{CheckID: "check-1", Type: "script", Config: config, TimeoutSec: 30, ExecutionMode: protocol.ExecElevated})
+		return decodeQueuedCheckResult(t, <-a.send)
+	}
+	if got := run(sig); !got.Success || !strings.Contains(got.Output, "signed-check-ran") {
+		t.Fatalf("a signed check = %#v", got)
+	}
+	if got := run(""); got.Success || got.Value != nil || !strings.Contains(got.Output, "allow_adhoc_scripts=false") {
+		t.Fatalf("the same check without its signature = %#v", got)
 	}
 }
 

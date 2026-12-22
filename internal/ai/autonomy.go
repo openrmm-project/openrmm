@@ -674,13 +674,7 @@ func runPreapprovedAction(ctx context.Context, tc ToolContext, args json.RawMess
 			// (Script.ContentHashNow), so this is the mode a person released.
 			ExecutionMode: sc.ExecutionMode,
 		}
-		if sc.SignatureCurrent() {
-			if payload, perr := sc.SigningPayload(); perr == nil {
-				autoJob.ScriptSignature = sc.Signature
-				autoJob.ScriptParamDefs = payload.Params
-				autoJob.ScriptVarNames = payload.Variables
-			}
-		}
+		autoJob.ScriptSignature, autoJob.ScriptParamDefs, autoJob.ScriptVarNames = sc.SignatureFor(autoJob.Shell, autoJob.Script, autoJob.ExecutionMode)
 		j, err := tc.Jobs.StartAutonomous(ctx, autoJob, basis, sc.AIReleasedHash, runLimits)
 		switch {
 		case errors.Is(err, store.ErrRateLimited):

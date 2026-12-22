@@ -490,7 +490,7 @@ func (s *Scheduler) dispatchChecks(ctx context.Context, agentID string, siteID, 
 				continue
 			}
 			mode = models.LeastPrivileged(c.ExecutionMode, sc.ExecutionMode)
-			scriptConfig = models.AgentScriptCheckConfig(sc, cfg)
+			scriptConfig = models.AgentScriptCheckConfig(sc, cfg, mode)
 		}
 		if c.Type == models.CheckScript && mode == models.ExecSandboxed {
 			if endpoint == nil {

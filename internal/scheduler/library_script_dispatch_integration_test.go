@@ -69,6 +69,14 @@ func TestScriptChecksAndTasksRunOnlyLibraryScriptsIntegration(t *testing.T) {
 	lowered := check("elevated check, sandboxed script", models.ExecElevated, `{"script_id":"`+sandboxed.ID+`","network":"none"}`)
 	// Both elevated: elevated.
 	both := check("elevated check, elevated script", models.ExecElevated, `{"script_id":"`+elevated.ID+`"}`)
+	// A signed script: its signature goes with a check that runs it in the mode
+	// that was signed, and not with one that lowers it.
+	signedScript := script("signed probe", "echo signed", models.ExecElevated, nil)
+	if err := st.SetScriptSignature(ctx, signedScript.ID, "tester", "synthetic-signature", signedScript.ContentHashNow(), signedScript.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	signed := check("check on a signed script", models.ExecElevated, `{"script_id":"`+signedScript.ID+`"}`)
+	signedLowered := check("sandboxed check on a signed elevated script", models.ExecSandboxed, `{"script_id":"`+signedScript.ID+`"}`)
 	// Never sent.
 	awaiting := check("script awaiting review", models.ExecSandboxed, `{"script_id":"`+pending.ID+`"}`)
 	missing := check("script that does not exist", models.ExecSandboxed, `{"script_id":"00000000-0000-4000-8000-00000000dead"}`)
@@ -89,17 +97,13 @@ func TestScriptChecksAndTasksRunOnlyLibraryScriptsIntegration(t *testing.T) {
 		sent[msg.CheckID] = msg
 	}
 
-	if len(sent) != 2 {
-		t.Fatalf("sent %d checks, want only the two that run an approved library script: %+v", len(sent), sent)
+	if len(sent) != 4 {
+		t.Fatalf("sent %d checks, want only the four that run an approved library script: %+v", len(sent), sent)
 	}
-	type sentConfig struct {
-		ScriptID               string `json:"script_id"`
-		Shell, Script, Network string
-	}
-	var cfg sentConfig
+	var cfg protocol.ScriptCheckRun
 	resolve := func(id string) {
 		t.Helper()
-		cfg = sentConfig{}
+		cfg = protocol.ScriptCheckRun{}
 		if err := json.Unmarshal(sent[id].Config, &cfg); err != nil {
 			t.Fatal(err)
 		}
@@ -115,8 +119,14 @@ func TestScriptChecksAndTasksRunOnlyLibraryScriptsIntegration(t *testing.T) {
 		t.Errorf("elevated check on an elevated script ran %q, want elevated", m.ExecutionMode)
 	}
 	resolve(both.ID)
-	if cfg.Script != "echo elevated" {
-		t.Errorf("the elevated check's script = %q", cfg.Script)
+	if cfg.Script != "echo elevated" || cfg.ScriptSignature != "" {
+		t.Errorf("the elevated check's config = %+v, want its script and no signature", cfg)
+	}
+	if resolve(signed.ID); cfg.Script != "echo signed" || cfg.ScriptSignature != "synthetic-signature" {
+		t.Errorf("the check on a signed script was sent as %+v", cfg)
+	}
+	if resolve(signedLowered.ID); cfg.Script != "echo signed" || cfg.ScriptSignature != "" || sent[signedLowered.ID].ExecutionMode != models.ExecSandboxed {
+		t.Errorf("the check that lowers the mode was sent as %+v in %q", cfg, sent[signedLowered.ID].ExecutionMode)
 	}
 
 	// The ones never sent say why, as unknown, and name no script text.

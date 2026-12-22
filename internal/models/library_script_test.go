@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/p1ngu/rmm/internal/protocol"
 )
 
 const libraryScriptTestID = "00000000-0000-4000-8000-0000000000aa"
@@ -116,11 +118,58 @@ func TestScriptCheckConfigStoredAndSentToTheAgent(t *testing.T) {
 		Network             string `json:"network"`
 		ConstrainedLanguage bool   `json:"constrained_language"`
 	}
-	if err := json.Unmarshal(AgentScriptCheckConfig(sc, cfg), &sent); err != nil {
+	if err := json.Unmarshal(AgentScriptCheckConfig(sc, cfg, ExecSandboxed), &sent); err != nil {
 		t.Fatal(err)
 	}
 	if sent.ScriptID != sc.ID || sent.Shell != "powershell" || sent.Script != "Get-Date" || sent.Network != "none" || !sent.ConstrainedLanguage {
 		t.Fatalf("sent to the agent = %+v", sent)
+	}
+}
+
+// The signature of a script goes with a run only when it covers that run: the
+// same shell, code and mode, and nothing edited since.
+func TestScriptSignatureTravelsOnlyWithTheRunItCovers(t *testing.T) {
+	signed := func() *Script {
+		sc := &Script{ID: libraryScriptTestID, Shell: "bash", Body: "echo ok", ExecutionMode: ExecElevated,
+			Params: []ScriptParam{{Name: "site", Kind: "enum", Values: []string{"hq"}}}, Variables: []string{"SITE_KEY"},
+			Signature: "synthetic-signature"}
+		sc.SignedHash = sc.ContentHashNow()
+		return sc
+	}
+	sc := signed()
+	sig, params, variables := sc.SignatureFor("bash", "echo ok", ExecElevated)
+	if sig != sc.Signature || len(params) != 1 || params[0].Name != "site" || len(variables) != 1 || variables[0] != "SITE_KEY" {
+		t.Fatalf("control: the signature of this run = (%q, %v, %v)", sig, params, variables)
+	}
+	edited := signed()
+	edited.Body = "echo changed"
+	for name, c := range map[string]struct {
+		sc                *Script
+		shell, body, mode string
+	}{
+		"another mode":        {signed(), "bash", "echo ok", ExecSandboxed},
+		"another shell":       {signed(), "sh", "echo ok", ExecElevated},
+		"another code":        {signed(), "bash", "echo other", ExecElevated},
+		"edited after it":     {edited, "bash", "echo changed", ExecElevated},
+		"a script not signed": {&Script{Shell: "bash", Body: "echo ok", ExecutionMode: ExecElevated}, "bash", "echo ok", ExecElevated},
+		"no script":           {nil, "bash", "echo ok", ExecElevated},
+	} {
+		if sig, params, variables := c.sc.SignatureFor(c.shell, c.body, c.mode); sig != "" || params != nil || variables != nil {
+			t.Errorf("%s: carries (%q, %v, %v)", name, sig, params, variables)
+		}
+	}
+
+	// A script check sends it in what the agent runs, and leaves it out when the
+	// check lowers the mode.
+	var run protocol.ScriptCheckRun
+	if err := json.Unmarshal(AgentScriptCheckConfig(signed(), ScriptCheckConfig{ScriptID: libraryScriptTestID}, ExecElevated), &run); err != nil {
+		t.Fatal(err)
+	}
+	if run.ScriptSignature != "synthetic-signature" || len(run.ScriptParamDefs) != 1 || len(run.ScriptVarNames) != 1 {
+		t.Errorf("a signed script check is sent as %+v", run)
+	}
+	if raw := string(AgentScriptCheckConfig(signed(), ScriptCheckConfig{ScriptID: libraryScriptTestID}, ExecSandboxed)); strings.Contains(raw, "signature") {
+		t.Errorf("a check that lowers the mode carries the signature: %s", raw)
 	}
 }
 

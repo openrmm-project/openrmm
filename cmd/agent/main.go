@@ -1705,20 +1705,18 @@ func (a *agent) runCheck(chk protocol.RunCheckMsg) {
 		_ = json.Unmarshal(chk.Config, &cfg)
 		success, output = winServiceRunning(checkCtx, cfg.Service)
 	case "script":
-		var cfg struct {
-			Shell               string `json:"shell"`
-			Script              string `json:"script"`
-			Network             string `json:"network"`
-			ConstrainedLanguage bool   `json:"constrained_language"`
+		var cfg protocol.ScriptCheckRun
+		if err := json.Unmarshal(chk.Config, &cfg); err != nil {
+			output = "the check's script cannot be read: " + err.Error()
+			break
 		}
-		_ = json.Unmarshal(chk.Config, &cfg)
 		mode, known := protocol.ResolveExecutionMode(chk.ExecutionMode)
 		if !known {
 			output = fmt.Sprintf("unsupported execution mode %q; update the agent", chk.ExecutionMode)
 			break
 		}
 		pol := a.effectiveLocalPolicy()
-		effNet, effCL, polErr := pol.evaluateScriptCheck(mode, cfg.Network, cfg.ConstrainedLanguage)
+		effNet, effCL, polErr := pol.evaluateScriptCheck(cfg, mode)
 		if polErr != nil {
 			output = polErr.Error()
 			break

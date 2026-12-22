@@ -310,10 +310,10 @@ restrict scripts and leave patching alone.
 
 Additional fields:
 
-- `allow_adhoc_scripts` (default `true`): when `false`, ad-hoc scripts, ad-hoc
-  script checks, and unsigned library scripts are refused even in `sandboxed`
-  mode; only signed library scripts carrying a `script_id` and valid Ed25519
-  signature run.
+- `allow_adhoc_scripts` (default `true`): when `false`, ad-hoc scripts and
+  unsigned library scripts are refused even in `sandboxed` mode, for jobs, tasks
+  and script checks alike; only signed library scripts carrying a `script_id` and
+  valid Ed25519 signature run.
 - `sandbox_network`: set to `"none"` to force empty network namespaces on every
   sandboxed run on Linux even if the server did not request it.
 - `sandbox_constrained_language`: set to `true` to force PowerShell
@@ -471,7 +471,14 @@ script signature** panel (or call `PUT /api/scripts/{id}/signature` with
   `script.signature.revoked` audit entry.
 - Running a signed library script (from a device, the script editor, bulk
   deploy, a scheduled task, or AI pre-approved autonomy) snapshots the
-  signature and the signed parameter/variable declarations onto the job.
+  signature and the signed parameter/variable declarations onto the job. A script
+  check that runs a signed script sends them to the device each time.
+- A signature covers one execution mode. A task or check set to `sandboxed` that
+  runs a script signed as `elevated` lowers the mode, so it runs without the
+  signature, and a device that asks for one refuses it: sign the script as
+  `sandboxed`, or set the task or check to `elevated`. A script check gives a
+  script no parameters, and neither does a task, so a device that verifies
+  signatures refuses there a script that declares any.
 - On the endpoint, the agent verifies the Ed25519 signature over the exact
   received `shell`, `execution_mode`, `script`, `script_param_defs`, and
   `script_var_names`, and then validates the runtime `params` and `vars`
@@ -517,7 +524,10 @@ script signature** panel (or call `PUT /api/scripts/{id}/signature` with
   and variable names. It does not stop whoever controls the server from asking a
   device that pins the key to run that signed script again, or with a different
   allowed parameter value. Use `sandbox_only` where the device should never run
-  an elevated script at all.
+  an elevated script at all. The sandbox options of a script check (`network`,
+  `constrained_language`) belong to the check and are not signed: a device that
+  must have them sets `sandbox_network` and `sandbox_constrained_language` in its
+  own `policy.json`.
 - **The policy covers script jobs, script checks, the interactive terminal, file
   transfer, (in `read_only`) patch installation and reboot, and, when
   `allow_remote_desktop` is `false`, the native remote desktop.** Built-in

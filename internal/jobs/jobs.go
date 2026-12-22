@@ -236,28 +236,13 @@ func (s *Service) ProposeScriptWithParams(ctx context.Context, agentID string, s
 
 // attachScriptSignature snapshots a signed library script's Ed25519 signature
 // and signed input declarations onto j so endpoints enforcing local signing
-// policies can verify the job without trusting the server. The signature is
-// attached only when the script's signature is current and matches the exact
-// shell, body, and effective execution_mode of the job (for example, a
-// sandboxed task running an elevated script lowers the mode and therefore does
-// not carry the elevated signature).
+// policies can verify the job without trusting the server. A signature that
+// does not cover exactly this run is left out (Script.SignatureFor).
 func attachScriptSignature(j *models.Job, sc *models.Script) {
-	if j == nil || sc == nil || !sc.SignatureCurrent() {
+	if j == nil || sc == nil {
 		return
 	}
-	if j.Shell != sc.Shell || j.Script != sc.Body {
-		return
-	}
-	if models.StoredExecutionMode(j.ExecutionMode) != models.StoredExecutionMode(sc.ExecutionMode) {
-		return
-	}
-	payload, err := sc.SigningPayload()
-	if err != nil {
-		return
-	}
-	j.ScriptSignature = sc.Signature
-	j.ScriptParamDefs = payload.Params
-	j.ScriptVarNames = payload.Variables
+	j.ScriptSignature, j.ScriptParamDefs, j.ScriptVarNames = sc.SignatureFor(j.Shell, j.Script, j.ExecutionMode)
 }
 
 // RunScriptWithParams creates a run of a library script with declared

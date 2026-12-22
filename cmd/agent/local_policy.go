@@ -273,7 +273,9 @@ func (p localPolicy) evaluateScriptJob(job protocol.JobMsg, resolvedMode string)
 		if ierr := protocol.ValidateSignedRunInputs(payload, job.Params, job.Vars); ierr != nil {
 			return "", false, fmt.Errorf("refused by local endpoint policy: %w", ierr)
 		}
-		log.Printf("security: verified script signature for job %s (key %s)", job.JobID, publicKeyFingerprint(pub))
+		if job.JobID != "" { // a check runs every few minutes: only its refusal is worth a line
+			log.Printf("security: verified script signature for job %s (key %s)", job.JobID, publicKeyFingerprint(pub))
+		}
 	}
 
 	if resolvedMode == protocol.ExecSandboxed {
@@ -287,30 +289,15 @@ func (p localPolicy) evaluateScriptJob(job protocol.JobMsg, resolvedMode string)
 }
 
 // evaluateScriptCheck enforces the local endpoint policy for a script-based
-// monitoring check. Built-in monitoring checks bypass this function.
-func (p localPolicy) evaluateScriptCheck(resolvedMode, reqNetwork string, reqConstrained bool) (string, bool, error) {
-	if p.LoadError != "" {
-		return "", false, fmt.Errorf("refused by local endpoint policy (fail-closed): %s", p.LoadError)
-	}
-	if p.ExecutionPolicy == PolicyReadOnly {
-		return "", false, fmt.Errorf("refused by local endpoint policy (read_only): script checks are disabled on this device")
-	}
-	if p.ExecutionPolicy == PolicySandboxOnly && resolvedMode == protocol.ExecElevated {
-		return "", false, fmt.Errorf("refused by local endpoint policy (sandbox_only): elevated script checks are disabled on this device")
-	}
-	if p.ExecutionPolicy == PolicySignedElevatedOnly && resolvedMode == protocol.ExecElevated {
-		return "", false, fmt.Errorf("refused by local endpoint policy (signed_elevated_only): unsigned elevated script checks are disabled on this device")
-	}
-	if !p.AllowAdhocScripts {
-		return "", false, fmt.Errorf("refused by local endpoint policy (allow_adhoc_scripts=false): ad-hoc script checks are disabled on this device")
-	}
-	if resolvedMode == protocol.ExecSandboxed {
-		if p.SandboxNetwork == protocol.SandboxNetworkNone {
-			reqNetwork = protocol.SandboxNetworkNone
-		}
-		reqConstrained = reqConstrained || p.SandboxConstrainedLanguage
-	}
-	return reqNetwork, reqConstrained, nil
+// monitoring check, by the rules of a job: it runs a library script, signed or
+// not, and a check gives it no parameters or variables. Built-in monitoring
+// checks bypass this function.
+func (p localPolicy) evaluateScriptCheck(run protocol.ScriptCheckRun, resolvedMode string) (sandboxNetwork string, constrainedLang bool, err error) {
+	return p.evaluateScriptJob(protocol.JobMsg{
+		Shell: run.Shell, Script: run.Script, ScriptID: run.ScriptID,
+		ScriptSignature: run.ScriptSignature, ScriptParamDefs: run.ScriptParamDefs, ScriptVarNames: run.ScriptVarNames,
+		SandboxNetwork: run.Network, ConstrainedLanguage: run.ConstrainedLanguage,
+	}, resolvedMode)
 }
 
 // allowTerminal reports whether an interactive elevated terminal session may

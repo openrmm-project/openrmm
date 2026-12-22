@@ -64,6 +64,23 @@ func (sc *Script) SignatureCurrent() bool {
 	return sc.Signature != "" && sc.SignedHash != "" && sc.SignedHash == sc.ContentHashNow()
 }
 
+// SignatureFor returns the script's offline signature and the input
+// declarations it covers, for a run of shell and body in mode. It returns
+// nothing unless the signature is current and covers exactly that run: a task
+// or check that runs an elevated script sandboxed lowers the mode, and so does
+// not carry the elevated signature.
+func (sc *Script) SignatureFor(shell, body, mode string) (signature string, params []protocol.ScriptParamDef, variables []string) {
+	if sc == nil || !sc.SignatureCurrent() || shell != sc.Shell || body != sc.Body ||
+		StoredExecutionMode(mode) != StoredExecutionMode(sc.ExecutionMode) {
+		return "", nil, nil
+	}
+	payload, err := sc.SigningPayload()
+	if err != nil {
+		return "", nil, nil
+	}
+	return sc.Signature, payload.Params, payload.Variables
+}
+
 // SigningPayload returns the canonical payload signed offline with rmm-sign
 // and verified locally by agents (RFC #349 Phase 3).
 func (sc *Script) SigningPayload() (protocol.ScriptSignaturePayload, error) {

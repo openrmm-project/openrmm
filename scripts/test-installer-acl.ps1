@@ -9,14 +9,35 @@ $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile(
     (Resolve-Path $installer), [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw "Installer has $($errors.Count) parse error(s)" }
-$matches = @($ast.FindAll({ param($node)
-    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Set-AgentDirectoryAcl'
-}, $true))
-if ($matches.Count -ne 1) { throw 'Expected one Set-AgentDirectoryAcl helper' }
-. ([scriptblock]::Create($matches[0].Extent.Text))
+function Get-InstallerFunctionText([string]$Name) {
+    $found = @($ast.FindAll({ param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $Name
+    }, $true))
+    if ($found.Count -ne 1) { throw "Expected one $Name helper" }
+    return $found[0].Extent.Text
+}
+. ([scriptblock]::Create((Get-InstallerFunctionText 'Set-AgentDirectoryAcl')))
+. ([scriptblock]::Create((Get-InstallerFunctionText 'Get-AgentPolicyFileProblem')))
+. ([scriptblock]::Create((Get-InstallerFunctionText 'Get-KeptServiceOptions')))
+
+# A reinstall keeps the options that hold the endpoint's own policy, in every
+# form a service command line may have them, and adds none that were not there.
+$exe = '"C:\ProgramData\rmm-agent\rmm-agent.exe" "-server" "wss://rmm.example.com/ws/agent"'
+foreach ($case in @(
+    @{ Line = $exe; Want = '' },
+    @{ Line = "$exe `"-policy-file`" `"C:\End point\policy.json`" `"-health-file`" `"C:\x`""; Want = '-policy-file|C:\End point\policy.json' },
+    @{ Line = "$exe -policy-file C:\p.json -script-signing-public-key AAAA+/=,BBBB"; Want = '-policy-file|C:\p.json|-script-signing-public-key|AAAA+/=,BBBB' },
+    @{ Line = "$exe --policy-file=C:\p.json"; Want = '-policy-file|C:\p.json' })) {
+    $got = @(Get-KeptServiceOptions $case.Line) -join '|'
+    if ($got -ne $case.Want) { throw "Kept options of $($case.Line): expected '$($case.Want)', got '$got'" }
+}
+$unreadable = $false
+try { Get-KeptServiceOptions "$exe -policy-file" | Out-Null } catch { $unreadable = $true }
+if (-not $unreadable) { throw 'An option without a value was dropped without a word' }
 
 $users = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-545')
 $system = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')
+$admins = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
 function Get-Grantees([string]$Path) {
     @((Get-Acl -Path $Path).Access |
         Where-Object { $_.AccessControlType -eq 'Allow' } |
@@ -43,6 +64,34 @@ try {
         if ($grantees -contains $users.Value) { throw "$path is still readable by BUILTIN\Users" }
         if ($grantees -notcontains $system.Value) { throw "$path lost SYSTEM access" }
     }
+    # A policy file the agent would refuse is reported, one it accepts is not.
+    $policy = Join-Path $dir 'policy.json'
+    if (Get-AgentPolicyFileProblem -Path $policy) { throw 'Setup: no policy file exists yet' }
+    Set-Content -Path $policy -Value '{"execution_policy":"read_only"}'
+    $acl = Get-Acl -LiteralPath $policy
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRule($rule) }
+    foreach ($sid in @($system, $admins)) {
+        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'Allow')))
+    }
+    Set-Acl -LiteralPath $policy -AclObject $acl
+    try {
+        $owned = Get-Acl -LiteralPath $policy
+        $owned.SetOwner($admins)
+        Set-Acl -LiteralPath $policy -AclObject $owned
+    } catch {
+        Write-Host "Policy owner check skipped: could not set the owner ($($_.Exception.Message))"
+    }
+    $owner = (Get-Acl -LiteralPath $policy).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if (@($system.Value, $admins.Value) -contains $owner) {
+        if (Get-AgentPolicyFileProblem -Path $policy) { throw 'An administrator-owned policy file was reported as a problem' }
+    }
+    $acl = Get-Acl -LiteralPath $policy
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($users, 'Modify', 'Allow')))
+    Set-Acl -LiteralPath $policy -AclObject $acl
+    $problem = Get-AgentPolicyFileProblem -Path $policy
+    if (-not $problem) { throw 'A policy file writable by Users was not reported' }
+    if ($problem -notlike "*$($users.Value)*" -and $problem -notlike 'owned by*') { throw "Unexpected policy problem: $problem" }
     Write-Host 'Agent directory ACL checks passed.'
 } finally {
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $dir

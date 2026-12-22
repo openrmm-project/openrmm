@@ -60,6 +60,7 @@ function run(src, extra) {
 
 // editorHarness renders TaskEditor with its check picker and records what it
 // sends, in order.
+const LIBRARY = [{ id: 's1', name: 'Restart spooler', shell: 'bash', execution_mode: 'sandboxed' }];
 function editorHarness(task, { defaultPolicyId, can = () => true } = {}) {
   const src = slice(rmm, 'function awaitingReview(', '\nfunction ProposalBadge(')
     + slice(rmm, '// The checks a task that runs on check failure is linked to', '\n// defaultPolicyId pre-selects')
@@ -83,9 +84,9 @@ function editorHarness(task, { defaultPolicyId, can = () => true } = {}) {
       async updateTask(id, b) { calls.push(['updateTask', id, plain(b)]); },
       async listChecks() { calls.push(['listChecks']); return { checks: CHECKS }; },
     },
-    ...stubs(['Modal', 'Field', 'Input', 'Button', 'Icon', 'Combobox', 'Toggle', 'TimezoneSelect', 'AttachmentsField', 'PolicyAttachmentActions', 'ConfirmDialog', 'CodeBlock', 'ProposalBadge']),
+    ...stubs(['Modal', 'Field', 'Input', 'Button', 'Icon', 'Combobox', 'Toggle', 'TimezoneSelect', 'AttachmentsField', 'PolicyAttachmentActions', 'ConfirmDialog', 'CodeBlock', 'ProposalBadge', 'ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice']),
   });
-  const render = () => { h.reset(); queries.length = 0; tree = sandbox.TaskEditor({ task, onClose() {}, devMap: {}, policies: [], scripts: [], defaultPolicyId }); return tree; };
+  const render = () => { h.reset(); queries.length = 0; tree = sandbox.TaskEditor({ task, onClose() {}, devMap: {}, policies: [], scripts: LIBRARY, defaultPolicyId }); return tree; };
   render();
   const find = (pred) => walk(pred, tree);
   const kinds = () => find((n) => n.type === 'button' && /^tasks\.kind\./.test(text(n))).map((n) => text(n).slice('tasks.kind.'.length));
@@ -97,6 +98,7 @@ function editorHarness(task, { defaultPolicyId, can = () => true } = {}) {
     kinds,
     pickKind(kind) { find((n) => n.type === 'button' && text(n) === 'tasks.kind.' + kind)[0].props.onClick(); render(); },
     picker: () => find((n) => n.type === 'Combobox' && n.props.placeholder === 'tasks.chooseChecks')[0],
+    pickScript(id) { find((n) => n.type === 'Combobox' && n.props.placeholder === 'tasks.chooseScript')[0].props.onChange(id); render(); },
     chips: () => find((n) => n.type === 'span' && n.children.flat(Infinity).some((c) => c?.type === 'button')).map(text),
     warningToggle: () => find((n) => n.type === 'label' && text(n).includes('tasks.triggerOnWarning')).map((l) => walk((n) => n.type === 'Toggle', l)[0])[0],
     cooldown: () => input(1, 1440),
@@ -129,6 +131,11 @@ test('TaskEditor makes a task that runs on check failure: checks and limits inst
   editor.render();
   editor.picker().props.onChange('c1');
   editor.render();
+  // A task runs a library script: without one, nothing is sent either.
+  await editor.save();
+  assert.deepEqual(editor.toasts.map((a) => a[0]), ['tasks.pickCheck', 'tasks.pickScriptRequired']);
+  assert.equal(editor.calls.length, 0);
+  editor.pickScript('s1');
   assert.deepEqual(editor.chips(), ['Spooler running'], 'a check is linked once');
   assert.deepEqual(editor.picker().props.options.map((o) => o.value), ['c2'], 'a linked check leaves the picker');
   assert.equal(editor.warningToggle().props.checked, false, 'failing only by default');
@@ -148,11 +155,14 @@ test('TaskEditor makes a task that runs on check failure: checks and limits inst
   assert.equal(body.trigger_cooldown_sec, 1800);
   assert.equal(body.trigger_max_runs, 5);
   assert.equal(body.interval_sec, 0);
+  assert.equal(body.script_id, 's1');
+  assert.equal('script' in body, false, 'the script is the library one, not text sent along');
+  assert.equal('shell' in body, false);
   assert.equal('attachments' in body, false, 'it is sent without targets');
 });
 
 test('TaskEditor keeps Save off while a limit is out of the range the server accepts', () => {
-  const editor = editorHarness({ id: 't1', name: 'Restart Spooler', shell: 'bash', script: 'x', schedule_kind: 'on_check_failure', trigger_check_ids: ['c1'], timeout_sec: 600, enabled: true });
+  const editor = editorHarness({ id: 't1', name: 'Restart Spooler', script_id: 's1', schedule_kind: 'on_check_failure', trigger_check_ids: ['c1'], timeout_sec: 600, enabled: true });
   assert.ok(!editor.saveButton().props.disabled);
   for (const [field, bad] of [['cooldown', '0'], ['cooldown', '1.5'], ['cooldown', '1441'], ['cooldown', ''], ['maxRuns', '0'], ['maxRuns', '2.5'], ['maxRuns', '101'], ['maxRuns', '']]) {
     const good = field === 'cooldown' ? '15' : '3';
@@ -170,7 +180,7 @@ test('TaskEditor keeps Save off while a limit is out of the range the server acc
 });
 
 test('TaskEditor loads a task that runs on check failure and saves what changed', async () => {
-  const task = { id: 't1', name: 'Restart Spooler', shell: 'bash', script: 'systemctl restart cups', schedule_kind: 'on_check_failure',
+  const task = { id: 't1', name: 'Restart Spooler', script_id: 's1', schedule_kind: 'on_check_failure',
     trigger_check_ids: ['c1', 'gone'], trigger_on_warning: true, trigger_cooldown_sec: 90, trigger_max_runs: 7, timeout_sec: 600, enabled: true, attachments: [] };
   const editor = editorHarness(task);
   assert.deepEqual(editor.chips(), ['Spooler running', 'tasks.unknownCheck'], 'a check no longer listed still shows, and can be removed');
@@ -192,7 +202,7 @@ test('TaskEditor loads a task that runs on check failure and saves what changed'
 });
 
 test('TaskEditor atomically clears a task\'s targets when switching to on_check_failure, and sends no checks when it stops being one', async () => {
-  const scheduled = { id: 't2', name: 'Cleanup', shell: 'bash', script: 'x', schedule_kind: 'interval', interval_sec: 3600, timeout_sec: 600, enabled: true, timezone: 'UTC', attachments: [{ agent_id: 'a1' }] };
+  const scheduled = { id: 't2', name: 'Cleanup', script_id: 's1', schedule_kind: 'interval', interval_sec: 3600, timeout_sec: 600, enabled: true, timezone: 'UTC', attachments: [{ agent_id: 'a1' }] };
   const toFailure = editorHarness(scheduled);
   toFailure.pickKind('on_check_failure');
   toFailure.picker().props.onChange('c2');
@@ -202,7 +212,7 @@ test('TaskEditor atomically clears a task\'s targets when switching to on_check_
   assert.equal(toFailure.calls[0][2].clear_targets, true);
   assert.deepEqual(toFailure.calls[0][2].trigger_check_ids, ['c2']);
 
-  const onFailure = { id: 't3', name: 'Restart Spooler', shell: 'bash', script: 'x', schedule_kind: 'on_check_failure', trigger_check_ids: ['c1'], timeout_sec: 600, enabled: true, attachments: [] };
+  const onFailure = { id: 't3', name: 'Restart Spooler', script_id: 's1', schedule_kind: 'on_check_failure', trigger_check_ids: ['c1'], timeout_sec: 600, enabled: true, attachments: [] };
   const toInterval = editorHarness(onFailure);
   toInterval.pickKind('interval');
   assert.equal(toInterval.picker(), undefined);
@@ -217,7 +227,7 @@ test('TaskEditor atomically clears a task\'s targets when switching to on_check_
 
 test('TaskEditor opened in a policy does not offer a new task that runs on check failure', () => {
   assert.deepEqual(editorHarness(null, { defaultPolicyId: 'p1' }).kinds(), ['interval', 'daily', 'weekly']);
-  const existing = { id: 't4', name: 'Restart Spooler', shell: 'bash', script: 'x', schedule_kind: 'on_check_failure', trigger_check_ids: ['c1'], timeout_sec: 600, enabled: true, attachments: [] };
+  const existing = { id: 't4', name: 'Restart Spooler', script_id: 's1', schedule_kind: 'on_check_failure', trigger_check_ids: ['c1'], timeout_sec: 600, enabled: true, attachments: [] };
   assert.deepEqual(editorHarness(existing, { defaultPolicyId: 'p1' }).kinds(), ['interval', 'daily', 'weekly', 'on_check_failure'], 'one that already is keeps its kind');
 });
 
@@ -262,7 +272,7 @@ function tasksScreen(tasks, { can = () => true } = {}) {
     useListPaging: () => ({ page: 0, pageSize: 100, setPage() {}, onPageSize() {} }),
     pageList: (items) => ({ items, total: items.length, first: items.length ? 1 : 0, last: items.length, current: 0, pageCount: 1, pageSize: 100 }),
     api: {},
-    ...stubs(['Page', 'PageHeader', 'Button', 'EditProposalsPanel', 'Card', 'Icon', 'Input', 'ListPager', 'ProposalBadge', 'AppliesTo', 'Toggle', 'EmptyState', 'TaskEditor', 'ReviewModal', 'TaskReview', 'ConfirmDialog']),
+    ...stubs(['Page', 'PageHeader', 'Button', 'EditProposalsPanel', 'Card', 'Icon', 'Input', 'ListPager', 'ProposalBadge', 'AppliesTo', 'Toggle', 'EmptyState', 'TaskEditor', 'ReviewModal', 'TaskReview', 'ConfirmDialog', 'ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice']),
   });
   h.reset();
   return sandbox.TasksScreen();
@@ -289,10 +299,10 @@ test('The task list says where and when a task that runs on check failure runs, 
 test('An AI proposal of a task that runs on check failure is reviewed with its checks and limits', () => {
   const src = slice(rmm, 'function ReviewRow(', '\n}\n') + '\n}\n' + taskSchedule
     + slice(rmm, '// TaskReview shows what approving a task switches on', '\n// CheckReview');
-  const sandbox = run(src, { fmtDuration: (s) => `${s}s`, tn: (k, n) => `${k}:${n}`, scheduleZone: (z) => z || 'UTC', fmtInterval: (s) => `${s}s`, ...stubs(['CodeBlock']) });
+  const sandbox = run(src, { fmtDuration: (s) => `${s}s`, tn: (k, n) => `${k}:${n}`, scheduleZone: (z) => z || 'UTC', fmtInterval: (s) => `${s}s`, ...stubs(['CodeBlock', 'ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice']) });
   const rows = (tree) => Object.fromEntries(walk((n) => n.type === 'div' && n.props.className === 'flex gap-3 text-[12.5px] py-1', tree)
     .map((r) => [text(r.children[0]), text(r.children[1])]));
-  const proposal = { id: 't1', name: 'Restart Spooler', shell: 'bash', script: 'systemctl restart cups', schedule_kind: 'on_check_failure',
+  const proposal = { id: 't1', name: 'Restart Spooler', script_id: 's1', schedule_kind: 'on_check_failure',
     trigger_check_ids: ['c1'], trigger_cooldown_sec: 1800, trigger_max_runs: 2, timeout_sec: 600, proposed_by: 'mcp:claude' };
   const shown = rows(sandbox.TaskReview({ task: proposal, checkNames: { c1: 'Spooler running' } }));
   assert.equal(shown['review.target'], 'tasks.whereChecksFail');
@@ -324,7 +334,7 @@ function alertDetail(events, { can = () => true, navigate } = {}) {
     useQuery: () => ({ data: { alert: { id: 'al1', status: 'new', message: 'Spooler running failing', agent_hostname: 'host-1' }, events } }),
     tEnum: (prefix, v) => `${prefix}.${v}`,
     fmtTime: () => 'now',
-    ...stubs(['Drawer', 'Card', 'Button', 'Icon', 'StatusPill', 'Skeleton']),
+    ...stubs(['Drawer', 'Card', 'Button', 'Icon', 'StatusPill', 'Skeleton', 'ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice']),
   });
   const tree = sandbox.AlertDetail({ alertID: 'al1', onClose: () => closed.push(true), canManage: true, onAction() {}, navigate });
   const links = walk((n) => n.type === 'button' && text(n).includes('djobs.openInJobs'), tree);

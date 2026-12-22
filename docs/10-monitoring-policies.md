@@ -75,7 +75,7 @@ A **check** is attached to any number of policies and devices (see
 | `winservice` | Windows service running (`config.service`) | fail when not running |
 | `linuxservice` | Linux systemd service (`config.service`) | pass when loaded and active |
 | `macservice` | macOS launchd service (`config.service`, `config.state`) | pass when running, or loaded if requested |
-| `script` | exit code (`config.shell`, `config.script`) | 0=passing, 1=warning, else failing |
+| `script` | exit code of a library script (`config.script_id`, plus the sandbox options `config.network` and `config.constrained_language`) | 0=passing, 1=warning, else failing |
 
 Linux and macOS service checks require **agent 0.10.0 or later**. Older
 agents show an unknown check state with an upgrade message; no execution is
@@ -147,8 +147,9 @@ one per reading. `GET /api/checks/{id}/instances` shows this state per agent.
 
 ## Scheduled tasks
 
-A **task** runs a script (from the library via `script_id`, or inline) on a
-schedule. The scheduler dispatches due tasks as **pre-approved** jobs
+A **task** runs a script from the library (`script_id`) on a schedule. It carries
+no script text of its own: the shell and the code come from the library script,
+and the API refuses a task that names none. The scheduler dispatches due tasks as **pre-approved** jobs
 (`tasks.manage` automation — distinct from AI-proposed scripts, which always
 require human approval). Each run is linked via `jobs.task_id`. Tasks may be
 attached, like checks, to any number of policies and devices.
@@ -189,6 +190,61 @@ may run on an agent (`5`–`86400` seconds, default `600` / 10 minutes), coverin
 both scheduled runs and manual **Run now** runs. Older agents ignore the new
 wire field and keep their 10-minute default; updated agents enforce the task's
 timeout and report `[timed out after <duration>]` on `stderr` if exceeded.
+
+**Execution mode.** Every task and every script check has an `execution_mode`:
+`sandboxed` (the default for anything new) or `elevated`
+([26](26-script-privilege-separation.md)). A sandboxed task runs in an
+unprivileged, resource-limited worker; an elevated one runs with the agent's own
+rights and is highlighted wherever it is reviewed or approved. A task that runs a
+library script uses the less privileged of the task's mode and the script's.
+Tasks and checks that existed before agent 0.15.0 stay `elevated` until someone
+changes them. On a device whose agent is older than 0.15.0 a sandboxed task run
+waits (it is not failed) and a sandboxed script check shows `unknown` with a
+message to update the agent.
+
+**Library scripts only.** A task and a script check run a script from the
+library and nothing else: the task names it with `script_id`, the check with
+`config.script_id`, and the shell and the code come from that script. The API,
+chat and MCP refuse a task or check that carries script text of its own
+(400, with a message that points to the library), and the console picks the
+script instead of editing code. Why: the library is where a script is reviewed,
+signed, versioned, released for the AI and given an execution mode, so what runs
+on a schedule is the same reviewed object everywhere, and a change to the script
+changes every task and check that runs it.
+
+- The scheduler reads the script when it dispatches, so editing the script takes
+  effect on the next run. A script check's effective mode is the less privileged
+  of the check's and the script's, as for a task.
+- A script an AI proposed and nobody approved cannot be switched onto a task,
+  check or policy: approve it in the library first. Activating a policy waits for
+  the scripts its tasks and checks use, and the activation review shows their
+  code and is sealed against changes to them.
+- A script that is still used cannot be deleted: `DELETE /api/scripts/{id}`
+  answers 409 and names the tasks and checks that run it.
+- A check carries no script variables to the device, so a script check cannot
+  use a script that declares variables. Tasks can.
+- **Upgrading.** Migration `054` converts every task and script check that
+  carries code of its own into a script of the library, so nothing stops
+  running. The new script has the shell, the code and the execution mode the
+  task or check had (they stay `elevated`, as migration `052` left them), is
+  filed under the category *Converted from tasks* or *Converted from checks*, and
+  the task or check now names it. The review state travels with it: what a
+  person wrote or approved becomes a script that needs no review, and an AI
+  proposal nobody approved becomes a script that is still a proposal. No script
+  is released for the AI to run on its own. What the scheduler ignored goes away:
+  a task that named a library script and also kept old text of its own keeps the
+  script, and text without a shell becomes a `bash` script. Each conversion is an audit entry
+  (`script.convert`, by `system:migration-054`) naming the task or check and the
+  script.
+- **Who reads a converted script.** The library is global, so anyone with
+  `scripts.view` reads every script, while tasks and checks are visible only
+  inside a user's scope. A converted script therefore starts **hidden from users
+  restricted to a scope of clients** (`hidden_from_scoped`): they do not list,
+  open, run or pick it, and cannot hand it to another task or check, but the
+  tasks and checks they already manage keep running it. Unrestricted
+  administrators see the script, with a badge, and decide in the script's panel
+  *Who sees this script* when to show it to everyone. Read the code for passwords
+  or keys first: it was written for a task, not for the whole library.
 
 **One run at a time per device.** The scheduler does not start a task on a
 device while its previous run there may still be going: an unfinished run
@@ -398,7 +454,7 @@ manual run; that job may still be delivered after the device reconnects.
 
 Switching a policy on goes through a **review**. `GET /api/policies/{id}/review`
 returns everything the click puts into effect — the scopes, every task with its
-script and schedule, every check with its settings, and which of them are AI
+schedule, every check with its settings, the library scripts they run (in full), and which of them are AI
 proposals — sealed with a fingerprint. The console shows it in one dialog, and
 `POST /api/policies/{id}/activate { "fingerprint": "…" }` switches the policy
 on and approves, in the same transaction, every AI proposal it carries. The
@@ -407,12 +463,15 @@ server re-reads the policy with its rows locked and refuses the activation
 more task while the dialog was open, or a colleague who edited a script — and
 the console reloads the review for a second reading. A task or check a person
 switched off stays off. Activating takes `policies.manage` and an unrestricted
-principal, as every policy mutation does, plus `tasks.view` and `checks.view`:
+principal, as every policy mutation does, plus `tasks.view` and `checks.view`,
+and `scripts.view` when a task or check of the policy runs a library script:
 nobody switches on what they cannot read. Approving the AI tasks or checks
 inside also takes `tasks.manage` or `checks.manage`, so the activation never
 makes an approval its caller could not make alone. The review shows only what
 its reader may see — without `tasks.view` or `checks.view` that section is left
-out and the review carries no fingerprint, and a principal confined to some
+out, without `scripts.view` the scripts' code is, a script hidden from users
+restricted to a scope of clients is left out for them, and in each case the
+review carries no fingerprint — and a principal confined to some
 clients sees only the scopes it controls, as the assignment listing does. Audited as `policy.activate`
 with the policy name and the number of tasks and checks approved.
 
@@ -437,7 +496,7 @@ switched off.
 
 AI-proposed tasks and checks outside a policy are approved through the same
 kind of review: switching one on in the console opens a dialog with its target,
-schedule or settings and the script itself, and confirming it approves and
+schedule or settings and the library script it runs (in full), and confirming it approves and
 enables it (`task.approve` / `check.approve` in the audit log).
 
 ## Alerts

@@ -21,7 +21,7 @@ func TestAutonomousDispatchAuthorizationIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hash := models.ScriptContentHash(sc.Shell, sc.Body, sc.Params)
+	hash := sc.ContentHashNow()
 	release := func() {
 		t.Helper()
 		if err := st.SetScriptAIRelease(ctx, sc.ID, "admin", hash, sc.UpdatedAt); err != nil {
@@ -29,7 +29,7 @@ func TestAutonomousDispatchAuthorizationIntegration(t *testing.T) {
 		}
 	}
 	release()
-	job := &models.Job{Autonomy: models.AutonomyPreapproved, ScriptID: &sc.ID, Shell: sc.Shell, Script: sc.Body}
+	job := &models.Job{Autonomy: models.AutonomyPreapproved, ScriptID: &sc.ID, Shell: sc.Shell, Script: sc.Body, ExecutionMode: sc.ExecutionMode}
 	sends := 0
 	send := func() bool { sends++; return true }
 	if sent, err := st.WithAutonomousDispatch(ctx, job, hash, send); err != nil || !sent || sends != 1 {

@@ -132,7 +132,7 @@ var userName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // reserved are process controls a script variable must not replace.
 var reserved = map[string]struct{}{
 	"PATH": {}, "PATHEXT": {}, "COMSPEC": {}, "SYSTEMROOT": {}, "WINDIR": {},
-	"TMP": {}, "TEMP": {}, "HOME": {}, "SHELL": {}, "IFS": {}, "USER": {},
+	"TMP": {}, "TEMP": {}, "SYSTEMTEMP": {}, "HOME": {}, "SHELL": {}, "IFS": {}, "USER": {},
 	"LOGNAME": {}, "PWD": {}, "OLDPWD": {}, "SHLVL": {},
 	"LD_PRELOAD": {}, "LD_LIBRARY_PATH": {}, "DYLD_INSERT_LIBRARIES": {},
 	"PYTHONPATH": {}, "PYTHONSTARTUP": {}, "NODE_OPTIONS": {}, "PERL5OPT": {},
@@ -142,7 +142,8 @@ var reserved = map[string]struct{}{
 	// Names that turn a value into code or move what runs: shell, PowerShell,
 	// locale and library loading, and certificate trust for downloads.
 	"PS2": {}, "PS3": {}, "PS4": {}, "SHELLOPTS": {}, "BASHOPTS": {}, "CDPATH": {},
-	"GLOBIGNORE": {}, "TMPDIR": {}, "PSMODULEPATH": {}, "PSEXECUTIONPOLICYPREFERENCE": {},
+	"GLOBIGNORE": {}, "TMPDIR": {}, "PSMODULEPATH": {}, "PSMODULEANALYSISCACHEPATH": {},
+	"PSEXECUTIONPOLICYPREFERENCE": {}, "__PSLOCKDOWNPOLICY": {},
 	"CLASSPATH": {}, "JAVA_TOOL_OPTIONS": {}, "_JAVA_OPTIONS": {}, "JDK_JAVA_OPTIONS": {},
 	"PERLLIB": {}, "LOCPATH": {}, "NLSPATH": {}, "HOSTALIASES": {}, "GCONV_PATH": {},
 	"REQUESTS_CA_BUNDLE": {}, "CURL_CA_BUNDLE": {}, "WGETRC": {}, "CURL_HOME": {},

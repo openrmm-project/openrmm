@@ -167,11 +167,12 @@ func TestProposalScopesAreCanonical(t *testing.T) {
 // validation and always produce an unapproved, switched-off proposal.
 func TestProposedTaskAndCheckBuildersAreAlwaysSwitchedOff(t *testing.T) {
 	tc := ToolContext{Actor: "mcp:api"}
-	task, err := proposedTaskArgs{Name: " Clean ", Shell: "sh", Script: "true", ScheduleKind: "interval", IntervalSec: 3600}.task(tc)
+	const lib = "00000000-0000-4000-8000-0000000000aa"
+	task, err := proposedTaskArgs{Name: " Clean ", ScriptID: lib, ScheduleKind: "interval", IntervalSec: 3600}.task(tc)
 	if err != nil || task.Enabled || task.ProposedBy != "mcp:api" || task.ApprovedBy != "" || task.Name != "Clean" {
 		t.Fatalf("task: %+v %v", task, err)
 	}
-	defaulted, err := proposedTaskArgs{Name: "T", Shell: "sh", Script: "true", IntervalSec: 600}.task(tc)
+	defaulted, err := proposedTaskArgs{Name: "T", ScriptID: lib, IntervalSec: 600}.task(tc)
 	if err != nil || defaulted.ScheduleKind != models.ScheduleInterval {
 		t.Fatalf("schedule default: %+v %v", defaulted, err)
 	}
@@ -180,10 +181,15 @@ func TestProposedTaskAndCheckBuildersAreAlwaysSwitchedOff(t *testing.T) {
 	if err != nil || check.Enabled || check.Type != models.CheckDiskSpace || check.ProposedBy != "mcp:api" || check.IntervalSec != 300 {
 		t.Fatalf("check: %+v %v", check, err)
 	}
-	for i, bad := range []proposedTaskArgs{{Shell: "sh", Script: "x"}, {Name: "T", Shell: "sh"}, {Name: "T", Shell: "fish", Script: "x"}} {
+	// A task takes a library script and nothing else: no name, no script, a
+	// script that is not an id, script text of its own, with or without an id.
+	for i, bad := range []proposedTaskArgs{{ScriptID: lib}, {Name: "T"}, {Name: "T", ScriptID: "not-an-id"}, {Name: "T", Script: "echo x"}, {Name: "T", ScriptID: lib, Script: "echo x"}} {
 		if _, err := bad.task(tc); err == nil {
 			t.Errorf("task %d accepted: %+v", i, bad)
 		}
+	}
+	if _, err := (proposedTaskArgs{Name: "T", Script: "echo x"}).task(tc); err == nil || !strings.Contains(err.Error(), "propose_library_script") {
+		t.Errorf("an inline script is refused without saying how to use the library: %v", err)
 	}
 	if out := fmt.Sprint(proposalActorFor("claude")); out != "ai:claude" {
 		t.Fatalf("actor = %s", out)

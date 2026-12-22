@@ -40,7 +40,12 @@ func (a *agent) startRemoteSession(rs protocol.RemoteStartMsg) {
 		log.Print("remote: invalid configured relay origin")
 		return
 	}
-	allowFiles := rs.AllowFiles == nil || *rs.AllowFiles
+	allowFiles, refusal := a.sessionFileTransfer(rs)
+	if refusal != nil {
+		log.Printf("remote: session %s refused: %v", rs.SessionID, refusal)
+		a.reportRemoteFailure(rs, refusal.Error())
+		return
+	}
 	bin, err := a.ensureSidecar()
 	if err != nil {
 		log.Printf("remote: sidecar unavailable: %v", err)
@@ -103,6 +108,30 @@ func (a *agent) startRemoteSession(rs protocol.RemoteStartMsg) {
 		log.Printf("remote: failed to start sidecar: %v", err)
 		a.reportRemoteFailure(rs, fmt.Sprintf("this endpoint could not start the remote module: %v", err))
 	}
+}
+
+// sessionFileTransfer decides what the local endpoint policy leaves of file
+// transfer for a session, as it decides the terminal. The sidecar reads and
+// writes as SYSTEM or root, so file transfer is covered like elevated code:
+//   - a file session is refused with the reason (a non-nil error), and the
+//     technician is told as the terminal user is;
+//   - a desktop session goes on, without the file transfer inside it.
+//
+// A desktop session itself is refused only by allow_remote_desktop=false.
+func (a *agent) sessionFileTransfer(rs protocol.RemoteStartMsg) (allow bool, refusal error) {
+	pol := a.effectiveLocalPolicy()
+	err := pol.allowFileTransfer()
+	if rs.Kind == protocol.RemoteKindFiles {
+		return err == nil, err
+	}
+	if refusal := pol.allowRemoteDesktop(); refusal != nil {
+		return false, refusal
+	}
+	if err != nil {
+		log.Printf("remote: session %s goes without file transfer: %v", rs.SessionID, err)
+		return false, nil
+	}
+	return rs.AllowFiles == nil || *rs.AllowFiles, nil
 }
 
 // reportRemoteFailure tells the waiting technician why no screen is coming. The

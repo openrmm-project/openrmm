@@ -89,7 +89,8 @@ func Tools() []Tool {
 				"shell":{"type":"string","enum":["bash","sh","powershell","cmd","python"],"description":"interpreter for the script"},
 				"script":{"type":"string","description":"the full script source to run"},
 				"description":{"type":"string","description":"one-line human summary of what this does"},
-				"timeout_sec":{"type":"integer","minimum":5,"maximum":86400,"description":"optional execution timeout in seconds (5-86400, default 600)"}
+				"timeout_sec":{"type":"integer","minimum":5,"maximum":86400,"description":"optional execution timeout in seconds (5-86400, default 600)"},
+				"execution_mode":{"type":"string","enum":["sandboxed","elevated"],"description":"privilege tier the script runs in (default sandboxed). sandboxed is for scripts that do not change the operating system: diagnostics, read-only checks, non-administrative automation. elevated runs with full administrator/root rights and is shown to the reviewer as the exception; choose it only when the script really must install software, restart services or change system configuration"}
 			},"required":["agent_id","shell","script","description"],"additionalProperties":false}`),
 		}},
 		{Type: "function", Function: FunctionDef{
@@ -147,18 +148,18 @@ func Tools() []Tool {
 				"shell":{"type":"string","enum":["bash","sh","powershell","cmd","python"],"description":"interpreter for the script"},
 				"script":{"type":"string","description":"the full script source to run on every target"},
 				"description":{"type":"string","description":"one-line human summary of the deployment"},
-				"timeout_sec":{"type":"integer","minimum":5,"maximum":86400,"description":"optional execution timeout in seconds per device (5-86400, default 600)"}
+				"timeout_sec":{"type":"integer","minimum":5,"maximum":86400,"description":"optional execution timeout in seconds per device (5-86400, default 600)"},
+				"execution_mode":{"type":"string","enum":["sandboxed","elevated"],"description":"privilege tier the script runs in (default sandboxed). sandboxed is for scripts that do not change the operating system: diagnostics, read-only checks, non-administrative automation. elevated runs with full administrator/root rights and is shown to the reviewer as the exception; choose it only when the script really must install software, restart services or change system configuration"}
 			},"required":["shell","script","description"],"additionalProperties":false}`),
 		}},
 		{Type: "function", Function: FunctionDef{
 			Name:        "propose_task",
-			Description: "Propose a SCHEDULED task (a script that runs on a schedule) for one device or for a policy, or a task that runs ON CHECK FAILURE (schedule_kind on_check_failure): it runs on the device where one of its checks fails, once per alert, and has no targets of its own. Its script gets RMM_CHECK_ID, RMM_CHECK_NAME, RMM_CHECK_TYPE, RMM_CHECK_STATUS, RMM_CHECK_OUTPUT (one line) and RMM_ALERT_ID as environment variables (not in cmd). Server alert rules cannot be linked; get check ids from list_checks. This DOES NOT create working automation: the task is created DISABLED and never runs until a person reviews and enables it in the console. Always tell the user their review is required. Use propose_script instead for something that should run once.",
+			Description: "Propose a SCHEDULED task (a script that runs on a schedule) for one device or for a policy, or a task that runs ON CHECK FAILURE (schedule_kind on_check_failure): it runs on the device where one of its checks fails, once per alert, and has no targets of its own. Its script gets RMM_CHECK_ID, RMM_CHECK_NAME, RMM_CHECK_TYPE, RMM_CHECK_STATUS, RMM_CHECK_OUTPUT (one line) and RMM_ALERT_ID as environment variables (not in cmd). Server alert rules cannot be linked; get check ids from list_checks. This DOES NOT create working automation: the task is created DISABLED and never runs until a person reviews and enables it in the console. Always tell the user their review is required. The task runs a script from the LIBRARY and takes no script text of its own: if the code does not exist yet, call propose_library_script first (a person approves it), then pass the script_id it returns here; list_scripts finds existing ones. Use propose_script instead for something that should run once.",
 			Parameters: json.RawMessage(`{"type":"object","properties":{
 				"agent_id":{"type":"string","description":"target device id; give this OR policy_id, never both; leave both out for on_check_failure"},
 				"policy_id":{"type":"string","description":"target policy id; the task then applies to every device the policy is assigned to"},
 				"name":{"type":"string","description":"short name for the task"},
-				"shell":{"type":"string","enum":["bash","sh","powershell","cmd","python"],"description":"interpreter for the script"},
-				"script":{"type":"string","description":"the full script source"},
+				"script_id":{"type":"string","description":"id of the library script the task runs (propose_library_script creates one; list_scripts lists them)"},
 				"schedule_kind":{"type":"string","enum":["interval","daily","weekly","on_check_failure"],"description":"how it repeats, or on_check_failure to run where one of its checks fails"},
 				"interval_sec":{"type":"integer","description":"interval schedules: seconds between runs"},
 				"run_at_minute":{"type":"integer","description":"daily schedules: minutes since midnight in timezone (0-1439)"},
@@ -166,15 +167,16 @@ func Tools() []Tool {
 				"run_at_minutes":{"type":"array","items":{"type":"integer"},"description":"weekly schedules: times of day, minutes since midnight in timezone"},
 				"timezone":{"type":"string","description":"IANA time zone the times of day are in, daylight saving included, such as America/New_York. Default UTC. When the user gives a local time without a zone, ask for it rather than guess"},
 				"timeout_sec":{"type":"integer","minimum":5,"maximum":86400,"description":"optional execution timeout in seconds per run (5-86400, default 600)"},
+				"execution_mode":{"type":"string","enum":["sandboxed","elevated"],"description":"privilege tier each run uses (default sandboxed). elevated runs with full administrator/root rights and is shown to the reviewer as the exception; choose it only when the script must change the system. When the task runs a saved library script, the less privileged of the two applies"},
 				"trigger_check_ids":{"type":"array","items":{"type":"string"},"maxItems":50,"description":"on_check_failure: ids of the checks it runs for (1-50); each must apply only to devices the user may change"},
 				"trigger_on_warning":{"type":"boolean","description":"on_check_failure: also run when a check reaches warning (default false: failing only)"},
 				"trigger_cooldown_sec":{"type":"integer","minimum":60,"maximum":86400,"description":"on_check_failure: least time between two runs for the same check and device (60-86400, default 900)"},
 				"trigger_max_runs":{"type":"integer","minimum":1,"maximum":100,"description":"on_check_failure: most runs for the same check and device in 24 hours (1-100, default 3)"}
-			},"required":["name","shell","script","schedule_kind"],"additionalProperties":false}`),
+			},"required":["name","script_id","schedule_kind"],"additionalProperties":false}`),
 		}},
 		{Type: "function", Function: FunctionDef{
 			Name:        "propose_check",
-			Description: "Propose a monitoring check or server alert rule for one device or policy. Created DISABLED: it does nothing until a person reviews and enables it in Checks. Agent types: diskspace/memory need warn_threshold above err_threshold (percent free); cpuload needs err_threshold above warn_threshold; ping needs config.host; winservice needs config.service; linuxservice needs config.service (systemd unit, Linux only); macservice needs config.service (launchd label or system/label, gui/UID/label, user/UID/label) and optional config.state (running by default, loaded for on-demand services). linuxservice and macservice require agent 0.10.0 or later; script needs config.shell and config.script. Server rules: connectivity uses config.after_min (3-10080); job_failure uses config.scope (tasks or all); patch_failure needs no extra field; reboot_pending uses config.after_days (0-90); agent_outdated uses config.behind (major, minor or patch). Server rules accept config.mode (alert or ignore) and config.severity (info, warning or error). An ignore proposal cannot turn alerts off until a person accepts it. Server rules run on the server and never send code to a device.",
+			Description: "Propose a monitoring check or server alert rule for one device or policy. Created DISABLED: it does nothing until a person reviews and enables it in Checks. Agent types: diskspace/memory need warn_threshold above err_threshold (percent free); cpuload needs err_threshold above warn_threshold; ping needs config.host; winservice needs config.service; linuxservice needs config.service (systemd unit, Linux only); macservice needs config.service (launchd label or system/label, gui/UID/label, user/UID/label) and optional config.state (running by default, loaded for on-demand services). linuxservice and macservice require agent 0.10.0 or later; script needs config.script_id, the id of a LIBRARY script (call propose_library_script first if the code does not exist yet; a script check takes no script text of its own), and optional config.network (none) and config.constrained_language. Server rules: connectivity uses config.after_min (3-10080); job_failure uses config.scope (tasks or all); patch_failure needs no extra field; reboot_pending uses config.after_days (0-90); agent_outdated uses config.behind (major, minor or patch). Server rules accept config.mode (alert or ignore) and config.severity (info, warning or error). An ignore proposal cannot turn alerts off until a person accepts it. Server rules run on the server and never send code to a device.",
 			Parameters: json.RawMessage(`{"type":"object","properties":{
 				"agent_id":{"type":"string","description":"target device id; give this OR policy_id, never both"},
 				"policy_id":{"type":"string","description":"target policy id"},
@@ -184,7 +186,8 @@ func Tools() []Tool {
 				"warn_threshold":{"type":"number","description":"percent threshold for the warning level"},
 				"err_threshold":{"type":"number","description":"percent threshold for the failing level"},
 				"interval_sec":{"type":"integer","description":"seconds between runs (30-86400, default 300)"},
-				"timeout_policy":{"type":"string","enum":["count","ignore"],"description":"how a timeout counts toward Failures to alert. count (default) records one failure; ignore leaves the streak unchanged. A timeout is never counted twice."}
+				"timeout_policy":{"type":"string","enum":["count","ignore"],"description":"how a timeout counts toward Failures to alert. count (default) records one failure; ignore leaves the streak unchanged. A timeout is never counted twice."},
+				"execution_mode":{"type":"string","enum":["sandboxed","elevated"],"description":"script checks only: privilege tier the script runs in (default sandboxed). Other check types run no script"}
 			},"required":["type","name"],"additionalProperties":false}`),
 		}},
 		{Type: "function", Function: FunctionDef{
@@ -202,24 +205,25 @@ func Tools() []Tool {
 				"exclude_devices":{"type":"array","maxItems":100,"items":{"type":"string"},"description":"device ids the policy leaves out even where an assignment reaches them"},
 				"tasks":{"type":"array","maxItems":25,"items":{"type":"object","properties":{
 						"name":{"type":"string","description":"short name for the task"},
-						"shell":{"type":"string","enum":["bash","sh","powershell","cmd","python"]},
-						"script":{"type":"string","description":"the full script source"},
+						"script_id":{"type":"string","description":"id of the library script the task runs (propose_library_script creates one)"},
 						"schedule_kind":{"type":"string","enum":["interval","daily","weekly"]},
 						"interval_sec":{"type":"integer"},
 						"run_at_minute":{"type":"integer","description":"daily: minutes since midnight in timezone (0-1439)"},
 						"days_of_week":{"type":"integer","description":"weekly: bitmask, bit 0 = Sunday"},
 						"run_at_minutes":{"type":"array","items":{"type":"integer"}},
 						"timezone":{"type":"string","description":"IANA zone, default UTC; ask the user rather than guess"},
-						"timeout_sec":{"type":"integer","minimum":5,"maximum":86400,"description":"optional execution timeout in seconds per run (5-86400, default 600)"}
-					},"required":["name","shell","script","schedule_kind"],"additionalProperties":false}},
+						"timeout_sec":{"type":"integer","minimum":5,"maximum":86400,"description":"optional execution timeout in seconds per run (5-86400, default 600)"},
+						"execution_mode":{"type":"string","enum":["sandboxed","elevated"],"description":"privilege tier each run uses (default sandboxed). elevated runs with full administrator/root rights and is shown to the reviewer as the exception; choose it only when the script must change the system. When the task runs a saved library script, the less privileged of the two applies"}
+					},"required":["name","script_id","schedule_kind"],"additionalProperties":false}},
 				"checks":{"type":"array","maxItems":25,"items":{"type":"object","properties":{
 						"type":{"type":"string","enum":["diskspace","memory","cpuload","ping","winservice","linuxservice","macservice","script","connectivity","job_failure","patch_failure","reboot_pending","agent_outdated"]},
 						"name":{"type":"string"},
-						"config":{"type":"object","description":"type-specific settings, as in propose_check"},
+						"config":{"type":"object","description":"type-specific settings, as in propose_check (a script check names its library script with config.script_id)"},
 						"warn_threshold":{"type":"number"},
 						"err_threshold":{"type":"number"},
 						"interval_sec":{"type":"integer"},
-						"timeout_policy":{"type":"string","enum":["count","ignore"],"description":"count (default) or ignore; a timeout is never counted twice"}
+						"timeout_policy":{"type":"string","enum":["count","ignore"],"description":"count (default) or ignore; a timeout is never counted twice"},
+						"execution_mode":{"type":"string","enum":["sandboxed","elevated"],"description":"script checks only: privilege tier the script runs in (default sandboxed). Other check types run no script"}
 					},"required":["type","name"],"additionalProperties":false}}
 			},"required":["name"],"additionalProperties":false}`),
 		}},
@@ -286,7 +290,8 @@ func Tools() []Tool {
 				"category":{"type":"string","description":"library category; defaults to AI proposals"},
 				"shell":{"type":"string","enum":["bash","sh","powershell","cmd","python"],"description":"interpreter for the script"},
 				"body":{"type":"string","description":"the full script source"},
-				"variables":{"type":"array","items":{"type":"string"},"description":"names of existing, approved script variables the script reads as environment variables; needs the script variables permission; not for cmd"}
+				"variables":{"type":"array","items":{"type":"string"},"description":"names of existing, approved script variables the script reads as environment variables; needs the script variables permission; not for cmd"},
+				"execution_mode":{"type":"string","enum":["sandboxed","elevated"],"description":"privilege tier the script will run in (default sandboxed). elevated runs with full administrator/root rights; a person sees it flagged when approving, and approving or releasing it is a separate decision from approving a sandboxed one"}
 			},"required":["name","description","shell","body"],"additionalProperties":false}`),
 		}},
 		{Type: "function", Function: FunctionDef{
@@ -604,41 +609,52 @@ func deviceRebootStatus(a *models.Agent) rebootStatus {
 
 func proposeScript(ctx context.Context, tc ToolContext, args json.RawMessage) ToolResult {
 	var in struct {
-		AgentID     string                    `json:"agent_id"`
-		Shell       string                    `json:"shell"`
-		Script      string                    `json:"script"`
-		Description string                    `json:"description"`
-		TimeoutSec  models.OptionalTimeoutSec `json:"timeout_sec"`
+		AgentID     string                       `json:"agent_id"`
+		Shell       string                       `json:"shell"`
+		Script      string                       `json:"script"`
+		Description string                       `json:"description"`
+		TimeoutSec  models.OptionalTimeoutSec    `json:"timeout_sec"`
+		Mode        models.OptionalExecutionMode `json:"execution_mode"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return ToolResult{Output: fmt.Sprintf(`{"error":%q}`, err.Error())}
 	}
-	return proposeJobWithTimeout(ctx, tc, in.AgentID, in.Shell, in.Script, in.Description, in.TimeoutSec.Resolve(models.DefaultJobTimeoutSec))
+	return proposeJobWithTimeout(ctx, tc, in.AgentID, in.Shell, in.Script, in.Description,
+		in.Mode.Resolve(models.DefaultExecutionMode), in.TimeoutSec.Resolve(models.DefaultJobTimeoutSec))
 }
 
 // proposeJob creates an approval-gated job from a tool and returns the standard
 // "awaiting approval" tool result. Shared by propose_script and every
 // high-level tool so the guardrail is identical across all of them.
+//
+// The high-level tools build vetted administrative actions (install software,
+// restart a service, reboot): they cannot work without full rights, so they are
+// elevated, and a reviewer sees them flagged as such.
 func proposeJob(ctx context.Context, tc ToolContext, agentID, shell, script, desc string) ToolResult {
-	return proposeJobWithTimeout(ctx, tc, agentID, shell, script, desc, models.DefaultJobTimeoutSec)
+	return proposeJobWithTimeout(ctx, tc, agentID, shell, script, desc, models.ExecElevated, models.DefaultJobTimeoutSec)
 }
 
-func proposeJobWithTimeout(ctx context.Context, tc ToolContext, agentID, shell, script, desc string, timeoutSec int) ToolResult {
+func proposeJobWithTimeout(ctx context.Context, tc ToolContext, agentID, shell, script, desc, mode string, timeoutSec int) ToolResult {
 	if !tc.hasPermission(models.PermJobsCreate) {
 		return errResult("missing permission: " + models.PermJobsCreate)
 	}
 	if !tc.allows(ctx, agentID) {
 		return errResult("device is outside your access scope")
 	}
-	job, err := tc.Jobs.Propose(ctx, agentID, shell, script, desc, "ai:"+tc.Actor, true, timeoutSec)
+	job, err := tc.Jobs.Propose(ctx, agentID, shell, script, desc, "ai:"+tc.Actor, true, mode, timeoutSec)
 	if err != nil {
 		return errResult(err.Error())
 	}
+	message := "Job created and is AWAITING HUMAN APPROVAL. It will not run until a person approves it in the UI."
+	if job.ExecutionMode == models.ExecElevated {
+		message += " It is ELEVATED: once approved it runs with full administrator/root rights, and the reviewer sees it flagged. Tell the user why it needs them."
+	}
 	out, _ := json.Marshal(map[string]any{
-		"job_id":      job.ID,
-		"status":      job.Status,
-		"timeout_sec": job.TimeoutSec,
-		"message":     "Job created and is AWAITING HUMAN APPROVAL. It will not run until a person approves it in the UI.",
+		"job_id":         job.ID,
+		"status":         job.Status,
+		"timeout_sec":    job.TimeoutSec,
+		"execution_mode": job.ExecutionMode,
+		"message":        message,
 	})
 	return ToolResult{Output: string(out), CreatedJobIDs: []string{job.ID}}
 }
@@ -649,18 +665,20 @@ func proposeJobWithTimeout(ctx context.Context, tc ToolContext, agentID, shell, 
 // one approval-gated batch per company. Nothing runs until a human approves.
 func proposeBulkDeploy(ctx context.Context, tc ToolContext, args json.RawMessage) ToolResult {
 	var in struct {
-		AgentIDs    []string                  `json:"agent_ids"`
-		SiteID      string                    `json:"site_id"`
-		GroupID     string                    `json:"group_id"`
-		Shell       string                    `json:"shell"`
-		Script      string                    `json:"script"`
-		Description string                    `json:"description"`
-		TimeoutSec  models.OptionalTimeoutSec `json:"timeout_sec"`
+		AgentIDs    []string                     `json:"agent_ids"`
+		SiteID      string                       `json:"site_id"`
+		GroupID     string                       `json:"group_id"`
+		Shell       string                       `json:"shell"`
+		Script      string                       `json:"script"`
+		Description string                       `json:"description"`
+		TimeoutSec  models.OptionalTimeoutSec    `json:"timeout_sec"`
+		Mode        models.OptionalExecutionMode `json:"execution_mode"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return errResult(err.Error())
 	}
 	timeoutSec := in.TimeoutSec.Resolve(models.DefaultJobTimeoutSec)
+	mode := in.Mode.Resolve(models.DefaultExecutionMode)
 	if in.Script == "" {
 		return errResult("script is required")
 	}
@@ -714,7 +732,7 @@ func proposeBulkDeploy(ctx context.Context, tc ToolContext, args json.RawMessage
 	for id := range targets {
 		ids = append(ids, id)
 	}
-	batches, err := tc.Jobs.ProposeBulk(ctx, ids, in.Shell, in.Script, in.Description, "ai:"+tc.Actor, timeoutSec)
+	batches, err := tc.Jobs.ProposeBulk(ctx, ids, in.Shell, in.Script, in.Description, "ai:"+tc.Actor, mode, timeoutSec)
 	if err != nil {
 		return errResult(err.Error())
 	}
@@ -722,11 +740,16 @@ func proposeBulkDeploy(ctx context.Context, tc ToolContext, args json.RawMessage
 	for _, b := range batches {
 		jobIDs = append(jobIDs, b.JobIDs...)
 	}
+	message := fmt.Sprintf("Prepared a bulk deployment: %d job(s) split into %d company batch(es). ALL are AWAITING HUMAN APPROVAL — nothing runs until a person approves each batch in the UI.", len(jobIDs), len(batches))
+	if mode == models.ExecElevated {
+		message += " They are ELEVATED: once approved they run with full administrator/root rights, and the reviewer sees them flagged."
+	}
 	out, _ := json.Marshal(map[string]any{
-		"batches":     len(batches),
-		"jobs":        len(jobIDs),
-		"timeout_sec": timeoutSec,
-		"message":     fmt.Sprintf("Prepared a bulk deployment: %d job(s) split into %d company batch(es). ALL are AWAITING HUMAN APPROVAL — nothing runs until a person approves each batch in the UI.", len(jobIDs), len(batches)),
+		"batches":        len(batches),
+		"jobs":           len(jobIDs),
+		"timeout_sec":    timeoutSec,
+		"execution_mode": mode,
+		"message":        message,
 	})
 	return ToolResult{Output: string(out), CreatedJobIDs: jobIDs}
 }
@@ -863,7 +886,7 @@ func jobForModel(j *models.Job) map[string]any {
 	stderr, cutErr := redactForModel(j.Stderr)
 	out := map[string]any{
 		"id": j.ID, "agent_id": j.AgentID, "type": j.Type, "description": j.Description, "shell": j.Shell,
-		"script": j.Script, "timeout_sec": j.TimeoutSec, "status": j.Status, "requires_approval": j.RequiresApproval, "created_by": j.CreatedBy,
+		"script": j.Script, "timeout_sec": j.TimeoutSec, "execution_mode": j.ExecutionMode, "status": j.Status, "requires_approval": j.RequiresApproval, "created_by": j.CreatedBy,
 		"created_at": j.CreatedAt, "updated_at": j.UpdatedAt,
 	}
 	if j.ApprovedBy != nil {

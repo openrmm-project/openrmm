@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/p1ngu/rmm/internal/autonomy"
 	"github.com/p1ngu/rmm/internal/models"
+	"github.com/p1ngu/rmm/internal/protocol"
 	"github.com/p1ngu/rmm/internal/store"
 )
 
@@ -35,6 +37,7 @@ func (s *Server) listScripts(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	scripts = models.VisibleScripts(scripts, s.scopeUserID(r) != "")
 	if category != "" || p.Q != "" {
 		matched := scripts[:0]
 		for _, sc := range scripts {
@@ -64,7 +67,7 @@ func (s *Server) listScripts(w http.ResponseWriter, r *http.Request) {
 // for renaming. Free text with no such list is how one category becomes two that
 // differ by a keystroke.
 func (s *Server) listScriptCategories(w http.ResponseWriter, r *http.Request) {
-	categories, err := s.store.ListScriptCategories(r.Context())
+	categories, err := s.store.ListScriptCategories(r.Context(), s.scopeUserID(r) != "")
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -181,12 +184,63 @@ func (s *Server) deleteScriptCategory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getScript(w http.ResponseWriter, r *http.Request) {
-	sc, err := s.store.GetScript(r.Context(), chi.URLParam(r, "id"))
+	sc, ok := s.visibleScript(w, r, chi.URLParam(r, "id"))
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, sc)
+}
+
+// visibleScript loads a library script for a caller who is not the one editing
+// it. A script hidden from users restricted to a scope is, for them, a script
+// that does not exist: the same 404 as a wrong id, so nothing says it is there.
+func (s *Server) visibleScript(w http.ResponseWriter, r *http.Request, id string) (*models.Script, bool) {
+	sc, err := s.store.GetScript(r.Context(), id)
+	if err != nil {
+		writeErr(w, httpStatusFor(err), err.Error())
+		return nil, false
+	}
+	if !models.ScriptVisibleTo(sc, s.scopeUserID(r) != "") {
+		writeErr(w, http.StatusNotFound, store.ErrNotFound.Error())
+		return nil, false
+	}
+	return sc, true
+}
+
+// setScriptVisibility hides a script from users restricted to a scope, or shows
+// it to them again. Like the rest of the library's administration it takes an
+// unrestricted principal.
+func (s *Server) setScriptVisibility(w http.ResponseWriter, r *http.Request) {
+	if !s.requireUnrestricted(w, r, "the global script library") {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	var in struct {
+		HiddenFromScoped *bool `json:"hidden_from_scoped"`
+	}
+	if err := decode(r, &in); err != nil || in.HiddenFromScoped == nil {
+		writeErr(w, http.StatusBadRequest, "hidden_from_scoped (true or false) required")
+		return
+	}
+	before, err := s.store.GetScript(r.Context(), id)
 	if err != nil {
 		writeErr(w, httpStatusFor(err), err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, sc)
+	if err := s.store.SetScriptVisibility(r.Context(), id, *in.HiddenFromScoped); err != nil {
+		writeErr(w, httpStatusFor(err), err.Error())
+		return
+	}
+	if before.HiddenFromScoped != *in.HiddenFromScoped {
+		detail, _ := json.Marshal(map[string]any{"name": before.Name, "hidden_from_scoped": *in.HiddenFromScoped})
+		_ = s.store.AddAudit(r.Context(), actorOf(r), "script.visibility", id, detail)
+	}
+	out, err := s.store.GetScript(r.Context(), id)
+	if err != nil {
+		writeErr(w, httpStatusFor(err), err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // approveScript accepts a library script AI Chat or MCP proposed. The library
@@ -226,6 +280,13 @@ func (s *Server) createScript(w http.ResponseWriter, r *http.Request) {
 	}
 	if sc.Shell == "" {
 		sc.Shell = models.ShellBash
+	}
+	// Omitted, the script is sandboxed; elevated is chosen, never defaulted into.
+	if sc.ExecutionMode != "" {
+		if _, err := models.NormalizeExecutionMode(sc.ExecutionMode); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	if err := autonomy.ValidateParamSchema(sc.Shell, sc.Params); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -273,6 +334,13 @@ func (s *Server) updateScriptFields(w http.ResponseWriter, r *http.Request, regi
 		return
 	}
 	sc.ID = chi.URLParam(r, "id")
+	// Omitted, the script keeps the mode it has.
+	if sc.ExecutionMode != "" {
+		if _, err := models.NormalizeExecutionMode(sc.ExecutionMode); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	if err := autonomy.ValidateParamSchema(sc.Shell, sc.Params); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -320,6 +388,10 @@ func (s *Server) updateScriptFields(w http.ResponseWriter, r *http.Request, regi
 		writeErr(w, httpStatusFor(err), err.Error())
 		return
 	}
+	if existing.Signed && !out.Signed {
+		detail, _ := json.Marshal(map[string]any{"reason": "edited", "name": out.Name})
+		_ = s.store.AddAudit(r.Context(), actorOf(r), "script.signature.revoked", sc.ID, detail)
+	}
 	if changed := changedFieldNames(scriptAuditFields(existing, out)); len(changed) > 0 {
 		s.auditConfig(r, "script.update", out.ID, map[string]any{"name": out.Name, "changed": changed})
 	}
@@ -341,7 +413,14 @@ func (s *Server) deleteScript(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, httpStatusFor(err), err.Error())
 		return
 	}
-	if err := s.store.DeleteScript(r.Context(), id); err != nil {
+	// Tasks and script checks run library scripts and nothing else, so a script
+	// they still run cannot be taken away from under them.
+	if err := s.store.DeleteScriptIfUnused(r.Context(), id); err != nil {
+		var inUse *store.ErrScriptInUse
+		if errors.As(err, &inUse) {
+			writeErr(w, http.StatusConflict, inUse.Error())
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -394,7 +473,7 @@ func (s *Server) setScriptAIRelease(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "content_hash of the reviewed script is required")
 		return
 	}
-	if in.ContentHash != models.ScriptContentHash(sc.Shell, sc.Body, sc.Params, sc.Variables) {
+	if in.ContentHash != sc.ContentHashNow() {
 		writeErr(w, http.StatusConflict, "the script changed since you viewed it; reload and review it before releasing")
 		return
 	}
@@ -404,7 +483,7 @@ func (s *Server) setScriptAIRelease(w http.ResponseWriter, r *http.Request) {
 		writeCodedErr(w, http.StatusUnprocessableEntity, "release_refused", err.Error())
 		return
 	}
-	hash := models.ScriptContentHash(sc.Shell, sc.Body, sc.Params, sc.Variables)
+	hash := sc.ContentHashNow()
 	if err := s.store.SetScriptAIRelease(r.Context(), id, actorOf(r), hash, sc.UpdatedAt); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			writeErr(w, http.StatusConflict, "the script was edited meanwhile; review it again before releasing")
@@ -415,6 +494,120 @@ func (s *Server) setScriptAIRelease(w http.ResponseWriter, r *http.Request) {
 	}
 	detail, _ := json.Marshal(map[string]any{"name": sc.Name, "hash": hash, "shell": sc.Shell, "params": len(sc.Params)})
 	_ = s.store.AddAudit(r.Context(), actorOf(r), "script.ai_release", id, detail)
+	out, _ := s.store.GetScript(r.Context(), id)
+	writeJSON(w, http.StatusOK, out)
+}
+
+// getScriptSigningPayload returns the canonical JSON payload and domain-
+// separated SHA-256 digest an operator signs offline with `rmm-sign
+// -sign-script` (RFC #349 Phase 3).
+func (s *Server) getScriptSigningPayload(w http.ResponseWriter, r *http.Request) {
+	sc, ok := s.visibleScript(w, r, chi.URLParam(r, "id"))
+	if !ok {
+		return
+	}
+	payload, err := sc.SigningPayload()
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	canonical, err := protocol.CanonicalScriptPayloadJSON(payload)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	digest, err := protocol.ScriptSignatureDigest(payload)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"script_id":      sc.ID,
+		"name":           sc.Name,
+		"content_hash":   sc.ContentHashNow(),
+		"digest":         hex.EncodeToString(digest[:]),
+		"payload":        payload,
+		"canonical_json": string(canonical),
+	})
+}
+
+// setScriptSignature attaches an offline Ed25519 signature to a library
+// script, bound to content_hash so an edit in between is refused.
+func (s *Server) setScriptSignature(w http.ResponseWriter, r *http.Request) {
+	if !s.requireUnrestricted(w, r, "the global script library") {
+		return
+	}
+	var in struct {
+		Signature   string `json:"signature"`
+		ContentHash string `json:"content_hash"`
+	}
+	if err := decode(r, &in); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid body")
+		return
+	}
+	sigBytes, err := protocol.ParseScriptSignature(in.Signature)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	canonicalSig := protocol.FormatScriptSignature(sigBytes)
+	if strings.TrimSpace(in.ContentHash) == "" {
+		writeErr(w, http.StatusBadRequest, "content_hash of the signed script is required")
+		return
+	}
+	id := chi.URLParam(r, "id")
+	sc, err := s.store.GetScript(r.Context(), id)
+	if err != nil {
+		writeErr(w, httpStatusFor(err), err.Error())
+		return
+	}
+	if sc.Pending {
+		writeErr(w, http.StatusConflict, store.ErrScriptPending.Error())
+		return
+	}
+	if in.ContentHash != sc.ContentHashNow() {
+		writeErr(w, http.StatusConflict, "the script changed since you viewed it; reload and sign the current payload")
+		return
+	}
+	if _, err := sc.SigningPayload(); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	hash := sc.ContentHashNow()
+	if err := s.store.SetScriptSignature(r.Context(), id, actorOf(r), canonicalSig, hash, sc.UpdatedAt); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			writeErr(w, http.StatusConflict, "the script was edited meanwhile; reload and sign the current payload")
+			return
+		}
+		writeErr(w, httpStatusFor(err), err.Error())
+		return
+	}
+	detail, _ := json.Marshal(map[string]any{"name": sc.Name, "hash": hash, "shell": sc.Shell, "execution_mode": sc.ExecutionMode})
+	_ = s.store.AddAudit(r.Context(), actorOf(r), "script.signature.set", id, detail)
+	out, _ := s.store.GetScript(r.Context(), id)
+	writeJSON(w, http.StatusOK, out)
+}
+
+// clearScriptSignature removes a library script's stored offline signature.
+func (s *Server) clearScriptSignature(w http.ResponseWriter, r *http.Request) {
+	if !s.requireUnrestricted(w, r, "the global script library") {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	sc, err := s.store.GetScript(r.Context(), id)
+	if err != nil {
+		writeErr(w, httpStatusFor(err), err.Error())
+		return
+	}
+	had, err := s.store.ClearScriptSignature(r.Context(), id)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if had {
+		detail, _ := json.Marshal(map[string]any{"name": sc.Name})
+		_ = s.store.AddAudit(r.Context(), actorOf(r), "script.signature.clear", id, detail)
+	}
 	out, _ := s.store.GetScript(r.Context(), id)
 	writeJSON(w, http.StatusOK, out)
 }
@@ -444,9 +637,8 @@ func (s *Server) runLibraryScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	timeoutSec := in.TimeoutSec.Resolve(models.DefaultJobTimeoutSec)
-	sc, err := s.store.GetScript(r.Context(), in.ScriptID)
-	if err != nil {
-		writeErr(w, httpStatusFor(err), err.Error())
+	sc, ok := s.visibleScript(w, r, in.ScriptID)
+	if !ok {
 		return
 	}
 	if sc.Pending {
@@ -460,25 +652,18 @@ func (s *Server) runLibraryScript(w http.ResponseWriter, r *http.Request) {
 	if in.RequireApproval != nil && !*in.RequireApproval && s.mayRunUnapproved(r) {
 		require = false
 	}
-	// A script with declared parameters takes values only from their accepted
-	// sets, delivered as environment variables, as its script variables are.
-	// The values are part of what an approver agrees to, so it waits for
-	// approval like any job, unless the caller may skip it (as above).
-	if len(sc.Params) > 0 || len(in.Params) > 0 || len(sc.Variables) > 0 {
-		params, err := autonomy.ValidateParamValues(sc.Params, in.Params)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		job, err := s.jobs.RunScriptWithParams(r.Context(), chi.URLParam(r, "id"), sc, params, "library: "+sc.Name, actorOf(r), require, timeoutSec)
-		if err != nil {
-			writeErr(w, httpStatusFor(err), err.Error())
-			return
-		}
-		writeJSON(w, http.StatusCreated, job)
+	// Every library run goes through RunScriptWithParams so ScriptID, the
+	// script's reviewed execution_mode, any declared params/variables, and any
+	// current offline Ed25519 signature stay attached to the job.
+	params, err := autonomy.ValidateParamValues(sc.Params, in.Params)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	job, err := s.jobs.Propose(r.Context(), chi.URLParam(r, "id"), sc.Shell, sc.Body, "library: "+sc.Name, actorOf(r), require, timeoutSec)
+	if len(params) == 0 {
+		params = nil
+	}
+	job, err := s.jobs.RunScriptWithParams(r.Context(), chi.URLParam(r, "id"), sc, params, "library: "+sc.Name, actorOf(r), require, timeoutSec)
 	if err != nil {
 		writeErr(w, httpStatusFor(err), err.Error())
 		return

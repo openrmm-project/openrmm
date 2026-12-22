@@ -97,10 +97,12 @@ func (s *Scheduler) runCheckFailureTask(ctx context.Context, t *models.Task, che
 		s.auditCheckRun(ctx, t, run, "")
 		return nil
 	}
-	shell, script := t.Shell, t.Script
+	var shell, script string
 	var library *models.Script
 	var failure string
-	if t.ScriptID != nil {
+	if t.ScriptID == nil {
+		failure = "it has no library script to run"
+	} else {
 		sc, err := s.store.GetScript(ctx, *t.ScriptID)
 		if err != nil {
 			failure = "its library script could not be loaded: " + err.Error()
@@ -111,7 +113,7 @@ func (s *Scheduler) runCheckFailureTask(ctx context.Context, t *models.Task, che
 	}
 	if failure == "" {
 		tid := t.ID
-		job, err := s.jobs.RunForCheckRun(ctx, agentID, shell, script, "task: "+t.Name, &tid, t.TimeoutSec, library, run.ID)
+		job, err := s.jobs.RunForCheckRun(ctx, agentID, shell, script, "task: "+t.Name, &tid, t.TimeoutSec, t.ExecutionMode, library, run.ID)
 		if err != nil {
 			failure = err.Error()
 		} else {

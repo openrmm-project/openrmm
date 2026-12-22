@@ -253,7 +253,7 @@ func TestPendingProposalTakesOneAttachmentIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.store.ActivatePolicy(f.ctx, a.ID, "admin", review.Fingerprint, ActivationRights{ApproveTasks: true, ApproveChecks: true}); err != nil {
+	if _, err := f.store.ActivatePolicy(f.ctx, a.ID, "admin", review.Fingerprint, ActivationRights{ApproveTasks: true, ApproveChecks: true, ReadScripts: true}); err != nil {
 		t.Fatal(err)
 	}
 	still, err := f.store.GetCheck(f.ctx, proposal.ID)
@@ -290,7 +290,7 @@ func TestEditingASharedCheckStalesEveryPolicyReviewIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range []*models.PolicyReview{ra, rb} {
-		if _, err := f.store.ActivatePolicy(f.ctx, r.Policy.ID, "admin", r.Fingerprint, ActivationRights{ApproveTasks: true, ApproveChecks: true}); !errors.Is(err, ErrReviewStale) {
+		if _, err := f.store.ActivatePolicy(f.ctx, r.Policy.ID, "admin", r.Fingerprint, ActivationRights{ApproveTasks: true, ApproveChecks: true, ReadScripts: true}); !errors.Is(err, ErrReviewStale) {
 			t.Fatalf("activation of %s after the shared check changed = %v", r.Policy.Name, err)
 		}
 	}
@@ -300,7 +300,7 @@ func TestEditingASharedCheckStalesEveryPolicyReviewIntegration(t *testing.T) {
 	if err := f.store.AttachCheck(f.ctx, shared.ID, models.Attachment{PolicyID: &c.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.store.ActivatePolicy(f.ctx, a.ID, "admin", ra.Fingerprint, ActivationRights{}); err != nil {
+	if _, err := f.store.ActivatePolicy(f.ctx, a.ID, "admin", ra.Fingerprint, ActivationRights{ReadScripts: true}); err != nil {
 		t.Fatalf("A's review went stale over another policy's attachment: %v", err)
 	}
 }

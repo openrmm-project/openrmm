@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
+	"github.com/p1ngu/rmm/internal/models"
 	"github.com/p1ngu/rmm/internal/store"
 )
 
@@ -14,6 +17,12 @@ import (
 func TestProposalsAreAuditedWhenMadeIntegration(t *testing.T) {
 	f := newProposalFixture(t)
 	const body = "echo proposal-body-must-not-reach-the-audit-log"
+	// The task runs a library script; its body is the content the audit entry
+	// must not carry.
+	sc, err := f.st.CreateScript(f.ctx, &models.Script{Name: "audit-" + uuid.NewString()[:8], Shell: models.ShellBash, Body: body, Category: "Tests"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	propose := func(tool string, args map[string]any) string {
 		t.Helper()
 		b, _ := json.Marshal(args)
@@ -59,7 +68,7 @@ func TestProposalsAreAuditedWhenMadeIntegration(t *testing.T) {
 		t.Errorf("check.propose detail = %v", d)
 	}
 	taskID := propose("propose_task", map[string]any{
-		"agent_id": f.mineAgent, "name": "nightly", "shell": "bash", "script": body,
+		"agent_id": f.mineAgent, "name": "nightly", "script_id": sc.ID,
 		"schedule_kind": "interval", "interval_sec": 3600,
 	})
 	if d := entry("task.propose", taskID); d["name"] != "nightly" || d["schedule_kind"] != "interval" || d["agent_id"] != f.mineAgent {

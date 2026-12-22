@@ -22,6 +22,7 @@ import (
 // by hand takes.
 func TestEditProposalsE2EIntegration(t *testing.T) {
 	f := newScriptFixture(t)
+	lib := f.libraryScript()
 	ctx := context.Background()
 	tc := ai.ToolContext{Store: f.store, Actor: "e2e-admin"}
 	propose := func(tool string, args map[string]any) map[string]any {
@@ -74,7 +75,7 @@ func TestEditProposalsE2EIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	check, err := f.store.CreateCheck(ctx, &models.Check{Attachments: models.OnAgent(&pc.ID), Type: models.CheckScript, Name: "probe",
-		Config: json.RawMessage(`{"shell":"bash","script":"true"}`), IntervalSec: 300, TimeoutSec: 30, FailureCount: 2, RecoveryCount: 2, Enabled: true})
+		Config: json.RawMessage(`{"script_id":"` + lib + `"}`), IntervalSec: 300, TimeoutSec: 30, FailureCount: 2, RecoveryCount: 2, Enabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +154,7 @@ func TestEditProposalsE2EIntegration(t *testing.T) {
 	if status(first) != models.EditSuperseded {
 		t.Fatalf("first proposal = %s, want superseded", status(first))
 	}
-	if rec := f.do("PUT", "/api/checks/"+check.ID, `{"type":"script","name":"by hand","config":{"shell":"bash","script":"true"},"interval_sec":300,"timeout_sec":30,"failure_count":2,"recovery_count":2}`); rec.Code != 200 {
+	if rec := f.do("PUT", "/api/checks/"+check.ID, `{"type":"script","name":"by hand","config":{"script_id":"`+lib+`"},"interval_sec":300,"timeout_sec":30,"failure_count":2,"recovery_count":2}`); rec.Code != 200 {
 		t.Fatalf("edit by hand = %d %s", rec.Code, rec.Body)
 	}
 	if rec := f.do("POST", "/api/edit-proposals/"+second+"/apply", ""); rec.Code != 409 || !strings.Contains(rec.Body.String(), "stale") {
@@ -278,6 +279,7 @@ func mustJSON(v any) string { b, _ := json.Marshal(v); return string(b) }
 //   - deciding an edit requires the authority to change the whole target.
 func TestEditProposalsSafetyE2EIntegration(t *testing.T) {
 	f := newScriptFixture(t)
+	proposedScript := f.libraryScript()
 	ctx := context.Background()
 	tc := ai.ToolContext{Store: f.store, Actor: "e2e-admin"}
 	call := func(tool string, args map[string]any) string {
@@ -305,7 +307,7 @@ func TestEditProposalsSafetyE2EIntegration(t *testing.T) {
 	clientB, outside := mk("B", "B1")
 
 	// An AI-proposed task, unreviewed: no edit can switch it on.
-	out := call("propose_task", map[string]any{"agent_id": inScope, "name": "cleanup", "shell": "bash", "script": "rm -rf /var/tmp/x", "schedule_kind": "interval", "interval_sec": 3600})
+	out := call("propose_task", map[string]any{"agent_id": inScope, "name": "cleanup", "script_id": proposedScript, "schedule_kind": "interval", "interval_sec": 3600})
 	var created struct {
 		ID string `json:"id"`
 	}

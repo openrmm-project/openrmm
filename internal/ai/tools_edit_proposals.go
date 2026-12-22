@@ -79,7 +79,7 @@ func editToolDef(name, what, fields, extra string) Tool {
 var editToolDefs = []Tool{
 	{Type: "function", Function: FunctionDef{
 		Name:        "list_scripts",
-		Description: "List the library scripts: id, name, category, shell, description, declared parameters and script variable names, and whether each is an AI proposal awaiting review. Use get_editable_object with kind script to read one script's body.",
+		Description: "List the library scripts: id, name, category, shell, description, declared parameters and script variable names, execution_mode (sandboxed or elevated), and whether each is an AI proposal awaiting review. Use get_editable_object with kind script to read one script's body.",
 		Parameters:  json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","description":"optional: only scripts whose name or category contains this text"}},"additionalProperties":false}`),
 	}},
 	{Type: "function", Function: FunctionDef{
@@ -90,11 +90,11 @@ var editToolDefs = []Tool{
 			"id":{"type":"string"}
 		},"required":["kind","id"],"additionalProperties":false}`),
 	}},
-	editToolDef("propose_script_edit", "library script", "name, description, category, shell, body, params, variables", ""),
-	editToolDef("propose_check_edit", "check", "name, config, warn_threshold, err_threshold, interval_sec, failure_count, recovery_count, hysteresis, cooldown_sec, timeout_sec, timeout_policy (count or ignore), enabled",
+	editToolDef("propose_script_edit", "library script", "name, description, category, shell, body, params, variables, execution_mode (only sandboxed: a proposal can lower a script's privilege, never raise it)", ""),
+	editToolDef("propose_check_edit", "check", "name, config (a script check's config names its library script with script_id and takes no script text), warn_threshold, err_threshold, interval_sec, failure_count, recovery_count, hysteresis, cooldown_sec, timeout_sec, timeout_policy (count or ignore), execution_mode (only sandboxed), enabled",
 		`"attach":{"type":"array","maxItems":50,"description":"policies or devices to apply it to as well","items":`+attachmentItems+`},
 		"detach":{"type":"array","maxItems":50,"description":"policies or devices to take it off","items":`+attachmentItems+`}`),
-	editToolDef("propose_task_edit", "scheduled task", "name, script_id, shell, script, schedule_kind, interval_sec, run_at_minute, days_of_week, run_at_minutes, timezone, timeout_sec, enabled, trigger_check_ids, trigger_on_warning, trigger_cooldown_sec, trigger_max_runs",
+	editToolDef("propose_task_edit", "scheduled task", "name, script_id (a library script; a task takes no script text of its own), schedule_kind, interval_sec, run_at_minute, days_of_week, run_at_minutes, timezone, timeout_sec, execution_mode (only sandboxed), enabled, trigger_check_ids, trigger_on_warning, trigger_cooldown_sec, trigger_max_runs",
 		`"attach":{"type":"array","maxItems":50,"items":`+attachmentItems+`},
 		"detach":{"type":"array","maxItems":50,"items":`+attachmentItems+`}`),
 	editToolDef("propose_policy_edit", "policy", "name, description, and enabled only to switch it off (switching it on goes through its activation review)",
@@ -150,6 +150,8 @@ func listScriptsTool(ctx context.Context, tc ToolContext, args json.RawMessage) 
 	if err != nil {
 		return nil, err
 	}
+	// A script hidden from users restricted to a scope is not in their list.
+	scripts = models.VisibleScripts(scripts, tc.ScopeUserID != "")
 	q := strings.ToLower(strings.TrimSpace(in.Query))
 	out := []map[string]any{}
 	for _, s := range scripts {
@@ -157,7 +159,8 @@ func listScriptsTool(ctx context.Context, tc ToolContext, args json.RawMessage) 
 			continue
 		}
 		out = append(out, map[string]any{"id": s.ID, "name": s.Name, "category": s.Category, "shell": s.Shell,
-			"description": s.Description, "params": s.Params, "variables": s.Variables, "pending": s.Pending})
+			"description": s.Description, "params": s.Params, "variables": s.Variables, "pending": s.Pending,
+			"execution_mode": s.ExecutionMode})
 	}
 	return map[string]any{"scripts": out}, nil
 }
@@ -187,6 +190,10 @@ func (tc ToolContext) editTarget(ctx context.Context, kind, id string, manage bo
 	}
 	switch kind {
 	case models.EditScript:
+		// A script hidden from users restricted to a scope does not exist for them.
+		if hidden, _ := t.Object["hidden_from_scoped"].(bool); hidden {
+			return nil, fmt.Errorf("%s %s not found", kind, id)
+		}
 		if manage {
 			return nil, errors.New("only an unrestricted administrator may change the global script library")
 		}
@@ -352,6 +359,9 @@ func proposeEdit(ctx context.Context, tc ToolContext, kind string, args json.Raw
 		if err := validateEditedObject(kind, t.Object, in.Fields); err != nil {
 			return nil, fmt.Errorf("the edit would not be valid, nothing was proposed: %w", err)
 		}
+		if err := tc.requireEditScript(ctx, kind, t, &in.EditChanges); err != nil {
+			return nil, fmt.Errorf("nothing was proposed: %w", err)
+		}
 	}
 	for _, a := range in.Attach {
 		if a.AgentID != nil && !tc.allows(ctx, *a.AgentID) {
@@ -431,6 +441,28 @@ func proposeEdit(ctx context.Context, tc ToolContext, kind string, args json.Raw
 	return map[string]any{"proposal_id": p.ID, "kind": kind, "target_id": in.ID, "name": t.Name, "status": models.EditPending, "message": editProposalNotice}, nil
 }
 
+// requireEditScript checks the library script an edit points a task or check
+// at, as creating one does: it exists, the user the assistant acts for may name
+// it, and it does not give the runs more rights than they have now.
+func (tc ToolContext) requireEditScript(ctx context.Context, kind string, t *store.EditTarget, c *models.EditChanges) error {
+	scripts, err := tc.Store.EditScripts(ctx, kind, t, c)
+	if err != nil || !scripts.Swaps() {
+		return err
+	}
+	if kind == models.EditCheck {
+		err = tc.requireCheckLibraryScript(ctx, scripts.ProposedID)
+	} else {
+		err = tc.requireLibraryScripts(ctx, scripts.ProposedID)
+	}
+	if err != nil {
+		return err
+	}
+	if scripts.RaisesMode() {
+		return store.ErrEditRaisesMode
+	}
+	return nil
+}
+
 // validateEditedObject runs the validation the object's edit handler runs, on
 // the object as the proposal would leave it. An invalid value is then refused
 // while the model can still correct it, rather than failing when a person
@@ -464,7 +496,7 @@ func validateEditedObject(kind string, object map[string]any, fields map[string]
 		if err := decode(&c); err != nil {
 			return err
 		}
-		return models.ValidateCheck(&c)
+		return withLibraryFlow(models.ValidateCheck(&c))
 	case models.EditTask:
 		var t models.Task
 		if err := decode(&t); err != nil {
@@ -477,6 +509,9 @@ func validateEditedObject(kind string, object map[string]any, fields map[string]
 		}
 		if t.ScheduleKind == "" {
 			t.ScheduleKind = models.ScheduleInterval
+		}
+		if err := models.ValidateTaskScript(&t); err != nil {
+			return withLibraryFlow(err)
 		}
 		return models.ValidateSchedule(&t)
 	case models.EditPatchPolicy:
@@ -492,6 +527,9 @@ func validateEditedObject(kind string, object map[string]any, fields map[string]
 		}
 		if strings.TrimSpace(sc.Name) == "" {
 			return errors.New("name is required")
+		}
+		if _, err := models.NormalizeExecutionMode(models.StoredExecutionMode(sc.ExecutionMode)); err != nil {
+			return err
 		}
 		return autonomy.ValidateParamSchema(sc.Shell, sc.Params)
 	case models.EditPolicy:

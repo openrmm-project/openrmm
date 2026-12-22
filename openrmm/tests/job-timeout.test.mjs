@@ -107,7 +107,7 @@ function taskEditorHarness(task, { scripts = [] } = {}) {
       async createTask(b) { calls.push(['createTask', JSON.parse(JSON.stringify(b))]); },
       async updateTask(id, b) { calls.push(['updateTask', id, JSON.parse(JSON.stringify(b))]); },
     },
-    ...Object.fromEntries(['Modal', 'Field', 'Input', 'Button', 'Icon', 'Combobox', 'Toggle', 'TimezoneSelect', 'AttachmentsField', 'PolicyAttachmentActions', 'ConfirmDialog', 'CodeBlock', 'ProposalBadge'].map((n) => [n, n])),
+    ...Object.fromEntries(['Modal', 'Field', 'Input', 'Button', 'Icon', 'Combobox', 'Toggle', 'TimezoneSelect', 'AttachmentsField', 'PolicyAttachmentActions', 'ConfirmDialog', 'CodeBlock', 'ProposalBadge', 'ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice'].map((n) => [n, n])),
   };
   vm.createContext(sandbox);
   vm.runInContext(transformSync(src, { loader: 'jsx' }).code, sandbox);
@@ -123,15 +123,17 @@ function taskEditorHarness(task, { scripts = [] } = {}) {
 }
 
 test('TaskEditor defaults timeout_sec to 600, loads existing timeout, and saves updated value', async () => {
-  const fresh = taskEditorHarness(null);
+  const fresh = taskEditorHarness(null, { scripts: [{ id: 's-1', name: 'Uptime', shell: 'bash' }] });
   assert.equal(fresh.timeoutInput().props.value, 600);
   fresh.timeoutInput().props.onChange({ target: { value: '7200' } });
+  fresh.render();
+  walk((n) => n.type === 'Combobox', fresh.tree())[0].props.onChange('s-1');
   fresh.render();
   await fresh.save();
   assert.equal(fresh.calls[0][0], 'createTask');
   assert.equal(fresh.calls[0][1].timeout_sec, 7200);
 
-  const existing = taskEditorHarness({ id: 't1', name: 'Backup', schedule_kind: 'interval', interval_sec: 3600, timeout_sec: 14400, enabled: true, timezone: 'UTC' });
+  const existing = taskEditorHarness({ id: 't1', name: 'Backup', script_id: 's-1', schedule_kind: 'interval', interval_sec: 3600, timeout_sec: 14400, enabled: true, timezone: 'UTC' });
   assert.equal(existing.timeoutInput().props.value, 14400);
   existing.timeoutInput().props.onChange({ target: { value: '3600' } });
   existing.render();
@@ -141,7 +143,7 @@ test('TaskEditor defaults timeout_sec to 600, loads existing timeout, and saves 
 });
 
 test('TaskEditor keeps Save off while the timeout is empty or out of range', () => {
-  const editor = taskEditorHarness({ id: 't1', name: 'Backup', schedule_kind: 'interval', interval_sec: 3600, timeout_sec: 600, enabled: true, timezone: 'UTC' });
+  const editor = taskEditorHarness({ id: 't1', name: 'Backup', script_id: 's-1', schedule_kind: 'interval', interval_sec: 3600, timeout_sec: 600, enabled: true, timezone: 'UTC' });
   assert.ok(!primary(editor.tree()).props.disabled);
   for (const bad of ['', '4', '86401', '12.5']) {
     editor.timeoutInput().props.onChange({ target: { value: bad } });
@@ -153,39 +155,39 @@ test('TaskEditor keeps Save off while the timeout is empty or out of range', () 
   assert.ok(!primary(editor.tree()).props.disabled);
 });
 
-test('TaskEditor keeps an inline task\'s own script and shell when it saves, and shows the script', async () => {
+test('TaskEditor sends only a library script id, and says so for a task that still holds script text', async () => {
   const inline = { id: 't2', name: 'Clean temp', shell: 'powershell', script: 'Remove-Item $env:TEMP\\* -Recurse', schedule_kind: 'interval', interval_sec: 3600, timeout_sec: 600, enabled: true, timezone: 'UTC' };
-  const editor = taskEditorHarness(inline, { scripts: [{ id: 's-1', name: 'Uptime', shell: 'bash' }] });
+  const scripts = [{ id: 's-1', name: 'Uptime', shell: 'bash' }];
+  const editor = taskEditorHarness(inline, { scripts });
   const shown = walk((n) => n.type === 'CodeBlock', editor.tree())[0];
-  assert.ok(shown, 'the inline script is shown');
+  assert.ok(shown, 'the old script text is shown so it can be saved to the library');
   assert.equal(shown.props.code, inline.script);
-  editor.timeoutInput().props.onChange({ target: { value: '1800' } });
+  assert.ok(walk((n) => n.props?.['data-testid'] === 'task-legacy-script', editor.tree()).length === 1, 'says it needs a library script');
+  // Saved as it is, nothing is sent: the server would refuse script text.
+  await editor.save();
+  assert.deepEqual(editor.calls, [['error', ['tasks.pickScriptRequired']]]);
+
+  // Picking a library script replaces the text, and the note goes.
+  walk((n) => n.type === 'Combobox', editor.tree())[0].props.onChange('s-1');
   editor.render();
+  assert.equal(walk((n) => n.type === 'CodeBlock', editor.tree()).length, 0);
+  editor.calls.length = 0;
   await editor.save();
   const [, id, body] = editor.calls[0];
   assert.equal(id, 't2');
-  assert.equal(body.script, inline.script, 'the script is sent back, not emptied');
-  assert.equal(body.shell, 'powershell', 'the shell is kept, not reset to bash');
-  assert.equal(body.timeout_sec, 1800);
+  assert.equal(body.script_id, 's-1');
+  assert.equal(body.script, undefined, 'a task carries no script text of its own');
+  assert.equal(body.shell, undefined, 'the library script carries the shell');
 
-  // Picking a saved script replaces the inline one, as before.
-  const picked = taskEditorHarness(inline, { scripts: [{ id: 's-1', name: 'Uptime', shell: 'bash' }] });
-  walk((n) => n.type === 'Combobox', picked.tree())[0].props.onChange('s-1');
-  picked.render();
-  assert.equal(walk((n) => n.type === 'CodeBlock', picked.tree()).length, 0);
-  await picked.save();
-  assert.equal(picked.calls[0][2].script_id, 's-1');
-  assert.equal(picked.calls[0][2].script, undefined);
-  assert.equal(picked.calls[0][2].shell, 'bash');
-
-  // A task that runs a saved script sends no script of its own.
-  const library = taskEditorHarness({ ...inline, id: 't3', script: '', script_id: 's-1', shell: 'bash' }, { scripts: [{ id: 's-1', name: 'Uptime', shell: 'bash' }] });
+  // A task that runs a library script saves it again as it is.
+  const library = taskEditorHarness({ ...inline, id: 't3', script: '', script_id: 's-1', shell: 'bash' }, { scripts });
   await library.save();
+  assert.equal(library.calls[0][2].script_id, 's-1');
   assert.equal(library.calls[0][2].script, undefined);
 });
 
 test('TaskEditor cannot switch on an AI proposal: that goes through its review', async () => {
-  const proposal = { id: 't4', name: 'AI cleanup', shell: 'bash', script: 'rm -rf /tmp/x', schedule_kind: 'interval', interval_sec: 3600, timeout_sec: 86400, enabled: false, proposed_by: 'ai:alice', approved_by: '', timezone: 'UTC' };
+  const proposal = { id: 't4', name: 'AI cleanup', script_id: 's-1', schedule_kind: 'interval', interval_sec: 3600, timeout_sec: 86400, enabled: false, proposed_by: 'ai:alice', approved_by: '', timezone: 'UTC' };
   const editor = taskEditorHarness(proposal);
   const toggle = walk((n) => n.type === 'Toggle', editor.tree())[0];
   assert.equal(toggle.props.disabled, true);
@@ -206,6 +208,8 @@ test('TaskReview renders the exact timeout for review modals and policy activati
     taskSchedule: () => 'Daily at 03:00 UTC',
     ReviewRow: 'ReviewRow',
     CodeBlock: 'CodeBlock',
+    ExecutionModeBadge: 'ExecutionModeBadge',
+    ExecutionModeNotice: 'ExecutionModeNotice',
   };
   vm.createContext(sandbox);
   vm.runInContext(transformSync(src, { loader: 'jsx' }).code, sandbox);
@@ -231,7 +235,7 @@ function runScriptFormHarness() {
       async createJob(b) { calls.push(['createJob', JSON.parse(JSON.stringify(b))]); },
       async runLibraryScript(...a) { calls.push(['runLibraryScript', JSON.parse(JSON.stringify(a))]); },
     },
-    ...Object.fromEntries(['Field', 'Select', 'Input', 'Button', 'CodeEditor', 'Icon', 'EmptyState', 'Combobox'].map((n) => [n, n])),
+    ...Object.fromEntries(['Field', 'Select', 'Input', 'Button', 'CodeEditor', 'Icon', 'EmptyState', 'Combobox', 'ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice'].map((n) => [n, n])),
   };
   vm.createContext(sandbox);
   vm.runInContext(transformSync(src, { loader: 'jsx' }).code, sandbox);
@@ -296,7 +300,7 @@ function bulkDeployHarness() {
     useQuery: (key) => ({ data: key[0] === 'scripts-pick' ? { scripts } : { groups: [] } }),
     t: tUnits, tn: (k, n) => `${k}:${n}`, cx: (...v) => v.filter(Boolean).join(' '),
     api: { async createBulkJob(body) { calls.push(JSON.parse(JSON.stringify(body))); return { count: 1, companies: 1 }; } },
-    ...Object.fromEntries(['Modal', 'Field', 'Select', 'Input', 'Button', 'Icon', 'OsIcon', 'CodeEditor', 'CodeBlock', 'Combobox'].map((n) => [n, n])),
+    ...Object.fromEntries(['Modal', 'Field', 'Select', 'Input', 'Button', 'Icon', 'OsIcon', 'CodeEditor', 'CodeBlock', 'Combobox', 'ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice'].map((n) => [n, n])),
   };
   vm.createContext(sandbox);
   vm.runInContext(transformSync(src, { loader: 'jsx' }).code, sandbox);
@@ -347,7 +351,7 @@ function runOnDeviceHarness(script) {
       async runLibraryScript(...a) { calls.push(['runLibraryScript', JSON.parse(JSON.stringify(a))]); },
       async runScript(...a) { calls.push(['runScript', JSON.parse(JSON.stringify(a))]); },
     },
-    ...Object.fromEntries(['Modal', 'Field', 'Select', 'Input', 'Button'].map((n) => [n, n])),
+    ...Object.fromEntries(['Modal', 'Field', 'Select', 'Input', 'Button', 'ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice'].map((n) => [n, n])),
   };
   vm.createContext(sandbox);
   vm.runInContext(transformSync(src, { loader: 'jsx' }).code, sandbox);
@@ -400,7 +404,7 @@ test('JobCard and BatchCard display the exact timeout when awaiting approval or 
     jobApprover: (j) => j.approved_by,
     DESTRUCTIVE: /$^/,
     api: {},
-    ...Object.fromEntries(['Card', 'Icon', 'OsIcon', 'StatusPill', 'CodeBlock', 'JobParams', 'JobVariables', 'OutputBlock', 'Button', 'Spinner', 'ConfirmDialog'].map((n) => [n, n])),
+    ...Object.fromEntries(['Card', 'Icon', 'OsIcon', 'StatusPill', 'CodeBlock', 'JobParams', 'JobVariables', 'OutputBlock', 'Button', 'Spinner', 'ConfirmDialog', 'ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice', 'AgentUpdateNotice'].map((n) => [n, n])),
   };
   vm.createContext(sandbox);
   vm.runInContext(transformSync(src, { loader: 'jsx' }).code, sandbox);

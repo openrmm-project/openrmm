@@ -74,7 +74,10 @@ So configuration reuses the switch that already existed:
 - A person reviews it on the existing Tasks / Checks / Policies screens, which
   badge it as an *AI proposal*, and enabling it records `approved_by`. Enabling
   a proposal opens a review dialog with what it does (target, schedule, the
-  script itself) instead of a bare toggle.
+  library script it runs, in full) instead of a bare toggle. A task or script
+  check runs a library script and nothing else, so the review shows the same
+  script the library holds, and a script that is itself still a proposal must be
+  approved first.
 - A policy has its own switch since migration 032. `propose_policy` writes the
   policy with its scopes, tasks and checks **switched off**, and
   `propose_patch_policy` writes a patch policy switched off. The activation shows
@@ -331,9 +334,13 @@ silently omitted:
    permissions plus per-user Company/Site/Department/device access scope, enforced
    on read and write paths and on the AI/MCP surface. See *RBAC & per-user access
    scope* above.
-3. **Script sandboxing** — scripts run with the agent's privileges. Consider an
-   allowlist of vetted scripts, signing, or a constrained execution mode for
-   AI-authored scripts.
+3. ~~**Script sandboxing**~~ — **DONE**: scripts, tasks, script checks, and
+   jobs distinguish `sandboxed` (default for new items) from `elevated`, with
+   OS resource containment (Linux cgroup v2, Windows Job Objects, Unix
+   rlimits), OS-native unprivileged/Low-Integrity sandboxed workers,
+   endpoint-enforced local policies (`policy.json`), and offline Ed25519
+   script signing (`rmm-sign`). See
+   [Script privilege separation](26-script-privilege-separation.md).
 4. **Per-user quotas** are not implemented. Per-IP limits exist for auth, MCP and
    the authenticated API, but they are not usage/account quotas.
 5. ~~**Relay authorization & native E2E encryption**~~ — **DONE**: role-specific

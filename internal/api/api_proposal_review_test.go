@@ -21,8 +21,9 @@ import (
 
 type proposalReviewFixture struct {
 	*policyAPIFixture
-	ctx   context.Context
-	agent string
+	ctx    context.Context
+	agent  string
+	script string // an approved library script the tasks run
 }
 
 func newProposalReviewFixture(t *testing.T) proposalReviewFixture {
@@ -41,14 +42,18 @@ func newProposalReviewFixture(t *testing.T) proposalReviewFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return proposalReviewFixture{policyAPIFixture: f, ctx: ctx, agent: agent.ID}
+	script, err := f.store.CreateScript(ctx, &models.Script{Name: "review-" + uuid.NewString()[:8], Shell: "bash", Body: "echo hi", Category: "Tests"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return proposalReviewFixture{policyAPIFixture: f, ctx: ctx, agent: agent.ID, script: script.ID}
 }
 
 // proposedTask writes what the AI tools write: disabled, stamped, unreviewed.
 func (f proposalReviewFixture) proposedTask(t *testing.T) *models.Task {
 	t.Helper()
 	task, err := f.store.CreateTask(f.ctx, &models.Task{
-		Attachments: models.OnAgent(&f.agent), Name: "nightly-" + uuid.NewString(), Shell: "bash", Script: "echo hi",
+		Attachments: models.OnAgent(&f.agent), Name: "nightly-" + uuid.NewString(), ScriptID: &f.script,
 		ScheduleKind: models.ScheduleInterval, IntervalSec: 3600,
 		Enabled: false, ProposedBy: "ai:assistant",
 	})
@@ -59,8 +64,8 @@ func (f proposalReviewFixture) proposedTask(t *testing.T) *models.Task {
 }
 
 func taskBody(t *models.Task, enabled bool) string {
-	return fmt.Sprintf(`{"name":%q,"shell":%q,"script":%q,"schedule_kind":%q,"interval_sec":%d,"enabled":%t}`,
-		t.Name, t.Shell, t.Script, t.ScheduleKind, t.IntervalSec, enabled)
+	return fmt.Sprintf(`{"name":%q,"script_id":%q,"schedule_kind":%q,"interval_sec":%d,"enabled":%t}`,
+		t.Name, *t.ScriptID, t.ScheduleKind, t.IntervalSec, enabled)
 }
 
 // The load-bearing case: a person enables a proposal through the API, and it
@@ -147,7 +152,7 @@ func TestEditingAProposalWithoutEnablingDoesNotApproveItIntegration(t *testing.T
 func TestEnablingAHumanAuthoredTaskRecordsNoApproverIntegration(t *testing.T) {
 	f := newProposalReviewFixture(t)
 	task, err := f.store.CreateTask(f.ctx, &models.Task{
-		Attachments: models.OnAgent(&f.agent), Name: "human-" + uuid.NewString(), Shell: "bash", Script: "echo hi",
+		Attachments: models.OnAgent(&f.agent), Name: "human-" + uuid.NewString(), ScriptID: &f.script,
 		ScheduleKind: models.ScheduleInterval, IntervalSec: 3600, Enabled: false,
 	})
 	if err != nil {

@@ -55,6 +55,7 @@ version="$2"
 action=""
 health=""
 previous=""
+given="\$*"
 while [ \$# -gt 0 ]; do
   case "\$1" in
     -print-version) echo "\$version"; exit 0;;
@@ -72,7 +73,7 @@ while [ \$# -gt 0 ]; do
 done
 if [ -n "\$previous" ]; then exit 0; fi   # never a downgrade, for this test
 case "\$action" in
-  install) printf 'stub service for %s\n' "\$version" > "$SERVICE_PATH";;
+  install) printf 'stub service for %s\n' "\$version" > "$SERVICE_PATH"; printf '%s\n' "\$given" > "${WORK}/install-args";;
   uninstall) rm -f "$SERVICE_PATH";;
   start)
     [ -z "\$health" ] || printf '{"version":"%s","agent_id":"stub"}' "\$version" > "\$health"
@@ -211,6 +212,48 @@ older_install_read() {
   [ "$refused" = 1 ] && grep -q "wss://old.example.com/ws/agent" "${WORK}/older.log"
 }
 check "an older install's service definition names its server" older_install_read
+
+echo "== a reinstall keeps the endpoint's own policy options =="
+# They exist only in the service definition, which the installer replaces. Each
+# form is the one that service manager's definition has.
+policy_options_kept() { # <definition>
+  cp -p "$SERVICE_PATH" "${WORK}/service.saved"
+  printf '%s\n' "$1" > "$SERVICE_PATH"
+  ok=0
+  bash "${REPO_ROOT}/deploy/public/install.sh" \
+    --server "http://127.0.0.1:${PORT}" --token stub-token --lab-mode >"${WORK}/options.log" 2>&1 &&
+    grep -qF -e "-policy-file /Library/Endpoint & Co/policy.json -script-signing-public-key AAAA+/=,BBBB" "${WORK}/install-args" || ok=1
+  cp -p "${WORK}/service.saved" "$SERVICE_PATH"
+  return "$ok"
+}
+check "from a systemd or init definition" policy_options_kept \
+  "ExecStart=${NEW_DEST} \"-server\" \"ws://127.0.0.1:${PORT}/ws/agent\" \"-policy-file\" \"/Library/Endpoint & Co/policy.json\" \"-script-signing-public-key\" \"AAAA+/=,BBBB\" \"-health-file\" \"/x\""
+check "from a launchd definition" policy_options_kept "<array>
+  <string>${NEW_DEST}</string>
+  <string>-policy-file</string>
+  <string>/Library/Endpoint &amp; Co/policy.json</string>
+  <string>-script-signing-public-key</string>
+  <string>AAAA+/=,BBBB</string>
+</array>"
+unreadable_option_refused() {
+  cp -p "$SERVICE_PATH" "${WORK}/service.saved"
+  printf 'ExecStart=%s -policy-file=/etc/custom.json\n' "$NEW_DEST" > "$SERVICE_PATH"
+  actions_before="$(wc -l < "${WORK}/agent-actions")"
+  ok=0
+  if bash "${REPO_ROOT}/deploy/public/install.sh" \
+      --server "http://127.0.0.1:${PORT}" --token stub-token --lab-mode >"${WORK}/options.log" 2>&1; then ok=1; fi
+  grep -q "in a form this installer cannot read" "${WORK}/options.log" || ok=1
+  [ "$(wc -l < "${WORK}/agent-actions")" = "$actions_before" ] || ok=1
+  cp -p "${WORK}/service.saved" "$SERVICE_PATH"
+  return "$ok"
+}
+check "one it cannot read stops the install before anything changes" unreadable_option_refused
+plain_install_adds_nothing() {
+  bash "${REPO_ROOT}/deploy/public/install.sh" \
+    --server "http://127.0.0.1:${PORT}" --token stub-token --lab-mode >"${WORK}/options.log" 2>&1 &&
+    ! grep -q -e "-policy-file" "${WORK}/install-args"
+}
+check "and an install without them adds none" plain_install_adds_nothing
 
 echo "== a failed install must hand the endpoint back =="
 # The failure that matters in practice: the replacement is in place and the

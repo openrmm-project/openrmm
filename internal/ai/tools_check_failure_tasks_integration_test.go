@@ -13,6 +13,8 @@ import (
 // for must be able to change every check it runs for.
 func TestProposeCheckFailureTaskIntegration(t *testing.T) {
 	f := newProposalFixture(t)
+	script := models.CheckScript
+	probe := `{"script_id":"` + f.script + `"}`
 	check := func(att models.Attachment, kind, config string) string {
 		t.Helper()
 		c, err := f.st.CreateCheck(f.ctx, &models.Check{Attachments: []models.Attachment{att}, Type: kind, Name: "check " + kind,
@@ -22,11 +24,11 @@ func TestProposeCheckFailureTaskIntegration(t *testing.T) {
 		}
 		return c.ID
 	}
-	mine := check(models.Attachment{AgentID: &f.mineAgent}, models.CheckScript, `{"shell":"bash","script":"exit 0"}`)
-	theirs := check(models.Attachment{AgentID: &f.theirAgent}, models.CheckScript, `{"shell":"bash","script":"exit 0"}`)
+	mine := check(models.Attachment{AgentID: &f.mineAgent}, script, probe)
+	theirs := check(models.Attachment{AgentID: &f.theirAgent}, script, probe)
 	rule := check(models.Attachment{AgentID: &f.mineAgent}, models.CheckJobFailure, `{"mode":"alert","scope":"tasks"}`)
 	propose := func(extra map[string]any, checks ...string) string {
-		args := map[string]any{"name": "Restart Spooler", "shell": "bash", "script": "systemctl restart cups",
+		args := map[string]any{"name": "Restart Spooler", "script_id": f.script,
 			"schedule_kind": models.ScheduleCheckFailure, "trigger_check_ids": checks}
 		for k, v := range extra {
 			args[k] = v
@@ -66,7 +68,7 @@ func TestProposeCheckFailureTaskIntegration(t *testing.T) {
 	admin := f.tc()
 	admin.ScopeUserID = ""
 	b, _ := json.Marshal(map[string]any{"name": "Fixes", "assignments": []map[string]any{{"scope_type": "client", "scope_id": f.mineClient}},
-		"tasks": []map[string]any{{"name": "Restart Spooler", "shell": "bash", "script": "true", "schedule_kind": models.ScheduleCheckFailure, "trigger_check_ids": []string{mine}}}})
+		"tasks": []map[string]any{{"name": "Restart Spooler", "script_id": f.script, "schedule_kind": models.ScheduleCheckFailure, "trigger_check_ids": []string{mine}}}})
 	if out := Execute(f.ctx, admin, "propose_policy", b).Output; !strings.Contains(out, "cannot carry a task that runs on check failure") {
 		t.Fatalf("a policy proposal carried a check-failure task: %s", out)
 	}

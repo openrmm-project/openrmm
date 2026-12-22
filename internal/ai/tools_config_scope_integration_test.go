@@ -34,10 +34,10 @@ func (f proposalFixture) policyAssignedTo(t *testing.T, clientID string) string 
 	return p.ID
 }
 
-func policyTaskArgs(policyID string) json.RawMessage {
+func (f proposalFixture) policyTaskArgs(policyID string) json.RawMessage {
 	b, _ := json.Marshal(map[string]any{
-		"policy_id": policyID, "name": "nightly", "shell": "bash",
-		"script": "echo hi", "schedule_kind": "interval", "interval_sec": 3600,
+		"policy_id": policyID, "name": "nightly", "script_id": f.script,
+		"schedule_kind": "interval", "interval_sec": 3600,
 	})
 	return b
 }
@@ -48,7 +48,7 @@ func TestProposeTaskAgainstAnInScopePolicyIntegration(t *testing.T) {
 	f := newProposalFixture(t)
 	policyID := f.policyAssignedTo(t, f.mineClient)
 
-	res := Execute(f.ctx, f.tc(), "propose_task", policyTaskArgs(policyID))
+	res := Execute(f.ctx, f.tc(), "propose_task", f.policyTaskArgs(policyID))
 	if strings.Contains(res.Output, `"error"`) {
 		t.Fatalf("propose_task refused an in-scope policy: %s", res.Output)
 	}
@@ -70,7 +70,7 @@ func TestProposeTaskAgainstAnOutOfScopePolicyIsRefusedIntegration(t *testing.T) 
 	f := newProposalFixture(t)
 	policyID := f.policyAssignedTo(t, f.theirClient)
 
-	res := Execute(f.ctx, f.tc(), "propose_task", policyTaskArgs(policyID))
+	res := Execute(f.ctx, f.tc(), "propose_task", f.policyTaskArgs(policyID))
 	if !strings.Contains(res.Output, "policy is outside your access scope") {
 		t.Fatalf("a cross-tenant policy was accepted: %s", res.Output)
 	}
@@ -85,14 +85,14 @@ func TestProposeTaskAgainstAnUnassignedPolicyIsRefusedForScopedUsersIntegration(
 	f := newProposalFixture(t)
 	policyID := f.policyAssignedTo(t, "")
 
-	if res := Execute(f.ctx, f.tc(), "propose_task", policyTaskArgs(policyID)); !strings.Contains(res.Output, "policy is outside your access scope") {
+	if res := Execute(f.ctx, f.tc(), "propose_task", f.policyTaskArgs(policyID)); !strings.Contains(res.Output, "policy is outside your access scope") {
 		t.Fatalf("a scoped principal reached an unassigned global policy: %s", res.Output)
 	}
 
 	// Unscoped, the same policy is fair game.
 	tc := f.tc()
 	tc.ScopeUserID = ""
-	if res := Execute(f.ctx, tc, "propose_task", policyTaskArgs(policyID)); strings.Contains(res.Output, `"error"`) {
+	if res := Execute(f.ctx, tc, "propose_task", f.policyTaskArgs(policyID)); strings.Contains(res.Output, `"error"`) {
 		t.Fatalf("an unscoped admin was refused an unassigned policy: %s", res.Output)
 	}
 }
@@ -104,7 +104,7 @@ func TestProposeTaskAgainstAMissingPolicyIsRefusedIntegration(t *testing.T) {
 	tc := f.tc()
 	tc.ScopeUserID = ""
 
-	res := Execute(f.ctx, tc, "propose_task", policyTaskArgs(uuid.NewString()))
+	res := Execute(f.ctx, tc, "propose_task", f.policyTaskArgs(uuid.NewString()))
 	if !strings.Contains(res.Output, "no such policy") {
 		t.Fatalf("a missing policy produced %s", res.Output)
 	}
@@ -117,14 +117,14 @@ func TestProposeTaskRequiresExactlyOneOwnerIntegration(t *testing.T) {
 	policyID := f.policyAssignedTo(t, f.mineClient)
 
 	both, _ := json.Marshal(map[string]any{
-		"agent_id": f.mineAgent, "policy_id": policyID, "name": "x", "shell": "bash",
-		"script": "echo hi", "schedule_kind": "interval", "interval_sec": 3600,
+		"agent_id": f.mineAgent, "policy_id": policyID, "name": "x", "script_id": f.script,
+		"schedule_kind": "interval", "interval_sec": 3600,
 	})
 	if res := Execute(f.ctx, f.tc(), "propose_task", both); !strings.Contains(res.Output, "exactly one of agent_id or policy_id") {
 		t.Errorf("naming both owners was accepted: %s", res.Output)
 	}
 	neither, _ := json.Marshal(map[string]any{
-		"name": "x", "shell": "bash", "script": "echo hi",
+		"name": "x", "script_id": f.script,
 		"schedule_kind": "interval", "interval_sec": 3600,
 	})
 	if res := Execute(f.ctx, f.tc(), "propose_task", neither); !strings.Contains(res.Output, "exactly one of agent_id or policy_id") {
@@ -138,7 +138,7 @@ func TestProposeTaskRequiresExactlyOneOwnerIntegration(t *testing.T) {
 // looser rule: a policy only has to be visible, not manageable.
 func TestListToolsRespectTheCallerScopeIntegration(t *testing.T) {
 	f := newProposalFixture(t)
-	Execute(f.ctx, f.tc(), "propose_task", taskArgs(f.mineAgent, nil))
+	Execute(f.ctx, f.tc(), "propose_task", f.taskArgs(f.mineAgent, nil))
 
 	mine := Execute(f.ctx, f.tc(), "list_tasks", json.RawMessage(`{"agent_id":"`+f.mineAgent+`"}`))
 	if strings.Contains(mine.Output, `"error"`) {
@@ -226,7 +226,7 @@ func TestScopedAIParentRuleOverridesIntegration(t *testing.T) {
 	if err != nil || len(checks) != 1 || checks[0].Enabled || checks[0].ApprovedBy != "" || !checks[0].OverridesParent() {
 		t.Fatalf("proposal %v %v", checks, err)
 	}
-	if res := Execute(f.ctx, f.tc(), "propose_task", policyTaskArgs(policyID)); !strings.Contains(res.Output, "outside your access scope") {
+	if res := Execute(f.ctx, f.tc(), "propose_task", f.policyTaskArgs(policyID)); !strings.Contains(res.Output, "outside your access scope") {
 		t.Fatalf("scoped task mutated exception policy: %s", res.Output)
 	}
 	normal := json.RawMessage(`{"policy_id":"` + policyID + `","type":"connectivity","name":"ordinary","config":{}}`)

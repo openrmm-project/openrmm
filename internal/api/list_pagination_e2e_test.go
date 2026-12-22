@@ -491,8 +491,12 @@ func TestListPaginationAndSearchE2E(t *testing.T) {
 	t.Run("tasks", func(t *testing.T) {
 		createTask := func(name, shell string, atts []map[string]string) models.Task {
 			t.Helper()
+			script, err := f.store.CreateScript(ctx, &models.Script{Name: "automation-" + name, Shell: shell, Body: "echo ok"})
+			if err != nil {
+				t.Fatal(err)
+			}
 			body, _ := json.Marshal(map[string]any{
-				"name": name, "shell": shell, "script": "echo ok",
+				"name": name, "script_id": script.ID,
 				"schedule_kind": "interval", "interval_sec": 3600, "attachments": atts,
 			})
 			var task models.Task
@@ -531,6 +535,17 @@ func TestListPaginationAndSearchE2E(t *testing.T) {
 		mustJSON(t, scopedToken, http.MethodGet, "/api/tasks?q=python", "", http.StatusOK, &visible)
 		if visible.Total != 1 || len(visible.Tasks) != 1 || visible.Tasks[0].ID != t2.ID {
 			t.Fatalf("scoped visible task search = %+v, want t2", visible)
+		}
+		if err := f.store.SetScriptVisibility(ctx, *t2.ScriptID, true); err != nil {
+			t.Fatal(err)
+		}
+		for _, q := range []string{"python", "automation-Shared"} {
+			var hidden, admin taskResp
+			mustJSON(t, scopedToken, http.MethodGet, "/api/tasks?q="+q, "", http.StatusOK, &hidden)
+			mustJSON(t, f.token, http.MethodGet, "/api/tasks?q="+q, "", http.StatusOK, &admin)
+			if hidden.Total != 0 || len(hidden.Tasks) != 0 || admin.Total != 1 || len(admin.Tasks) != 1 || admin.Tasks[0].ID != t2.ID {
+				t.Fatalf("search for %q after hiding the script: scoped=%+v admin=%+v", q, hidden, admin)
+			}
 		}
 		if rec := doAs(f.token, http.MethodGet, "/api/tasks?limit=0", ""); rec.Code != http.StatusBadRequest {
 			t.Errorf("limit=0 status = %d, want 400", rec.Code)

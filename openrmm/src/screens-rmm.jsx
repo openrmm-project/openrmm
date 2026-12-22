@@ -20,7 +20,7 @@ const CHECK_TYPES = {
   winservice: { icon: 'settings', unit: '', dir: 'state', cfg: 'service', cfgPh: 'Spooler' }, // i18n-ignore: a Windows service name
   linuxservice: { icon: 'settings', unit: '', dir: 'state', cfg: 'service', cfgPh: 'sshd.service' },
   macservice: { icon: 'settings', unit: '', dir: 'state', cfg: 'service', cfgPh: 'system/com.apple.notifyd' },
-  script: { icon: 'script', unit: '', dir: 'script', cfg: 'script', cfgPh: 'exit 0' },
+  script: { icon: 'script', unit: '', dir: 'script', cfg: null }, // runs a library script: picked, not typed (see CheckEditor)
   connectivity: { icon: 'network', unit: '', dir: 'server', server: true },
   job_failure: { icon: 'script', unit: '', dir: 'server', server: true },
   patch_failure: { icon: 'settings', unit: '', dir: 'server', server: true },
@@ -407,6 +407,8 @@ function ChecksScreen({ route } = {}) {
   const checksQ = useQuery(['checks'], () => api.listChecks(), { invalidateOn: ['checks'], poll: 8000 });
   const devMap = useDeviceMap();
   const policiesQ = useQuery(['pols-c'], () => can('policies.view') ? api.listPolicies() : Promise.resolve({ policies: [] }), { invalidateOn: ['policies'] });
+  // The library scripts script checks run: a review shows the one it would switch on.
+  const scriptsQ = useQuery(['scripts-c'], () => can('scripts.view') ? api.listScripts() : Promise.resolve({ scripts: [] }), { invalidateOn: ['scripts'] });
   const [search, setSearch] = useState('');
   const [editing, setEditing] = useState(null); // check obj or 'new'
   const [detail, setDetail] = useState(null);
@@ -521,7 +523,7 @@ function ChecksScreen({ route } = {}) {
         title={reviewCheck && t('review.checkTitle', { name: reviewCheck.name })} intro={t('review.checkIntro')}
         confirmLabel={t('review.approve')}
         onConfirm={async () => { setReviewBusy(true); try { await toggle(reviewCheck); setReviewCheck(null); } finally { setReviewBusy(false); } }}>
-        {reviewCheck && <CheckReview check={reviewCheck} target={devMap[reviewCheck.agent_id]?.hostname || polMap[reviewCheck.policy_id]?.name} />}
+        {reviewCheck && <CheckReview check={reviewCheck} target={devMap[reviewCheck.agent_id]?.hostname || polMap[reviewCheck.policy_id]?.name} script={(scriptsQ.data?.scripts || []).find((x) => x.id === reviewCheck.config?.script_id)} />}
       </ReviewModal>
       <ConfirmDialog open={!!confirmToggle} onClose={() => setConfirmToggle(null)} onConfirm={() => toggle(confirmToggle)}
         title={confirmToggle?.enabled ? t('checks.disableTitle') : t('checks.enableTitle')}
@@ -622,7 +624,15 @@ function CheckEditor({ check, onClose, devMap, policies, defaultPolicyId }) {
   const [ruleCfg, setRuleCfg] = useState(() => serverRuleConfig(initialType, check?.config));
   const [cfgVal, setCfgVal] = useState(check?.config?.[checkType(initialType).cfg] || '');
   const [serviceState, setServiceState] = useState(check?.config?.state || 'running');
-  const [shell, setShell] = useState(check?.config?.shell || 'powershell');
+  // A script check runs a script from the library and nothing else: it names
+  // the script, and the script carries the code and the shell.
+  const [scriptId, setScriptId] = useState(check?.config?.script_id || '');
+  const scriptsQ = useQuery(['scripts-check-pick'], () => can('scripts.view') ? api.listScripts() : Promise.resolve({ scripts: [] }), { invalidateOn: ['scripts'] });
+  // A check carries no script variables to the device, so a script that binds
+  // one is not offered.
+  const pickable = (scriptsQ.data?.scripts || []).filter((x) => !(x.variables || []).length || x.id === scriptId);
+  // A check from before the library-only rule still holds script text.
+  const legacyScript = !!check && check.type === 'script' && !check.config?.script_id && !!check.config?.script;
   const [warn, setWarn] = useState(check?.warn_threshold ?? 20);
   const [err, setErr] = useState(check?.err_threshold ?? 10);
   const [interval, setInterval] = useState(check?.interval_sec ?? 300);
@@ -632,6 +642,10 @@ function CheckEditor({ check, onClose, devMap, policies, defaultPolicyId }) {
   const [cooldown, setCooldown] = useState(check?.cooldown_sec ?? 300);
   const [timeout, setTimeoutSec] = useState(check?.timeout_sec ?? 180);
   const [timeoutPolicy, setTimeoutPolicy] = useState(check?.timeout_policy || 'count');
+  // Only a script check runs a script, so only it has a mode; it starts sandboxed.
+  const [execMode, setExecMode] = useState(check?.execution_mode === 'elevated' ? 'elevated' : 'sandboxed');
+  const [sandboxNetNone, setSandboxNetNone] = useState(check?.config?.network === 'none');
+  const [constrainedLang, setConstrainedLang] = useState(!!check?.config?.constrained_language);
   const [enabled, setEnabled] = useState(check?.enabled ?? true);
   const [busy, setBusy] = useState(false);
   const ct = checkType(type);
@@ -640,9 +654,19 @@ function CheckEditor({ check, onClose, devMap, policies, defaultPolicyId }) {
   const save = async () => {
     if (overrideLocked || overrideSaveBlocked) return;
     setBusy(true);
-    const config = ct.server ? serverRuleConfig(type, ruleCfg) : {}; if (ct.cfg) config[ct.cfg] = cfgVal; if (type === 'script') config.shell = shell; if (type === 'macservice') config.state = serviceState;
+    const config = ct.server ? serverRuleConfig(type, ruleCfg) : {}; if (ct.cfg) config[ct.cfg] = cfgVal;
+    if (type === 'script') {
+      if (!scriptId) { toast.error(t('checks.pickScript')); setBusy(false); return; }
+      config.script_id = scriptId;
+      if (execMode === 'sandboxed') {
+        if (sandboxNetNone) config.network = 'none';
+        if (constrainedLang) config.constrained_language = true;
+      }
+    }
+    if (type === 'macservice') config.state = serviceState;
     const body = { type, name: name || ct.label, config, interval_sec: Number(interval), enabled,
-      failure_count: Number(failureCount), recovery_count: Number(recoveryCount), hysteresis: Number(hysteresis), cooldown_sec: Number(cooldown), timeout_sec: Number(timeout), timeout_policy: timeoutPolicy };
+      failure_count: Number(failureCount), recovery_count: Number(recoveryCount), hysteresis: Number(hysteresis), cooldown_sec: Number(cooldown), timeout_sec: Number(timeout), timeout_policy: timeoutPolicy,
+      execution_mode: type === 'script' ? execMode : 'sandboxed' };
     if (!ct.server && ct.dir !== 'state' && ct.dir !== 'script') { body.warn_threshold = Number(warn); body.err_threshold = Number(err); }
     try {
       if (check) { await api.updateCheck(check.id, body); await syncAttachments('check', check.id, initialAtts, atts); }
@@ -672,8 +696,28 @@ function CheckEditor({ check, onClose, devMap, policies, defaultPolicyId }) {
           <label className="flex items-start gap-2.5"><Toggle checked={!!ruleCfg.override_parent} onChange={(next) => setRuleCfg((prev) => ({ ...prev, override_parent: next }))} /><span className="text-[13px] text-ink">{t('rules.overrideParent')}</span></label>}
         {ct.server && canManageOverrides && saveTargetsFirst && <p className="text-[12px] text-muted">{t('rules.overrideSaveTargetsFirst')}</p>}
         {overrideLocked && <p className="text-[12px] text-muted">{t('rules.overrideRestricted')}</p>}
-        {type === 'script' && <Field label={t('deploy.shell')}><Select value={shell} onChange={(e) => setShell(e.target.value)}><option value="bash">bash</option><option value="sh">sh</option><option value="powershell">powershell</option><option value="cmd">cmd</option><option value="python">python</option></Select></Field>}
-        {ct.cfg && <Field label={ct.cfgLabel}>{ct.cfg === 'script' ? <CodeEditor value={cfgVal} onChange={setCfgVal} shell={shell} minHeight={120} /> : <Input value={cfgVal} onChange={(e) => setCfgVal(e.target.value)} placeholder={ct.cfgPh} className="mono" />}</Field>}
+        {type === 'script' && (
+          <Field label={t('check.cfg.script')}>
+            <Combobox value={scriptId} onChange={(id) => { setScriptId(id); const picked = pickable.find((x) => x.id === id); if (picked && picked.execution_mode === 'elevated') { setExecMode('elevated'); setSandboxNetNone(false); setConstrainedLang(false); } }} placeholder={t('tasks.chooseScript')} options={[...pickable.map((x) => ({ value: x.id, label: x.name })), ...(scriptId && !pickable.some((x) => x.id === scriptId) ? [{ value: scriptId, label: t('tasks.scriptHidden') }] : [])]} />
+            <p className="mt-1 text-[11.5px] text-muted">{t('checks.scriptHint')}</p>
+            {legacyScript && <p className="mt-1 text-[11.5px] text-warn" data-testid="check-legacy-script">{t('checks.scriptLegacy')}</p>}
+          </Field>
+        )}
+        {type === 'script' && <ExecutionModeField value={execMode} onChange={(m) => { setExecMode(m); if (m === 'elevated') { setSandboxNetNone(false); setConstrainedLang(false); } }} className="w-full max-w-sm" />}
+        {type === 'script' && execMode === 'sandboxed' && (
+          <div className="rounded-xl border border-line bg-elevated/30 p-3 space-y-2.5" data-testid="check-sandbox-options">
+            <div className="text-[12px] font-semibold text-ink">{t('execmode.sandboxOptions')}</div>
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <Toggle checked={sandboxNetNone} onChange={setSandboxNetNone} />
+              <span><span className="block text-[12.5px] text-ink">{t('execmode.checkNetworkNone')}</span><span className="block text-[11.5px] text-muted">{t('execmode.checkNetworkNoneHint')}</span></span>
+            </label>
+            <label className="flex items-start gap-2.5 cursor-pointer">
+              <Toggle checked={constrainedLang} onChange={setConstrainedLang} />
+              <span><span className="block text-[12.5px] text-ink">{t('execmode.checkConstrainedLang')}</span><span className="block text-[11.5px] text-muted">{t('execmode.checkConstrainedLangHint')}</span></span>
+            </label>
+          </div>
+        )}
+        {ct.cfg && <Field label={ct.cfgLabel}><Input value={cfgVal} onChange={(e) => setCfgVal(e.target.value)} placeholder={ct.cfgPh} className="mono" /></Field>}
         {type === 'macservice' && <Field label={t('check.service.state')}><Select value={serviceState} onChange={(e) => setServiceState(e.target.value)}><option value="running">{t('check.service.running')}</option><option value="loaded">{t('check.service.loaded')}</option></Select></Field>}
         {!ct.server && ct.dir !== 'state' && ct.dir !== 'script' && (
           <div className="grid grid-cols-3 gap-3">
@@ -863,7 +907,15 @@ function EditProposalReview({ id, onClose }) {
   const p = d?.proposal;
   const names = d?.names || {};
   const label = (key) => names[key] || key.slice(key.indexOf(':') + 1);
+  // The library script a task (script_id) or a script check (config.script_id)
+  // runs, by name and mode: an id does not tell a reviewer what would run.
+  const scripts = d?.scripts || {};
+  const scriptIn = (view) => view?.fields?.script_id || view?.fields?.config?.script_id || '';
+  const scriptLabel = (sid) => (scripts[sid] ? `${scripts[sid].name} · ${t(scripts[sid].execution_mode === 'elevated' ? 'execmode.elevated' : 'execmode.sandboxed')} (${sid})` : sid);
+  const newScript = d && !d.gone && scriptIn(d.proposed) !== scriptIn(d.current) ? scripts[scriptIn(d.proposed)] : null;
   const fieldValue = (key, v) => {
+    if (key === 'script_id' && v) return scriptLabel(v);
+    if (key === 'config' && scripts[v?.script_id]) return scriptLabel(v.script_id) + '\n' + editValue(v);
     if (key === 'trigger_check_ids' && Array.isArray(v)) {
       return v.length ? v.map((id) => (names['check:' + id] ? `${names['check:' + id]} (${id})` : id)).join('\n') : '—';
     }
@@ -909,6 +961,12 @@ function EditProposalReview({ id, onClose }) {
             </div>
           </div>
         ))}
+        {newScript && (
+          <div className="space-y-1.5" data-edit-script="">
+            <div className="flex items-center gap-2 text-[12px] font-semibold text-ink">{t('edits.script', { name: newScript.name })}<ExecutionModeBadge mode={newScript.execution_mode} size="sm" /></div>
+            {newScript.body ? <CodeBlock code={newScript.body} shell={newScript.shell} maxHeight={260} />
+              : <div className="text-[12px] text-faint">{t('edits.scriptNoCode')}</div>}
+          </div>)}
         {diff && <>
           {changeList(t('edits.attachAdded'), diff.attachments.added, label)}
           {changeList(t('edits.attachRemoved'), diff.attachments.removed, label)}
@@ -1025,7 +1083,24 @@ function TargetChips({ os, role }) {
 // and the script itself, in full. A task that runs on check failure runs
 // where its checks fail: the review names those checks, where each applies
 // (when checksById is supplied), and its limits.
-function TaskReview({ task, target, scriptName, checkNames, checksById, devMap, policies, checksLoading }) {
+// ReviewedScript is the code a task or script check runs, in full: it runs a
+// library script and nothing else, so what a person approves is that script's
+// name, state and code. Without scripts.view the code cannot be read, and the
+// review says so rather than showing a name alone.
+function ReviewedScript({ script, scriptId, fallbackName }) {
+  if (!script) {
+    return <ReviewRow label={t('review.script')}>{t('review.libraryScript', { name: fallbackName || scriptId || '—' })}<span className="ml-2 text-[11.5px] text-faint">{t('review.scriptUnreadable')}</span></ReviewRow>;
+  }
+  return (
+    <>
+      <ReviewRow label={t('review.script')}>{t('review.libraryScript', { name: script.name })}{script.pending && <span className="ml-2 text-[11.5px] text-warn">{t('review.scriptAwaiting')}</span>}</ReviewRow>
+      {script.pending && <p className="text-[12px] text-warn">{t('review.scriptApproveFirst')}</p>}
+      <CodeBlock code={script.body || ''} shell={script.shell} maxHeight={260} label={script.shell} />
+    </>
+  );
+}
+
+function TaskReview({ task, target, script, scriptName, checkNames, checksById, devMap, policies, checksLoading }) {
   const onFailure = task.schedule_kind === 'on_check_failure';
   const ids = task.trigger_check_ids || [];
   let failureTarget = t('tasks.whereChecksFail');
@@ -1055,18 +1130,23 @@ function TaskReview({ task, target, scriptName, checkNames, checksById, devMap, 
         <ReviewRow label={t('tasks.triggerMaxRuns')}>{task.trigger_max_runs || 3}</ReviewRow>
       </>}
       <ReviewRow label={t('review.timeout')}>{fmtDuration(task.timeout_sec || 600)}</ReviewRow>
+      <ReviewRow label={t('execmode.label')}><ExecutionModeBadge mode={task.execution_mode} />{task.script_id && <span className="ml-2 text-[11.5px] text-faint">{t('execmode.taskWithScript')}</span>}</ReviewRow>
+      <ExecutionModeNotice mode={task.execution_mode} />
       {task.proposed_by && <ReviewRow label={t('review.proposedByLabel')}>{task.proposed_by}</ReviewRow>}
       {task.script_id
-        ? <ReviewRow label={t('review.script')}>{t('review.libraryScript', { name: scriptName || task.script_id })}</ReviewRow>
+        ? <ReviewedScript script={script} scriptId={task.script_id} fallbackName={scriptName} />
         : <CodeBlock code={task.script || ''} shell={task.shell} maxHeight={260} label={task.shell} />}
     </div>
   );
 }
 
 // CheckReview shows what approving a check or server rule switches on.
-function CheckReview({ check, target }) {
+function CheckReview({ check, target, script }) {
   const ct = checkType(check.type);
-  const config = check.config && Object.keys(check.config).length ? JSON.stringify(check.config, null, 2) : '';
+  // A script check's config names its library script; the script is shown in
+  // full below, so the config shows only what is left (the sandbox options).
+  const shownConfig = check.type === 'script' && check.config ? Object.fromEntries(Object.entries(check.config).filter(([k]) => k !== 'script_id')) : check.config;
+  const config = shownConfig && Object.keys(shownConfig).length ? JSON.stringify(shownConfig, null, 2) : '';
   return (
     <div className="space-y-2">
       <ReviewRow label={t('review.type')}>{ct.label}</ReviewRow>
@@ -1076,6 +1156,11 @@ function CheckReview({ check, target }) {
       {!ct.server && <ReviewRow label={t('review.interval')}>{fmtInterval(check.interval_sec)}</ReviewRow>}
       {ct.server && check.config?.override_parent && <ReviewRow label={t('rules.overrideParent')}>{t('rules.overrideHelp')}</ReviewRow>}
       {!ct.server && <ReviewRow label={t('checks.timeouts')}>{t(check.timeout_policy === 'ignore' ? 'checks.timeoutIgnore' : 'checks.timeoutCount')}</ReviewRow>}
+      {check.type === 'script' && <ReviewRow label={t('execmode.label')}><ExecutionModeBadge mode={check.execution_mode} /></ReviewRow>}
+      {check.type === 'script' && <ExecutionModeNotice mode={check.execution_mode} />}
+      {check.type === 'script' && (check.config?.script_id
+        ? <ReviewedScript script={script} scriptId={check.config.script_id} />
+        : check.config?.script ? <CodeBlock code={check.config.script} shell={check.config.shell} maxHeight={260} label={check.config.shell} /> : null)}
       {config && <CodeBlock code={config} shell="json" maxHeight={200} label={t('review.config')} />}
     </div>
   );
@@ -1105,8 +1190,8 @@ function TasksScreen() {
     const sc = scriptMap[task.script_id];
     const attNames = (task.attachments || []).map((a) => a.name || (a.agent_id ? devMap[a.agent_id]?.hostname : '') || (a.policy_id ? polMap[a.policy_id]?.name : '') || '');
     const fields = [
-      task.name, task.schedule_kind, task.shell, task.timezone, task.proposed_by,
-      taskSchedule(task, checkNames), sc?.name || t('tasks.inline'),
+      task.name, task.schedule_kind, task.script_id ? sc?.shell : task.shell, task.timezone, task.proposed_by,
+      taskSchedule(task, checkNames), sc?.name || t(task.script_id ? 'tasks.scriptHidden' : 'tasks.inline'),
       task.schedule_kind === 'on_check_failure' ? t('tasks.whereChecksFail') : '',
       devMap[task.agent_id]?.hostname, polMap[task.policy_id]?.name, ...attNames,
     ];
@@ -1172,7 +1257,7 @@ function TasksScreen() {
                   <td className="px-4 py-3"><div className="flex items-center gap-2"><Icon name="tasks" size={15} className="text-muted" /><span className="text-[13px] text-ink font-medium">{task.name}</span>{awaitingReview(task) && <ProposalBadge />}</div></td>
                   <td className="px-3 py-3 hidden md:table-cell text-[12.5px] text-muted">{task.schedule_kind === 'on_check_failure' ? t('tasks.whereChecksFail') : <AppliesTo item={task} devMap={devMap} policies={policiesQ.data?.policies || []} />}</td>
                   <td className="px-3 py-3 text-[12.5px] text-muted flex items-center gap-1.5 flex-wrap"><Icon name={task.schedule_kind === 'on_check_failure' ? 'alert' : 'clock'} size={13} className="text-faint" />{taskSchedule(task, checkNames)}{task.timeout_sec && task.timeout_sec !== 600 && <span className="text-[11.5px] text-faint">· {t('jobs.timeoutValue', { duration: fmtDuration(task.timeout_sec) })}</span>}</td>
-                  <td className="px-3 py-3 hidden lg:table-cell text-[12px] text-faint">{sc?.name || t('tasks.inline')}</td>
+                  <td className="px-3 py-3 hidden lg:table-cell text-[12px] text-faint">{sc?.name || t(task.script_id ? 'tasks.scriptHidden' : 'tasks.inline')}</td>
                   <td className="px-3 py-3"><Toggle checked={task.enabled} onChange={() => (!task.enabled && awaitingReview(task) ? setReviewTask(task) : setConfirmToggleTask(task))} disabled={!can('tasks.manage')} /></td>
                   <td className="px-4 py-3 text-right">{can('tasks.manage') && <div className="flex items-center justify-end gap-1">{!awaitingReview(task) && task.schedule_kind !== 'on_check_failure' && <Button size="sm" variant="ghost" icon="play" onClick={() => askRun(task)}>{t('action.runNow')}</Button>}<Button size="sm" variant="ghost" icon="edit" onClick={() => setEditing(task)}>{t('action.edit')}</Button></div>}</td>
                 </tr>
@@ -1191,7 +1276,7 @@ function TasksScreen() {
         title={reviewTask && t('review.taskTitle', { name: reviewTask.name })} intro={t('review.taskIntro')}
         confirmLabel={t('review.approve')}
         onConfirm={async () => { setReviewBusy(true); try { await toggle(reviewTask); setReviewTask(null); } finally { setReviewBusy(false); } }}>
-        {reviewTask && <TaskReview task={reviewTask} target={devMap[reviewTask.agent_id]?.hostname || polMap[reviewTask.policy_id]?.name} scriptName={scriptMap[reviewTask.script_id]?.name} checkNames={checkNames} checksById={checksById} devMap={devMap} policies={policiesQ.data?.policies || []} checksLoading={checksQ.loading} />}
+        {reviewTask && <TaskReview task={reviewTask} target={devMap[reviewTask.agent_id]?.hostname || polMap[reviewTask.policy_id]?.name} script={scriptMap[reviewTask.script_id]} scriptName={scriptMap[reviewTask.script_id]?.name} checkNames={checkNames} checksById={checksById} devMap={devMap} policies={policiesQ.data?.policies || []} checksLoading={checksQ.loading} />}
       </ReviewModal>
       <ConfirmDialog open={!!confirmToggleTask} onClose={() => setConfirmToggleTask(null)} onConfirm={() => toggle(confirmToggleTask)}
         title={confirmToggleTask?.enabled ? t('tasks.disableTitle') : t('tasks.enableTitle')}
@@ -1244,6 +1329,10 @@ function TaskEditor({ task, onClose, devMap, policies, scripts, defaultPolicyId 
   // and one from before zones existed shows as the UTC it runs in.
   const [timezone, setTimezone] = useState(task ? scheduleZone(task.timezone) : browserTimezone());
   const [timeoutSec, setTimeoutSec] = useState(task?.timeout_sec ?? 600);
+  // New tasks run sandboxed. Picking a saved script takes that script's mode,
+  // so a task is not left lower than the script it runs (the less privileged of
+  // the two applies), nor offered higher than the script allows.
+  const [execMode, setExecMode] = useState(task?.execution_mode === 'elevated' ? 'elevated' : 'sandboxed');
   const [enabled, setEnabled] = useState(task?.enabled ?? true);
   // A task that runs on check failure: its checks and limits.
   const [triggerChecks, setTriggerChecks] = useState(task?.trigger_check_ids || []);
@@ -1261,19 +1350,20 @@ function TaskEditor({ task, onClose, devMap, policies, scripts, defaultPolicyId 
   // An AI proposal is switched on through its review in the list, which shows
   // its script in full. Edited here, it stays off.
   const pendingReview = awaitingReview(task);
-  // A task that carries its own script (an AI proposal, or one made through
-  // the API) has no saved script to pick. It keeps its script and shell unless
-  // a saved script replaces them; a save without them would empty it.
+  // A task runs a script from the library and nothing else. One from before
+  // that rule still holds script text of its own: it is shown, read-only, so
+  // the code can be saved to the library and picked, and it runs nothing until
+  // then.
   const inline = !scriptId && !!task?.script;
   const timeoutOk = jobTimeoutValid(timeoutSec);
 
   const save = async () => {
     if (kind === 'weekly' && (daysOfWeek === 0 || times.length === 0)) { toast.error(t('tasks.pickWeekday')); return; }
     if (onFailure && triggerChecks.length === 0) { toast.error(t('tasks.pickCheck')); return; }
+    if (!scriptId) { toast.error(t('tasks.pickScriptRequired')); return; }
     setBusy(true);
-    const sc = scripts.find((s) => s.id === scriptId);
     const cooldownSec = !cooldownEdited && task?.trigger_cooldown_sec ? task.trigger_cooldown_sec : cooldownNum * 60;
-    const body = { name: name || t('tasks.defaultName'), script_id: scriptId || undefined, shell: sc?.shell || (inline && task.shell) || 'bash', ...(inline ? { script: task.script } : {}), schedule_kind: kind, interval_sec: onFailure ? 0 : Number(intervalSec), run_at_minute: onFailure ? 0 : Number(minute), days_of_week: kind === 'weekly' ? daysOfWeek : 0, run_at_minutes: kind === 'weekly' ? times : [], timezone, enabled, timeout_sec: Number(timeoutSec),
+    const body = { name: name || t('tasks.defaultName'), script_id: scriptId, schedule_kind: kind, interval_sec: onFailure ? 0 : Number(intervalSec), run_at_minute: onFailure ? 0 : Number(minute), days_of_week: kind === 'weekly' ? daysOfWeek : 0, run_at_minutes: kind === 'weekly' ? times : [], timezone, enabled, timeout_sec: Number(timeoutSec), execution_mode: execMode,
       ...(onFailure ? { trigger_check_ids: triggerChecks, trigger_on_warning: onWarning, trigger_cooldown_sec: cooldownSec, trigger_max_runs: maxRunsNum } : { trigger_check_ids: [] }) };
     try {
       // A task that runs on check failure has no targets: when switching from
@@ -1302,9 +1392,12 @@ function TaskEditor({ task, onClose, devMap, policies, scripts, defaultPolicyId 
         <Field label={t('checks.name')}><Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('tasks.namePlaceholder')} /></Field>
         {!onFailure && <PolicyAttachmentActions kind="task" item={task} policyId={defaultPolicyId} onDone={onClose} />}
         {!onFailure && <Field label={t('checks.applyTo')}><AttachmentsField value={atts} onChange={setAtts} devMap={devMap} policies={policies} /></Field>}
-        <Field label={t('tasks.col.script')}><Combobox value={scriptId} onChange={setScriptId} placeholder={t('tasks.chooseScript')}
-          options={scripts.map((s) => ({ value: s.id, label: s.name }))} /></Field>
-        {inline && <CodeBlock code={task.script} shell={task.shell} maxHeight={180} label={task.shell} />}
+        <Field label={t('tasks.col.script')}><Combobox value={scriptId} onChange={(id) => { setScriptId(id); const s = scripts.find((x) => x.id === id); if (s) setExecMode(s.execution_mode === 'elevated' ? 'elevated' : 'sandboxed'); }} placeholder={t('tasks.chooseScript')}
+          options={[...scripts.map((s) => ({ value: s.id, label: s.name })), ...(scriptId && !scripts.some((s) => s.id === scriptId) ? [{ value: scriptId, label: t('tasks.scriptHidden') }] : [])]} /></Field>
+        {inline && <>
+          <p className="text-[11.5px] text-warn" data-testid="task-legacy-script">{t('tasks.scriptLegacy')}</p>
+          <CodeBlock code={task.script} shell={task.shell} maxHeight={180} label={task.shell} />
+        </>}
         <Field label={t('tasks.schedule')}>
           <div className="flex gap-1 p-0.5 bg-app rounded-lg border border-line2 w-fit mb-2">
             {['interval', 'daily', 'weekly', 'on_check_failure'].filter((v) => v !== 'on_check_failure' || !defaultPolicyId || task?.schedule_kind === v).map((v) => [v, t('tasks.kind.' + v)]).map(([v, l]) => <button key={v} onClick={() => setKind(v)} className={cx('h-7 px-3 rounded-md text-[12px] font-medium transition', kind === v ? 'bg-raised text-ink shadow-sm' : 'text-faint hover:text-muted')}>{l}</button>)}
@@ -1349,6 +1442,8 @@ function TaskEditor({ task, onClose, devMap, policies, scripts, defaultPolicyId 
         </>}
         {kind !== 'interval' && !onFailure && <Field label={t('schedule.timezone')} hint={t('schedule.timezoneHint')}><TimezoneSelect value={timezone} onChange={setTimezone} /></Field>}
         <JobTimeoutField value={timeoutSec} onChange={setTimeoutSec} />
+        <ExecutionModeField value={execMode} onChange={setExecMode} className="w-full max-w-sm" />
+        {scriptId && <div className="text-[11.5px] text-faint -mt-2">{execMode === 'elevated' && scripts.find((s) => s.id === scriptId)?.execution_mode !== 'elevated' ? <span className="text-warn">{t('execmode.taskScriptSandboxed')}</span> : t('execmode.taskWithScript')}</div>}
         <label className="flex items-center gap-2.5"><Toggle checked={enabled} onChange={setEnabled} disabled={pendingReview} /><span className="text-[13px] text-ink">{t('checks.enabledLabel')}</span>{pendingReview && <ProposalBadge />}</label>
       </div>
       <div className="px-5 py-3.5 border-t border-line flex items-center gap-2">{task && can('tasks.manage') && <Button variant="danger" icon="trash" onClick={del}>{t('action.delete')}</Button>}<div className="flex-1" /><Button variant="ghost" onClick={onClose}>{t('action.cancel')}</Button><Button variant="primary" loading={busy} disabled={!timeoutOk || !limitsOk} onClick={save}>{task ? t('tasks.save') : t('tasks.create')}</Button></div>

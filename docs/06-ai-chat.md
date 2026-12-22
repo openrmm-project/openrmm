@@ -73,10 +73,10 @@ server (`11-mcp`).
 | `query_device` | `devices.view` | **device query** | One of the agent's built-in read-only queries on one device (processes, services, events, disk, network, system, software). Runs at once when the role holds `ai.autonomy.query` (MCP: `mcp.autonomy.query`) and autonomy is not paused; otherwise it creates a request for approval — see [23-ai-autonomy](23-ai-autonomy.md) |
 | `list_preapproved_actions` | `scripts.view` | read | Library scripts released for the AI, their declared parameters, and whether this conversation may run them without approval |
 | `run_preapproved_action` | `jobs.create` | **pre-approved** | Run a released library script on one device with values for its declared parameters. Runs at once when the role holds `ai.autonomy.run` (MCP: `mcp.autonomy.run`); otherwise it creates a request for approval — see [23-ai-autonomy](23-ai-autonomy.md) |
-| `propose_script` | `jobs.create` | **write (gated)** | Create a job in `awaiting_approval` — never executes |
+| `propose_script` | `jobs.create` | **write (gated)** | Create a job in `awaiting_approval` — never executes. `execution_mode` is `sandboxed` unless the proposal asks for `elevated`, which the approver sees highlighted ([26](26-script-privilege-separation.md)) |
 | `propose_bulk_deploy` | `jobs.create` | **write (gated)** | Mass deployment: one script across many devices, **split into one approval-gated batch per company** — never executes, never spans companies |
-| `propose_task` | `tasks.manage` | **write (gated)** | Create a scheduled task **disabled** and stamped `proposed_by` — the scheduler selects `WHERE enabled`, so it never runs until a person enables it. With `schedule_kind` `on_check_failure` and `trigger_check_ids` it proposes a [task that runs on check failure](10-monitoring-policies.md#run-on-check-failure): no `agent_id` or `policy_id`, `checks.view`, and every check must be one the user may change; `propose_policy` cannot carry one |
-| `propose_check` | `checks.manage` | **write (gated)** | Same, for a monitoring check or a server alert rule ([24-alert-rules](24-alert-rules.md)) |
+| `propose_task` | `tasks.manage` | **write (gated)** | Create a scheduled task **disabled** and stamped `proposed_by` — the scheduler selects `WHERE enabled`, so it never runs until a person enables it. The task runs a **library script** (`script_id`, from `list_scripts`; a script the AI wants to add goes through `propose_library_script` first) and carries no script text of its own. With `schedule_kind` `on_check_failure` and `trigger_check_ids` it proposes a [task that runs on check failure](10-monitoring-policies.md#run-on-check-failure): no `agent_id` or `policy_id`, `checks.view`, and every check must be one the user may change; `propose_policy` cannot carry one |
+| `propose_check` | `checks.manage` | **write (gated)** | Same, for a monitoring check or a server alert rule ([24-alert-rules](24-alert-rules.md)). A `script` check names a library script in `config.script_id`, as a task does |
 | `propose_policy` | `policies.manage` | **write (gated)** | A whole policy in one call — scopes (narrowed by OS and role, or global), devices left out, tasks (`tasks.manage`) and checks (`checks.manage`) — **switched off**; a person reviews all of it and activates it in Policies ([10-monitoring-policies](10-monitoring-policies.md#policies-proposed-by-ai-chat-and-mcp)). Unrestricted admins only |
 | `list_patch_policies` | `patches.policies.manage` | read | Patch policies, whether each is switched on and whether it is an AI proposal awaiting review |
 | `propose_patch_policy` | `patches.policies.manage` | **write (gated)** | A patch policy (auto-approval, exclusions, window, reboot, scopes) **switched off** until a person activates it in Patches ▸ Policies ([16-patch-management](16-patch-management.md#patch-policies-proposed-by-ai-chat-and-mcp)). Unrestricted admins only |
@@ -154,7 +154,12 @@ row in `edit_proposals`; the object does not change.
 - **Reviewed where the object lives.** Scripts, Checks, Scheduled tasks,
   Policies and Patches ▸ Policies list the edits waiting for them. The review
   shows each changed field before and after, and the attachments, assignments
-  and exclusions added or removed, with names.
+  and exclusions added or removed, with names. An edit that gives a task or a
+  check another library script shows that script's name, execution mode and, to
+  readers with `scripts.view`, its code.
+- **Never more rights.** An edit can lower an execution mode, not raise it, and
+  it cannot give a task or a check a script that would make it run elevated when
+  it did not. A person makes that change on the object's own screen.
 - **Decided as the person.** Applying or rejecting requires management
   permission over the whole object. The server accepts one decision at a
   time. Applying uses the same validation as a manual edit. Its changes,

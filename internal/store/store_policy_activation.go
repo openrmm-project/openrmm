@@ -205,6 +205,12 @@ func policyReview(ctx context.Context, q dbQuerier, id string, lock bool) (*mode
 			return nil, err
 		}
 	}
+	// The library scripts they run, whole. A script is not locked with the rest:
+	// editing one changes its content hash, which is in the fingerprint, so an
+	// edit after the review is read is refused as stale like any other change.
+	if review.Scripts, err = scriptsByID(ctx, q, models.ReferencedScriptIDs(review.Tasks, review.CheckFailureTasks, review.Checks)); err != nil {
+		return nil, err
+	}
 	if review.Exclusions, err = listExclusions(ctx, q, false, id); err != nil {
 		return nil, err
 	}
@@ -216,9 +222,16 @@ func policyReview(ctx context.Context, q dbQuerier, id string, lock bool) (*mode
 // is a policy decision; approving an AI-proposed task or check inside it is a
 // task or check decision, and the activation makes it only for a caller who
 // could make it alone. Checked against the locked review, not an earlier read.
+//
+// ReadScripts is scripts.view: the review seals the code its tasks and checks
+// run, and nobody switches on code they cannot read.
 type ActivationRights struct {
-	ApproveTasks, ApproveChecks bool
+	ApproveTasks, ApproveChecks, ReadScripts bool
 }
+
+// ErrActivationNeedsScripts refuses an activation by someone who cannot read
+// the library scripts the policy puts on a schedule.
+var ErrActivationNeedsScripts = errors.New("activating this policy needs the scripts.view permission to review the scripts it runs")
 
 // ErrApprovalNotPermitted refuses an activation that would approve proposals
 // the caller has no permission to approve.
@@ -252,8 +265,16 @@ func (s *Store) ActivatePolicy(ctx context.Context, id, actor, fingerprint strin
 	if fingerprint == "" || review.Fingerprint != fingerprint {
 		return nil, ErrReviewStale
 	}
+	if len(review.Scripts) > 0 && !rights.ReadScripts {
+		return nil, ErrActivationNeedsScripts
+	}
 	if (review.PendingTasks > 0 && !rights.ApproveTasks) || (review.PendingChecks > 0 && !rights.ApproveChecks) {
 		return nil, ErrApprovalNotPermitted
+	}
+	// A task or check that runs a script nobody has reviewed cannot be put on a
+	// schedule: approve the script first, then activate.
+	if review.PendingScripts > 0 {
+		return nil, ErrScriptPending
 	}
 	out := &PolicyActivation{ApprovedPolicy: review.Policy.Pending}
 	// Only the proposals attached here and nowhere else: a proposal takes one

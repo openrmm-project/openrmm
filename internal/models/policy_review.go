@@ -25,10 +25,46 @@ type PolicyReview struct {
 	Tasks             []Task             `json:"tasks"`
 	Checks            []Check            `json:"checks"`
 	CheckFailureTasks []Task             `json:"check_failure_tasks,omitempty"`
-	Exclusions        []PolicyExclusion  `json:"exclusions"`
-	PendingTasks      int                `json:"pending_tasks"`
-	PendingChecks     int                `json:"pending_checks"`
-	Fingerprint       string             `json:"fingerprint"`
+	// Scripts are the library scripts those tasks and checks run, in full: what
+	// the person activating the policy is agreeing to put on a schedule is the
+	// code, not only its name. PendingScripts counts those nobody has reviewed;
+	// while there are any, the policy cannot be switched on.
+	Scripts        []Script          `json:"scripts"`
+	Exclusions     []PolicyExclusion `json:"exclusions"`
+	PendingTasks   int               `json:"pending_tasks"`
+	PendingChecks  int               `json:"pending_checks"`
+	PendingScripts int               `json:"pending_scripts"`
+	Fingerprint    string            `json:"fingerprint"`
+}
+
+// LimitScripts leaves in the review only the library scripts the caller may
+// read: those run by a task or check the review still shows, that are not
+// hidden from the caller (scoped), and none at all without scripts.view
+// (mayRead). It runs after the other sections were cut to what the caller may
+// see. A review that no longer shows all the code it seals loses its
+// fingerprint, so it cannot be used to activate; the pending count is of the
+// scripts shown, so it says nothing about the others.
+func (r *PolicyReview) LimitScripts(mayRead, scoped bool) {
+	shown := map[string]bool{}
+	if mayRead {
+		for _, id := range ReferencedScriptIDs(r.Tasks, r.CheckFailureTasks, r.Checks) {
+			shown[id] = true
+		}
+	}
+	kept := make([]Script, 0, len(r.Scripts))
+	r.PendingScripts = 0
+	for i := range r.Scripts {
+		sc := &r.Scripts[i]
+		if !shown[sc.ID] || !ScriptVisibleTo(sc, scoped) {
+			r.Fingerprint = ""
+			continue
+		}
+		if ScriptAwaitingReview(sc) {
+			r.PendingScripts++
+		}
+		kept = append(kept, *sc)
+	}
+	r.Scripts = kept
 }
 
 // PatchPolicyReview is the same for a patch policy: its settings and the scopes
@@ -42,10 +78,11 @@ type PatchPolicyReview struct {
 
 // Seal computes the review's counts and fingerprint from its content.
 func (r *PolicyReview) Seal() {
-	r.PendingTasks, r.PendingChecks = 0, 0
+	r.PendingTasks, r.PendingChecks, r.PendingScripts = 0, 0, 0
 	type task struct {
 		ID, Name, Shell, Script, ScheduleKind, Timezone, ProposedBy, ApprovedBy string
 		ScriptID                                                                string
+		ExecutionMode                                                           string
 		IntervalSec, RunAtMinute, DaysOfWeek, TimeoutSec                        int
 		RunAtMinutes                                                            []int
 		Enabled                                                                 bool
@@ -59,6 +96,7 @@ func (r *PolicyReview) Seal() {
 		Hysteresis                             float64
 		CooldownSec, TimeoutSec                int
 		TimeoutPolicy                          string
+		ExecutionMode                          string
 		Enabled                                bool
 	}
 	tasks := make([]task, 0, len(r.Tasks))
@@ -71,7 +109,7 @@ func (r *PolicyReview) Seal() {
 			scriptID = *t.ScriptID
 		}
 		tasks = append(tasks, task{t.ID, t.Name, t.Shell, t.Script, t.ScheduleKind, t.Timezone, t.ProposedBy, t.ApprovedBy,
-			scriptID, t.IntervalSec, t.RunAtMinute, t.DaysOfWeek, t.TimeoutSec, slices.Clone(t.RunAtMinutes), t.Enabled})
+			scriptID, t.ExecutionMode, t.IntervalSec, t.RunAtMinute, t.DaysOfWeek, t.TimeoutSec, slices.Clone(t.RunAtMinutes), t.Enabled})
 	}
 	checks := make([]check, 0, len(r.Checks))
 	for _, c := range r.Checks {
@@ -80,11 +118,11 @@ func (r *PolicyReview) Seal() {
 		}
 		checks = append(checks, check{c.ID, c.Type, c.Name, c.ProposedBy, c.ApprovedBy, canonicalJSON(c.Config),
 			threshold(c.WarnThreshold), threshold(c.ErrThreshold), c.IntervalSec, c.FailureCount,
-			c.RecoveryCount, c.Hysteresis, c.CooldownSec, c.TimeoutSec, c.TimeoutPolicy, c.Enabled})
+			c.RecoveryCount, c.Hysteresis, c.CooldownSec, c.TimeoutSec, c.TimeoutPolicy, c.ExecutionMode, c.Enabled})
 	}
 	type checkFailureTask struct {
 		ID, Name, Shell, Script, ProposedBy, ApprovedBy string
-		ScriptID                                        string
+		ScriptID, ExecutionMode                         string
 		TriggerCheckIDs                                 []string
 		TriggerOnWarning                                bool
 		TriggerCooldownSec, TriggerMaxRuns, TimeoutSec  int
@@ -99,8 +137,19 @@ func (r *PolicyReview) Seal() {
 		triggers := slices.Clone(t.TriggerCheckIDs)
 		sort.Strings(triggers)
 		cfTasks = append(cfTasks, checkFailureTask{t.ID, t.Name, t.Shell, t.Script, t.ProposedBy, t.ApprovedBy,
-			scriptID, triggers, t.TriggerOnWarning, t.TriggerCooldownSec, t.TriggerMaxRuns, t.TimeoutSec, t.Enabled})
+			scriptID, t.ExecutionMode, triggers, t.TriggerOnWarning, t.TriggerCooldownSec, t.TriggerMaxRuns, t.TimeoutSec, t.Enabled})
 	}
+	type libraryScript struct {
+		ID, Shell, ExecutionMode, ContentHash, ProposedBy, ApprovedBy string
+	}
+	scripts := make([]libraryScript, 0, len(r.Scripts))
+	for _, sc := range r.Scripts {
+		if ScriptAwaitingReview(&sc) {
+			r.PendingScripts++
+		}
+		scripts = append(scripts, libraryScript{sc.ID, sc.Shell, sc.ExecutionMode, sc.ContentHashNow(), sc.ProposedBy, sc.ApprovedBy})
+	}
+	sort.Slice(scripts, func(i, j int) bool { return scripts[i].ID < scripts[j].ID })
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].ID < tasks[j].ID })
 	sort.Slice(checks, func(i, j int) bool { return checks[i].ID < checks[j].ID })
 	sort.Slice(cfTasks, func(i, j int) bool { return cfTasks[i].ID < cfTasks[j].ID })
@@ -112,8 +161,9 @@ func (r *PolicyReview) Seal() {
 		Tasks                                         []task
 		Checks                                        []check
 		CheckFailureTasks                             []checkFailureTask
+		Scripts                                       []libraryScript
 		Excluded                                      []string
-	}{p.ID, p.Name, p.Description, p.ProposedBy, p.ApprovedBy, p.Enabled, policyScopes(r.Assignments), tasks, checks, cfTasks, excludedAgents(r.Exclusions)})
+	}{p.ID, p.Name, p.Description, p.ProposedBy, p.ApprovedBy, p.Enabled, policyScopes(r.Assignments), tasks, checks, cfTasks, scripts, excludedAgents(r.Exclusions)})
 }
 
 // Seal computes the patch policy review's fingerprint from its content.

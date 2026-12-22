@@ -257,6 +257,10 @@ func (s *Server) reviewPolicy(w http.ResponseWriter, r *http.Request) {
 		}
 		review.Fingerprint = ""
 	}
+	// Last, over the sections as this caller sees them: the code of a library
+	// script needs scripts.view, as it does in the library itself, and a script
+	// hidden from users restricted to a scope stays out of what they are shown.
+	review.LimitScripts(hasPermission(r, models.PermScriptsView), s.scopeUserID(r) != "")
 	writeJSON(w, http.StatusOK, review)
 }
 
@@ -280,14 +284,16 @@ func (s *Server) activatePolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Nobody switches on what they cannot read: the review a fingerprint seals
-	// shows the policy's tasks and checks in full.
+	// shows the policy's tasks and checks in full, and the code of the library
+	// scripts they run (ActivationRights.ReadScripts).
 	if !hasPermission(r, models.PermTasksView) || !hasPermission(r, models.PermChecksView) {
 		writeErr(w, http.StatusForbidden, "activating a policy needs the tasks.view and checks.view permissions to review what it switches on")
 		return
 	}
 	out, err := s.store.ActivatePolicy(r.Context(), id, actorOf(r), in.Fingerprint, store.ActivationRights{
-		ApproveTasks: hasPermission(r, models.PermTasksManage), ApproveChecks: hasPermission(r, models.PermChecksManage)})
-	if errors.Is(err, store.ErrApprovalNotPermitted) {
+		ApproveTasks: hasPermission(r, models.PermTasksManage), ApproveChecks: hasPermission(r, models.PermChecksManage),
+		ReadScripts: hasPermission(r, models.PermScriptsView)})
+	if errors.Is(err, store.ErrApprovalNotPermitted) || errors.Is(err, store.ErrActivationNeedsScripts) {
 		writeErr(w, http.StatusForbidden, err.Error())
 		return
 	}

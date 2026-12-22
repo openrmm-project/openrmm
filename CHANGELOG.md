@@ -8,6 +8,90 @@ tag.
 
 ### Added
 
+- **Hybrid script privilege separation, OS-native sandboxing, local endpoint
+  policies, and offline Ed25519 script signing (`0.15.0`, issue
+  [#349](https://github.com/openrmm-project/openrmm/issues/349)).**
+  - **Execution modes (`sandboxed` vs. `elevated`) and resource containment:**
+    library scripts, scheduled tasks, script checks, and jobs carry an explicit
+    `execution_mode` (migrations `052_execution_mode.sql`). Newly created items
+    default to `sandboxed`, while pre-0.15 rows stay `elevated` on upgrade so
+    existing automation does not break. Tasks referencing a library script run
+    at the least-privileged mode of the two, and AI edit proposals may only
+    lower privileges (never raise `sandboxed` to `elevated`). Every script run
+    is bounded in processes, memory, and lifetime (Linux cgroup v2 `pids.max` +
+    `memory.max` + `memory.oom.group=1` + `memory.swap.max=0`, Windows Job
+    Objects with `ActiveProcessLimit` + `JobMemoryLimit` + `KILL_ON_JOB_CLOSE`,
+    and Unix process groups + `setrlimit`). An optional CPU cap
+    (`RMM_SCRIPT_MAX_CPU_PERCENT`, off by default) uses `cpu.max` on Linux and a
+    hard CPU rate on the Windows Job Object.
+  - **Version hold for older agents:** a `sandboxed` job for a device whose
+    agent is below `0.15.0` is not failed and not sent, so an outdated or
+    downgraded endpoint can never run it with full privileges. The job waits as
+    `pending`, carries `requires_agent_version`, and the console shows a message
+    to update the agent; it is sent once the device reports `0.15.0` or later.
+    Bulk batches run on the up-to-date devices and wait on the others.
+    Autonomous AI runs and script checks, which cannot wait, are refused with the
+    same message. `elevated` workloads continue to run on older agents during
+    rollout.
+  - **OS-native sandboxed workers:** `sandboxed` scripts execute in an
+    unprivileged worker on Linux (a UID of its own for each run,
+    `PR_SET_NO_NEW_PRIVS`, isolated `0700` per-job temp dir, sanitized env
+    stripping `RMM_*`, hardened `0700` `/etc/rmm-agent`, orphan termination on
+    exit, opt-in `network: "none"` via `CLONE_NEWNET`, an explicit and verified
+    drop of every capability, and an opt-in read-only root filesystem
+    (`sandbox_readonly_root` in `policy.json`, a private mount namespace in which
+    only the run's own directory is writable)), an unprivileged
+    worker on macOS/BSD (a UID of its own for each run, hardened `0711`
+    `/etc/rmm-agent` with `0600` state files, orphan cleanup), and a
+    `CreateRestrictedToken` + Low Integrity (`S-1-16-4096`) + per-job SID +
+    `JOB_OBJECT_UILIMIT_ALL` worker on Windows (denying reads/writes on
+    `C:\ProgramData\rmm-agent` and supporting opt-in PowerShell
+    `ConstrainedLanguageMode` set as the first statement of the script).
+  - **Endpoint-enforced local policy (`policy.json`) and offline Ed25519 script
+    signing:** agents honor an administrator-managed `policy.json` (or
+    `-policy-file` / `RMM_POLICY_FILE`, failing closed on bad permissions,
+    symlinks, unknown fields, or malformed keys) with `full`, `sandbox_only`,
+    `signed_elevated_only`, and `read_only` modes, `allow_adhoc_scripts`,
+    mandatory sandbox isolation overrides, and interactive terminal refusal on
+    non-`full` policies. `rmm-sign` gains `-gen-script-key`,
+    `-print-script-public-key`, `-sign-script`, and `-verify-script` using
+    domain-separated `rmm-script-ed25519-v1` signatures over canonical payloads
+    (binding shell, execution mode, body, parameter schemas, and declared
+    variable names, which the agent enforces locally). Added
+    `GET /api/scripts/{id}/signing-payload`, `PUT /api/scripts/{id}/signature`,
+    and `DELETE /api/scripts/{id}/signature` (migration
+    `053_script_signatures.sql`), console UI for execution modes, check sandbox
+    options, and offline script signing across all 9 locales, and documentation
+    in [`docs/26-script-privilege-separation.md`](docs/26-script-privilege-separation.md).
+  - **The endpoint policy also covers file transfer and, in `read_only`, patch
+    installation and reboot.** A file-transfer session follows the same rule as
+    the interactive terminal: only a `full` policy allows it (a remote-desktop
+    session still opens, without file transfer). `read_only` now also refuses
+    patch installation (the job reports every package as failed, with the
+    reason) and reboot (logged on the device; a reboot has no reply). Patch
+    scans stay allowed in every mode.
+  - **Putting the local policy file in place on Windows.**
+    [`scripts/set-local-policy.ps1`](scripts/set-local-policy.ps1) writes
+    `policy.json` with the owner and permissions the agent requires (owner
+    SYSTEM, Administrators or TrustedInstaller; no other write entry), as UTF-8
+    without a byte order mark and replaced in one step, and refuses an unknown
+    mode, a malformed key or a directory ordinary users can write to before
+    writing. It suits Intune and Group Policy
+    startup scripts and machines that do not have the agent yet. The installer now
+    warns when an existing `policy.json` is one the agent would refuse, and the
+    guide ([`docs/26`](docs/26-script-privilege-separation.md#putting-the-file-in-place))
+    says what to do with Group Policy Preferences (action *Update*, not
+    *Replace*), why a file must be copied rather than moved, and how to read the
+    effective policy from the device's inventory.
+  - **The endpoint can turn the native remote desktop off.** With
+    `allow_remote_desktop: false` in `policy.json` (or
+    `set-local-policy.ps1 -DisallowRemoteDesktop`) the device refuses sessions
+    that show and control the desktop and tells the technician why. The default
+    stays on, under every execution policy.
+  - **Reinstalling the agent keeps the endpoint's own policy options.** Both
+    installers carry `-policy-file` and `-script-signing-public-key` over from the
+    existing service.
+
 - **The macOS agents are signed as `io.openrmm.agent`, so an MDM can grant them
   Full Disk Access.** Go's linker left the Intel agent unsigned and signed the
   Apple Silicon one ad hoc as `a.out`, an identifier every Go binary shares.
@@ -36,6 +120,42 @@ tag.
 
 ### Changed
 
+- **`sh` and `bash` scripts are passed to the shell as a file, not on its command
+  line ([#349](https://github.com/openrmm-project/openrmm/issues/349)).** Every
+  local user can read a command line. The file is readable by the script's own
+  account only and is removed when the script ends. In such a script `$0` is now
+  the path of that file.
+- **Cancelling a job that was approved but not sent yet is final.** The job ends
+  as failed with "canceled before it was sent to the device" and is not sent when
+  the device connects later.
+- **Activating a policy that runs library scripts also takes `scripts.view`**, as
+  the review shows their code.
+- **Tasks and script checks run library scripts only
+  ([#349](https://github.com/openrmm-project/openrmm/issues/349)).** A task
+  names its script with `script_id` and a script check with
+  `config.script_id`; neither carries shell or script text of its own any more.
+  The API, AI Chat and MCP refuse script text with a message that points to the
+  library, and the console picks a script instead of editing code in the form.
+  The library is where a script is reviewed, signed, released for the AI and
+  given its execution mode, so what runs on a schedule is now that same
+  reviewed object everywhere. The scheduler reads the script when it
+  dispatches (editing the script changes its next run; a script check runs at
+  the less privileged of the check's and the script's mode); the approval
+  dialogs and the policy activation review show the script's code in full; a
+  script an AI proposed cannot be switched onto a task, check or policy before
+  it is approved; and a script a task or check still runs cannot be deleted
+  (409, naming them). A script check cannot use a script that declares script
+  variables, since a check sends none to the device. **On upgrade, migration
+  `054` turns every task and script check that carried code of its own into a
+  library script** (categories *Converted from tasks* and *Converted from
+  checks*): same shell, code, execution mode and review state, nothing released
+  for the AI, one audit entry each, so existing automation keeps running. The
+  library is global while tasks and checks are scoped, so those scripts start
+  **hidden from users restricted to a scope of clients**: they do not list,
+  open, run or pick them, and the tasks and checks they already manage keep
+  running them. An unrestricted administrator shows a script to everyone from
+  its *Who sees this script* panel (`PUT /api/scripts/{id}/visibility`,
+  audited), after checking that it holds no secrets.
 - **The console image is built on nginx 1.30.9 (Alpine 3.24).** Its previous
   base, `nginx:1.29-alpine`, is no longer rebuilt upstream; 1.30 is the
   current stable line. Builds from source (`deploy/docker-compose.prod.yml`),
@@ -102,6 +222,25 @@ tag.
   cross, as the create-user form does. Editing a user's email address also
   checks a new address before saving it
   ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+
+### Upgrade notes
+
+- Runs migrations `052_execution_mode`, `053_script_signatures` and
+  `054_library_only_scripts`. Existing scripts, tasks, and script checks remain
+  `elevated`.
+- Tasks and script checks that carried their own code now run a library script
+  made from it (migration `054`), so nothing stops. Find them in the categories
+  *Converted from tasks* and *Converted from checks*. They are hidden from users
+  restricted to a scope of clients until you show them (script editor, *Who sees
+  this script*); read each one for passwords or keys before you do. API clients
+  that create tasks or script checks must send `script_id` instead of `shell` and
+  `script`.
+- Update agents to `0.15.0` (they self-update from `/dl/`). Until a device is
+  updated, a `sandboxed` job for it waits instead of running with full rights,
+  and the console says so; `elevated` jobs are unaffected.
+- On Linux and macOS each `sandboxed` run drops to a UID of its own, so there is
+  no account to create. Set `RMM_SANDBOX_USER` only if you want every run on a
+  device to share one named account.
 
 ## [0.14.2] - 2026-12-16
 

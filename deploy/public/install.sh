@@ -385,6 +385,15 @@ assert_safe_ancestors "$STATE_DIR_REAL"
 # including a directory somebody pre-created to sit in the agent's path.
 chown 0 "$DEST_DIR_REAL" 2>/dev/null || true
 chmod 755 "$DEST_DIR_REAL" 2>/dev/null || true
+chown 0 "$STATE_DIR_REAL" 2>/dev/null || true
+# Deny sandboxed workers and local users read/list access to the agent's
+# credentials and outboxes. macOS keeps execute-only (711) so the console
+# user's remote-desktop LaunchAgent can traverse to its own 0600 session file.
+if [ "$OS" = "darwin" ]; then
+  chmod 711 "$STATE_DIR_REAL" 2>/dev/null || true
+else
+  chmod 700 "$STATE_DIR_REAL" 2>/dev/null || true
+fi
 assert_root_owned "$DEST_DIR_REAL"
 assert_root_owned "$STATE_DIR_REAL"
 [ ! -e "$BACKUP" ] || { echo "error: unresolved installer backup exists at $BACKUP"; exit 1; }
@@ -409,6 +418,60 @@ previous_server() {
   # SIGPIPE would fail the assignment that calls this, and set -e with it.
   tr '<>"\047 \t' '\n' < "$SERVICE_PATH" |
     awk 'NF && $0 != "string" && $0 != "/string" { if (prev == "-server" && !found) { print; found = 1 } prev = $0 }'
+}
+
+# service_option <flag>: the value the installed service passes for one of the
+# agent's options, or nothing when it does not pass it. launchd keeps each
+# argument in a <string> of its own, systemd and the older init systems between
+# double quotes, OpenRC as plain words.
+service_option() {
+  awk -v flag="$1" '
+    { text = text $0 "\n" }
+    END {
+      count = split(text, parts, "</string>")
+      for (i = 1; i < count; i++) {
+        value = parts[i]
+        sub(/^.*<string>/, "", value)
+        if (i > 1 && before == flag) {
+          gsub(/&lt;/, "<", value); gsub(/&gt;/, ">", value)
+          gsub(/&(quot|#34);/, "\"", value); gsub(/&(apos|#39);/, "\047", value)
+          gsub(/&amp;/, "\\&", value)
+          print value; exit
+        }
+        before = value
+      }
+      at = index(text, "\"" flag "\" \"")
+      if (at) {
+        value = substr(text, at + length(flag) + 4)
+        sub(/".*$/, "", value)
+        print value; exit
+      }
+      count = split(text, parts, /[ \t\n"]+/)
+      for (i = 1; i < count; i++) if (parts[i] == flag) { print parts[i + 1]; exit }
+    }' "$SERVICE_PATH"
+}
+
+# The local policy and the script signing keys are the endpoint administrator's
+# (docs/26), not this command's. When they are given as options of the service
+# they live only in its definition, which this installer replaces: it reads them
+# first and writes them back. Dropping them without a word would leave the
+# endpoint accepting what its administrator had refused.
+KEPT_OPTIONS=(); KEPT_OPTION_COUNT=0
+keep_local_policy_options() {
+  detect_service_config || return 0
+  for flag in -policy-file -script-signing-public-key; do
+    grep -q -e "$flag" "$SERVICE_PATH" || continue
+    value="$(service_option "$flag")"
+    case "$value" in
+      ""|-*|*\"*|*\\*)
+        echo "error: the installed service sets $flag in a form this installer cannot read, in"
+        echo "       $SERVICE_PATH. Nothing was changed. Write it there as \"$flag\" \"value\","
+        echo "       or remove it, then run this command again."
+        exit 1;;
+    esac
+    KEPT_OPTIONS+=("$flag" "$value"); KEPT_OPTION_COUNT=$((KEPT_OPTION_COUNT + 1))
+    echo "Keeping this computer's own $flag setting."
+  done
 }
 
 # What the agent said while this installer waited, so a failed install names its
@@ -442,6 +505,8 @@ if [ "$RESET_IDENTITY" != "1" ] && [ -f "$STATE" ]; then
     exit 1
   fi
 fi
+
+keep_local_policy_options
 
 echo "Downloading and verifying ${BIN}..."
 curl -fsSL "${SERVER}/dl/${BIN}" -o "$CANDIDATE"
@@ -601,6 +666,8 @@ if [ -n "$MIGRATE_FROM" ] && [ "$SERVICE_EXISTED" = "1" ]; then
     { echo "error: could not remove the previous service definition"; exit 1; }
 fi
 install_args=(-server "${WS}/ws/agent" -state "$STATE" -health-file "$HEALTH" "${security_args[@]}")
+# Counted: bash 3.2, macOS's, treats an empty array as unset under set -u.
+[ "$KEPT_OPTION_COUNT" = "0" ] || install_args+=("${KEPT_OPTIONS[@]}")
 "$DEST" "${install_args[@]}" -action install
 AGENT_STARTED="$(date +%s)"
 [ ! -f "${DEST_DIR}/agent.log" ] || LOG_START="$(wc -c < "${DEST_DIR}/agent.log" | tr -d ' ')"

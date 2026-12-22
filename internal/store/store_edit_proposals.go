@@ -118,6 +118,80 @@ func (s *Store) EditTarget(ctx context.Context, kind, id string) (*EditTarget, e
 	return t, nil
 }
 
+// ErrEditRaisesMode refuses an edit proposal that would give a task or check
+// more rights than it has now.
+var ErrEditRaisesMode = errors.New("it runs sandboxed now and the proposed script runs elevated: a proposal may lower what something runs with, never raise it, so choosing this script is done by hand")
+
+// EditScripts is which library script a task or check runs before and after an
+// edit, and the mode its runs have each time: the lower of its own and the
+// script's, as when it runs.
+type EditScripts struct {
+	CurrentID, ProposedID     string
+	CurrentMode, ProposedMode string
+}
+
+// Swaps reports an edit that points the task or check at another script.
+func (e EditScripts) Swaps() bool { return e.ProposedID != e.CurrentID }
+
+// RaisesMode reports a swap that would turn sandboxed runs into elevated ones.
+// ValidateEditChanges already refuses to raise execution_mode itself; choosing
+// a script with more rights has the same effect and is refused for the same
+// reason.
+func (e EditScripts) RaisesMode() bool {
+	return e.Swaps() && e.ProposedMode == models.ExecElevated && e.CurrentMode != models.ExecElevated
+}
+
+// EditScripts works out what an edit does to the script a task or check runs.
+// Other kinds of object run no script, and neither does a script that no longer
+// exists, which counts as sandboxed: it never justifies more rights.
+func (s *Store) EditScripts(ctx context.Context, kind string, t *EditTarget, c *models.EditChanges) (EditScripts, error) {
+	var out EditScripts
+	if kind != models.EditTask && kind != models.EditCheck {
+		return out, nil
+	}
+	proposed := make(map[string]any, len(t.Object))
+	for k, v := range t.Object {
+		proposed[k] = v
+	}
+	for k, raw := range c.Fields {
+		var v any
+		if json.Unmarshal(raw, &v) == nil {
+			proposed[k] = v
+		}
+	}
+	run := func(obj map[string]any) (id, mode string, err error) {
+		mode, _ = obj["execution_mode"].(string)
+		if kind == models.EditTask {
+			id, _ = obj["script_id"].(string)
+		} else if obj["type"] == models.CheckScript {
+			raw, err := json.Marshal(obj["config"])
+			if err != nil {
+				return "", "", err
+			}
+			if cfg, err := models.ParseScriptCheckConfig(raw); err == nil {
+				id = cfg.ScriptID
+			}
+		}
+		if id == "" {
+			return "", models.ExecSandboxed, nil
+		}
+		sc, err := s.GetScript(ctx, id)
+		if errors.Is(err, ErrNotFound) {
+			return id, models.ExecSandboxed, nil
+		}
+		if err != nil {
+			return "", "", err
+		}
+		return sc.ID, models.LeastPrivileged(models.StoredExecutionMode(mode), sc.ExecutionMode), nil
+	}
+	var err error
+	if out.CurrentID, out.CurrentMode, err = run(t.Object); err != nil {
+		return out, err
+	}
+	out.ProposedID, out.ProposedMode, err = run(proposed)
+	return out, err
+}
+
 func (s *Store) excludedAgentIDs(ctx context.Context, patch bool, policyID string) ([]string, error) {
 	list, err := s.ListExclusions(ctx, patch, policyID)
 	if err != nil {

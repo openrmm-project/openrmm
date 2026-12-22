@@ -1684,6 +1684,10 @@ CREATE INDEX IF NOT EXISTS idx_device_events_created ON device_events (created_a
 CREATE INDEX IF NOT EXISTS idx_audit_target ON audit_log (target, created_at DESC);
 -- … and the alerts raised on it, open or resolved.
 CREATE INDEX IF NOT EXISTS idx_alerts_agent_created ON alerts (agent_id, created_at DESC);
+-- … and its newest jobs. Jobs are never purged, so without the date a page read
+-- every job the device ever had. It also serves whatever read by agent alone.
+CREATE INDEX IF NOT EXISTS idx_jobs_agent_created ON jobs (agent_id, created_at DESC);
+DROP INDEX IF EXISTS idx_jobs_agent;
 
 -- Connection, agent version and restart changes are recorded from the agents
 -- row itself, so every code path that changes them is covered: the socket
@@ -1698,20 +1702,35 @@ BEGIN
     IF NEW.status IS DISTINCT FROM OLD.status AND NEW.status IN ('online', 'offline') THEN
         INSERT INTO device_events (agent_id, kind) VALUES (NEW.id, NEW.status);
     END IF;
+    -- The version is whatever the agent says it is, so only its start is kept.
     IF OLD.version <> '' AND NEW.version <> '' AND NEW.version IS DISTINCT FROM OLD.version THEN
         INSERT INTO device_events (agent_id, kind, detail)
-        VALUES (NEW.id, 'agent_updated', jsonb_build_object('from', OLD.version, 'to', NEW.version));
+        VALUES (NEW.id, 'agent_updated', jsonb_build_object('from', left(OLD.version, 100), 'to', left(NEW.version, 100)));
     END IF;
     -- last_boot_at moves only past the inventory's jitter allowance, so a
     -- later boot time is a restart. It is dated when the device booted.
     IF OLD.last_boot_at IS NOT NULL AND NEW.last_boot_at > OLD.last_boot_at THEN
         INSERT INTO device_events (agent_id, kind, created_at) VALUES (NEW.id, 'restarted', NEW.last_boot_at);
     END IF;
+    -- A device causes these by itself, for as long as it keeps reconnecting, so
+    -- only the newest 1,000 of each kind are kept. Counting each kind on its own
+    -- keeps a bad connection from pushing out the restarts.
+    DELETE FROM device_events WHERE id IN (
+        SELECT id FROM (
+            SELECT id, row_number() OVER (PARTITION BY kind ORDER BY created_at DESC, id DESC) AS place
+            FROM device_events
+            WHERE agent_id = NEW.id AND kind IN ('online', 'offline', 'agent_updated', 'restarted')
+        ) ranked WHERE place > 1000);
     RETURN NULL;
 END
 $$;
 
 DROP TRIGGER IF EXISTS agents_device_events ON agents;
+-- Heartbeats write these columns without changing them; those are left alone.
 CREATE TRIGGER agents_device_events
     AFTER UPDATE OF status, version, last_boot_at ON agents
-    FOR EACH ROW EXECUTE FUNCTION record_device_event();
+    FOR EACH ROW
+    WHEN (OLD.status IS DISTINCT FROM NEW.status
+          OR OLD.version IS DISTINCT FROM NEW.version
+          OR OLD.last_boot_at IS DISTINCT FROM NEW.last_boot_at)
+    EXECUTE FUNCTION record_device_event();

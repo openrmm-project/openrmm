@@ -84,6 +84,9 @@ func (s *Store) UpsertPatchReport(ctx context.Context, agentID string, rep *prot
 			if _, err = tx.Exec(ctx, `UPDATE agent_patch_scan_state SET status='timed_out',error_code='timeout',deadline=NULL,consecutive_failures=consecutive_failures+1 WHERE agent_id=$1`, agentID); err != nil {
 				return err
 			}
+			if err = recordPatchScanFailure(ctx, tx, agentID, "timeout"); err != nil {
+				return err
+			}
 			return tx.Commit(ctx)
 		}
 	}
@@ -119,6 +122,13 @@ func (s *Store) UpsertPatchReport(ctx context.Context, agentID string, rep *prot
 		if _, err = tx.Exec(ctx, `UPDATE agent_patch_scan_state SET status='failed',deadline=NULL,error_code=$2,
    last_attempt=CASE WHEN $3 THEN last_attempt ELSE now() END,consecutive_failures=consecutive_failures+1 WHERE agent_id=$1`, agentID, code, answersPending); err != nil {
 			return err
+		}
+		// Only the answer to a scan the server asked for: an agent may report
+		// as often as it likes.
+		if answersPending {
+			if err = recordPatchScanFailure(ctx, tx, agentID, code); err != nil {
+				return err
+			}
 		}
 		return tx.Commit(ctx)
 	}
@@ -572,25 +582,29 @@ func (s *Store) ApplyPatchResult(ctx context.Context, agentID string, res *proto
 		if !r.Success {
 			status, installedAt = models.PatchStatusFailed, nil
 		}
-		// agent_patches keeps only the latest result; the device's history
-		// keeps each one. Only a patch the device actually has is recorded,
-		// so an agent cannot fill its history with identifiers of its own.
-		eventKind := "patch_installed"
+		// agent_patches keeps only the latest result; the device's history keeps
+		// each one the server asked for: claimed by ClaimApprovedPatches and not
+		// answered since, which the update below does. An agent that repeats a
+		// result, or sends one nobody asked for, adds nothing. The status cannot
+		// tell, because a scan during a long install takes 'installing' away.
+		kind := "patch_installed"
 		if !r.Success {
-			eventKind = "patch_failed"
+			kind = "patch_failed"
 		}
-		errText := cleanPatchText(r.Error)
-		if _, err := tx.Exec(ctx, `WITH upd AS (
-			UPDATE agent_patches ap SET status=$3, installed_at=$4, error=$5, install_result_at=now()
-			FROM patches p WHERE p.id=ap.patch_id AND ap.agent_id=$1 AND p.identifier=$2
-			RETURNING ap.agent_id, p.identifier, p.title, p.kb, p.classification
-		) INSERT INTO device_events (agent_id, kind, title, detail)
-			SELECT agent_id, $6, COALESCE(NULLIF(title, ''), identifier),
-				jsonb_build_object('identifier', identifier, 'kb', kb, 'classification', classification,
-					'error', $7::text, 'reboot_required', $8::boolean)
-			FROM upd`,
-			agentID, cleanPatchText(r.Identifier), status, installedAt, errText,
-			eventKind, truncateEventText(errText), r.RebootRequired); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO device_events (agent_id, kind, title, detail)
+			SELECT ap.agent_id, $3::text, left(COALESCE(NULLIF(p.title, ''), p.identifier), 500),
+				jsonb_build_object('identifier', left(p.identifier, 500), 'kb', left(p.kb, 500), 'classification', p.classification,
+					'error', $4::text, 'reboot_required', $5::boolean)
+			FROM agent_patches ap JOIN patches p ON p.id=ap.patch_id
+			WHERE ap.agent_id=$1 AND p.identifier=$2 AND ap.install_claimed_at IS NOT NULL
+			  AND (ap.install_result_at IS NULL OR ap.install_result_at < ap.install_claimed_at)
+			FOR UPDATE OF ap`,
+			agentID, cleanPatchText(r.Identifier), kind, truncateEventText(cleanPatchText(r.Error)), r.RebootRequired); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE agent_patches ap SET status=$3, installed_at=$4, error=$5, install_result_at=now()
+			FROM patches p WHERE p.id=ap.patch_id AND ap.agent_id=$1 AND p.identifier=$2`,
+			agentID, cleanPatchText(r.Identifier), status, installedAt, cleanPatchText(r.Error)); err != nil {
 			return err
 		}
 	}

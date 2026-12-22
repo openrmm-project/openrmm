@@ -2419,6 +2419,8 @@
   'cfg.remoteLogoDefault': 'Используется логотип OpenRMM по умолчанию',
   'cfg.remoteLogoUpload': 'Загрузить логотип',
   'cfg.remoteLogoReset': 'Сбросить по умолчанию',
+  'cfg.remoteLogoResetTitle': 'Вернуть логотип по умолчанию?',
+  'cfg.remoteLogoResetBody': 'Это уберёт логотип компании из чата удалённого сеанса и окна подтверждения. Чтобы использовать его снова, загрузите изображение ещё раз.',
   'cfg.remoteLogoSaved': 'Логотип чата сохранён',
   'cfg.remoteLogoRemoved': 'Логотип чата сброшен на OpenRMM по умолчанию',
   'cfg.remoteLogoFailed': 'Не удалось обновить логотип чата',

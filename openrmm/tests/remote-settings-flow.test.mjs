@@ -43,7 +43,7 @@ function harness(canManage = true, failSave = false) {
       return currentConfig;
     } },
     t: (key) => key, cx: (...v) => v.filter(Boolean).join(' '),
-    ...Object.fromEntries(['Card', 'Field', 'Select', 'Input', 'Button', 'Icon', 'StatusPill', 'Skeleton'].map((k) => [k, k])),
+    ...Object.fromEntries(['Card', 'Field', 'Select', 'Input', 'Button', 'ConfirmDialog', 'Icon', 'StatusPill', 'Skeleton'].map((k) => [k, k])),
   };
   vm.createContext(sandbox);
   vm.runInContext(transformSync(code, { loader: 'jsx' }).code, sandbox);

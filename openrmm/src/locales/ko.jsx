@@ -2393,6 +2393,8 @@
   'cfg.remoteLogoDefault': '기본 OpenRMM 로고 사용 중',
   'cfg.remoteLogoUpload': '로고 업로드',
   'cfg.remoteLogoReset': '기본값으로 복원',
+  'cfg.remoteLogoResetTitle': '기본 로고로 복원하시겠습니까?',
+  'cfg.remoteLogoResetBody': '원격 세션 채팅과 승인 창에서 회사 로고를 제거합니다. 다시 사용하려면 이미지를 다시 업로드하세요.',
   'cfg.remoteLogoSaved': '원격 채팅 로고가 저장되었습니다',
   'cfg.remoteLogoRemoved': '원격 채팅 로고가 기본 OpenRMM 로고로 복원되었습니다',
   'cfg.remoteLogoFailed': '원격 채팅 로고를 업데이트할 수 없습니다',

@@ -2393,6 +2393,8 @@
   'cfg.remoteLogoDefault': 'Menggunakan logo lalai OpenRMM',
   'cfg.remoteLogoUpload': 'Muat naik logo',
   'cfg.remoteLogoReset': 'Tetapkan semula ke lalai',
+  'cfg.remoteLogoResetTitle': 'Tetapkan semula ke logo lalai?',
+  'cfg.remoteLogoResetBody': 'Ini mengalih keluar logo syarikat daripada sembang sesi jauh dan gesaan kelulusan. Untuk menggunakannya semula, muat naik imej itu sekali lagi.',
   'cfg.remoteLogoSaved': 'Logo sembang jauh disimpan',
   'cfg.remoteLogoRemoved': 'Logo sembang jauh dikembalikan kepada lalai OpenRMM',
   'cfg.remoteLogoFailed': 'Tidak dapat mengemas kini logo sembang jauh',

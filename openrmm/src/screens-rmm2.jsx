@@ -3219,6 +3219,7 @@ function RemoteChatLogoControl({ remote, canManage }) {
   const toast = useToast();
   const [previewUrl, setPreviewUrl] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
   const sha = remote?.chat_logo_sha256 || '';
   const logoSet = !!remote?.chat_logo_set;
   useEffect(() => {
@@ -3259,25 +3260,30 @@ function RemoteChatLogoControl({ remote, canManage }) {
     }
   };
   return (
-    <Field label={t('cfg.remoteChatLogo')} hint={t('cfg.remoteChatLogoHint')}>
-      <div className="flex items-center gap-3 flex-wrap">
-        <div className="h-11 w-11 rounded-xl border border-line bg-raised flex items-center justify-center overflow-hidden shrink-0">
-          {previewUrl
-            ? <img src={previewUrl} alt={t('cfg.remoteChatLogo')} className="max-h-9 max-w-9 object-contain" />
-            : <Icon name="remote" size={18} className="text-brandhi" />}
-        </div>
-        <div className="text-[12px] text-muted min-w-[140px]">
-          {logoSet ? t('cfg.remoteLogoCustom') : t('cfg.remoteLogoDefault')}
-        </div>
-        {canManage && (
-          <div className="flex items-center gap-2">
-            <input id="remote-chat-logo-input" type="file" accept="image/png,image/jpeg" className="hidden" onChange={onFile} />
-            <Button size="sm" variant="secondary" icon="upload" loading={busy} onClick={() => { if (typeof document !== 'undefined') document.getElementById('remote-chat-logo-input')?.click(); }}>{t('cfg.remoteLogoUpload')}</Button>
-            {logoSet && <Button size="sm" variant="ghost" icon="trash" disabled={busy} onClick={onReset}>{t('cfg.remoteLogoReset')}</Button>}
+    <>
+      <Field label={t('cfg.remoteChatLogo')} hint={t('cfg.remoteChatLogoHint')}>
+        <div className="flex items-center gap-3 flex-wrap">
+          <div className="h-11 w-11 rounded-xl border border-line bg-raised flex items-center justify-center overflow-hidden shrink-0">
+            {previewUrl
+              ? <img src={previewUrl} alt={t('cfg.remoteChatLogo')} className="max-h-9 max-w-9 object-contain" />
+              : <Icon name="remote" size={18} className="text-brandhi" />}
           </div>
-        )}
-      </div>
-    </Field>
+          <div className="text-[12px] text-muted min-w-[140px]">
+            {logoSet ? t('cfg.remoteLogoCustom') : t('cfg.remoteLogoDefault')}
+          </div>
+          {canManage && (
+            <div className="flex items-center gap-2">
+              <input id="remote-chat-logo-input" type="file" accept="image/png,image/jpeg" className="hidden" onChange={onFile} />
+              <Button size="sm" variant="secondary" icon="upload" loading={busy} onClick={() => { if (typeof document !== 'undefined') document.getElementById('remote-chat-logo-input')?.click(); }}>{t('cfg.remoteLogoUpload')}</Button>
+              {logoSet && <Button size="sm" variant="ghost" icon="trash" disabled={busy} onClick={() => setConfirmReset(true)}>{t('cfg.remoteLogoReset')}</Button>}
+            </div>
+          )}
+        </div>
+      </Field>
+      {/* Outside the Field: it is a label, and a click in it opens the file picker. */}
+      <ConfirmDialog open={confirmReset} onClose={() => setConfirmReset(false)} onConfirm={onReset} danger
+        title={t('cfg.remoteLogoResetTitle')} body={t('cfg.remoteLogoResetBody')} confirmLabel={t('cfg.remoteLogoReset')} />
+    </>
   );
 }
 

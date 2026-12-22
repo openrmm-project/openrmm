@@ -2448,6 +2448,8 @@
   'cfg.remoteLogoDefault': 'OpenRMM-Standardlogo aktiv',
   'cfg.remoteLogoUpload': 'Logo hochladen',
   'cfg.remoteLogoReset': 'Auf Standard zurücksetzen',
+  'cfg.remoteLogoResetTitle': 'Auf Standardlogo zurücksetzen?',
+  'cfg.remoteLogoResetBody': 'Dadurch wird das Firmenlogo aus dem Chat der Remotesitzung und dem Genehmigungsdialog entfernt. Um es wieder zu verwenden, laden Sie das Bild erneut hoch.',
   'cfg.remoteLogoSaved': 'Chat-Logo gespeichert',
   'cfg.remoteLogoRemoved': 'Chat-Logo auf OpenRMM-Standard zurückgesetzt',
   'cfg.remoteLogoFailed': 'Chat-Logo konnte nicht aktualisiert werden',

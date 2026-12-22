@@ -2461,6 +2461,8 @@
   'cfg.remoteLogoDefault': 'Using default OpenRMM logo',
   'cfg.remoteLogoUpload': 'Upload logo',
   'cfg.remoteLogoReset': 'Reset to default',
+  'cfg.remoteLogoResetTitle': 'Reset to the default logo?',
+  'cfg.remoteLogoResetBody': 'This removes your company logo from the remote session chat and the approval prompt. To use it again, upload the image again.',
   'cfg.remoteLogoSaved': 'Remote chat logo saved',
   'cfg.remoteLogoRemoved': 'Remote chat logo reset to OpenRMM default',
   'cfg.remoteLogoFailed': 'Could not update remote chat logo',

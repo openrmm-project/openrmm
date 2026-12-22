@@ -2448,6 +2448,8 @@
   'cfg.remoteLogoDefault': '使用默认 OpenRMM 徽标',
   'cfg.remoteLogoUpload': '上传徽标',
   'cfg.remoteLogoReset': '恢复默认',
+  'cfg.remoteLogoResetTitle': '恢复默认徽标？',
+  'cfg.remoteLogoResetBody': '这将从远程会话聊天与审批提示中移除公司徽标。如需再次使用，请重新上传图片。',
   'cfg.remoteLogoSaved': '远程聊天徽标已保存',
   'cfg.remoteLogoRemoved': '远程聊天徽标已恢复为 OpenRMM 默认值',
   'cfg.remoteLogoFailed': '无法更新远程聊天徽标',

@@ -2448,6 +2448,8 @@
   'cfg.remoteLogoDefault': '既定の OpenRMM ロゴを使用中',
   'cfg.remoteLogoUpload': 'ロゴをアップロード',
   'cfg.remoteLogoReset': '既定に戻す',
+  'cfg.remoteLogoResetTitle': '既定のロゴに戻しますか？',
+  'cfg.remoteLogoResetBody': 'リモートセッションチャットと承認ダイアログから会社のロゴを削除します。もう一度使うには、画像を再度アップロードしてください。',
   'cfg.remoteLogoSaved': 'リモートチャットロゴを保存しました',
   'cfg.remoteLogoRemoved': 'リモートチャットロゴを OpenRMM 既定に戻しました',
   'cfg.remoteLogoFailed': 'リモートチャットロゴを更新できませんでした',

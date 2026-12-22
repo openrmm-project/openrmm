@@ -350,3 +350,42 @@ test('Clients & Sites marks only what requires approval, never what does not', (
     assert.ok(tree.includes(`{${shown} && <ApprovalRequiredIcon `), shown);
   }
 });
+
+test('removing the company logo asks first', async () => {
+  const code = rmm2Src.slice(rmm2Src.indexOf('function RemoteChatLogoControl('), rmm2Src.indexOf('function RemoteProviderSettings('));
+  const states = [], calls = []; let cursor = 0, tree;
+  const sandbox = {
+    React: { Fragment: 'Fragment', createElement: (type, props, ...children) => ({ type, props: props || {}, children }) },
+    useState(initial) { const i = cursor++; if (!(i in states)) states[i] = initial; return [states[i], (v) => { states[i] = v; }]; },
+    useEffect() {},
+    useToast: () => ({ success() {}, info() {}, error() {} }),
+    api: { async deleteRemoteLogo() { calls.push('delete'); } },
+    t: (k) => k,
+    Field: 'Field', Icon: 'Icon', Button: 'Button', ConfirmDialog: 'ConfirmDialog',
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(transformSync(code, { loader: 'jsx' }).code, sandbox);
+  const find = (node, pred, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    if (pred(node)) out.push(node);
+    (node.children || []).flat(Infinity).forEach((c) => find(c, pred, out));
+    return out;
+  };
+  const render = () => { cursor = 0; tree = sandbox.RemoteChatLogoControl({ remote: { chat_logo_set: true }, canManage: true }); };
+  const dialog = () => find(tree, (n) => n.type === 'ConfirmDialog')[0];
+  render();
+  assert.equal(dialog().props.open, false);
+  // A Field is a label: a click on the question would open the file picker.
+  assert.equal(find(find(tree, (n) => n.type === 'Field')[0], (n) => n.type === 'ConfirmDialog').length, 0);
+
+  find(tree, (n) => n.props.icon === 'trash')[0].props.onClick();
+  render();
+  assert.equal(dialog().props.open, true);
+  assert.deepEqual(calls, [], 'the click alone removes nothing');
+  dialog().props.onClose();
+  render();
+  assert.equal(dialog().props.open, false);
+  assert.deepEqual(calls, []);
+  await dialog().props.onConfirm();
+  assert.deepEqual(calls, ['delete']);
+});

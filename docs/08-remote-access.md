@@ -1115,9 +1115,14 @@ injection start.
     endpoint (including Linux SSH-only logins, greeters, locked screens, or
     Windows RDP-only sessions without a console user), the agent denies the
     request immediately (`no_user`).
-  - On Linux, approval is verified against a trusted X11 server (`SO_PEERCRED`)
-    and bound to the approving user's active logind session; switching users or
-    logging out terminates the approved session.
+  - An approval belongs to the person who gave it. On Windows, Linux, and
+    macOS, the session ends when that person signs out or another user takes
+    the screen, including a Remote Desktop connection that takes over the
+    Windows session. The OpenRMM console then reconnects, which asks the person
+    now at the screen. Locking the screen also ends the session on Linux, but
+    not on Windows or macOS.
+  - On Linux, approval is also verified against a trusted X11 server
+    (`SO_PEERCRED`) and bound to the approving user's active logind session.
   - While any approval prompt is pending on a device, other active desktop
     sessions on that endpoint (technicians or controlling guests) drop injected
     mouse, keyboard, and paste input so remote input cannot click **Allow**.

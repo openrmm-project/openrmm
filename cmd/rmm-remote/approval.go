@@ -102,16 +102,21 @@ func endSessionFunc(conn e2e.WSConn, errc chan<- error) func() {
 	}
 }
 
-// closeEndedByUser tells the server why the session is over, then waits for it
-// to hang up: closing first could discard the reason along with unread input.
+// closeEndedByUser tells the server why the session is over.
 func closeEndedByUser(raw *websocket.Conn, conn e2e.WSConn) {
 	g, ok := conn.(*gatedWSConn)
 	if !ok {
 		return
 	}
 	log.Printf("rmm-remote: the user ended the session")
+	closeAndWait(raw, g, models.RemoteCloseEndedByUser, "ended_by_user")
+}
+
+// closeAndWait closes with a code, then waits for the server to hang up:
+// leaving first could discard what was just sent along with unread input.
+func closeAndWait(raw *websocket.Conn, g *gatedWSConn, code int, reason string) {
 	_ = raw.WriteControl(websocket.CloseMessage,
-		websocket.FormatCloseMessage(models.RemoteCloseEndedByUser, "ended_by_user"), time.Now().Add(2*time.Second))
+		websocket.FormatCloseMessage(code, reason), time.Now().Add(2*time.Second))
 	select {
 	case <-g.cancel: // the read loop saw the connection close
 	case <-time.After(2 * time.Second):

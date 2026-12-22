@@ -516,6 +516,9 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 		}, s.done)
 	}
 	errc := make(chan error, 3)
+	if opts.requireApproval {
+		go watchApprover(conn, approverScreen, screenUser, approverCheckInterval, errc, s.done)
+	}
 	var banner *sessionBanner
 	if opts.banner {
 		banner = openSessionBanner(endSessionFunc(conn, errc))

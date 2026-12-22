@@ -107,6 +107,7 @@ func (s *approvalDialogState) finish(decision string) {
 }
 
 func promptEndUserApproval(req approvalRequest) string {
+	approverScreen = screenUser()
 	done := make(chan string, 1)
 	go func() {
 		runtime.LockOSThread()

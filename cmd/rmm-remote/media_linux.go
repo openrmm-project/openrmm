@@ -4,7 +4,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"log"
 	"sync/atomic"
 	"time"
@@ -385,9 +384,8 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 				curSess, ok := activeGraphicalLogindSession(runLoginctl)
 				if !ok || curSess.ID != approvedSess.ID || curSess.UID != approvedSess.UID {
 					log.Printf("rmm-remote: approved user session ended or switched (was %s/uid=%d); terminating session", approvedSess.ID, approvedSess.UID)
-					sendNotice("The approved user session ended.")
 					select {
-					case errc <- errors.New("approved user session ended"):
+					case errc <- errApproverLeft:
 					default:
 					}
 					return false

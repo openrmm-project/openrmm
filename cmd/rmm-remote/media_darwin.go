@@ -456,6 +456,9 @@ func runMedia(conn e2e.WSConn, opts sessionOptions) error {
 		case <-done:
 		}
 	}
+	if opts.requireApproval {
+		go watchApprover(conn, approverScreen, screenUser, approverCheckInterval, errc, done)
+	}
 	if opts.banner {
 		openMacBanner(sessionBannerText, endSessionFunc(conn, errc))
 		defer closeMacBanner()

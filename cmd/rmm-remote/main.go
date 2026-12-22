@@ -162,8 +162,11 @@ func main() {
 			sessionConn = nextConn
 		}
 		err := run(sessionConn, opts)
-		if errors.Is(err, errEndedByUser) {
+		switch {
+		case errors.Is(err, errEndedByUser):
 			closeEndedByUser(rawConn, sessionConn)
+		case errors.Is(err, errApproverLeft):
+			tellApproverLeft(rawConn, sessionConn)
 		}
 		return err
 	}); err != nil {

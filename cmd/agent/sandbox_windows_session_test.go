@@ -4,9 +4,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +34,24 @@ func logonSessionOf(t *testing.T, token windows.Token) windows.LUID {
 	return stats.AuthenticationID
 }
 
+// tokenOfHeldRun starts a sandboxed run that waits and opens its token.
+func tokenOfHeldRun(t *testing.T, ctx context.Context) windows.Token {
+	t.Helper()
+	pid, mustRun := startHeldRun(t, ctx, nil)
+	mustRun("when its token was read")
+	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(process)
+	var token windows.Token
+	if err := windows.OpenProcessToken(process, windows.TOKEN_QUERY, &token); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { token.Close() })
+	return token
+}
+
 // The logon session decides who a program is on the network and which network
 // connections it shares. A run of the installed agent has one of its own.
 func TestSandboxedWindowsRunHasItsOwnLogonSession(t *testing.T) {
@@ -40,28 +60,207 @@ func TestSandboxedWindowsRunHasItsOwnLogonSession(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	session := func() windows.LUID {
-		pid, mustRun := startHeldRun(t, ctx, nil)
-		mustRun("when its session was read")
-		process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
-		if err != nil {
-			t.Fatal(err)
+	service := windows.LUID{LowPart: 0x3e5} // LOCALSERVICE_LUID
+	agent := logonSessionOf(t, windows.GetCurrentProcessToken())
+	first, second := logonSessionOf(t, tokenOfHeldRun(t, ctx)), logonSessionOf(t, tokenOfHeldRun(t, ctx))
+	for _, run := range []windows.LUID{first, second} {
+		if run == agent || run == service {
+			t.Errorf("a run is in the logon session %+v, which is the agent's (%+v) or that of every Local Service program (%+v)", run, agent, service)
 		}
-		defer windows.CloseHandle(process)
-		var token windows.Token
-		if err := windows.OpenProcessToken(process, windows.TOKEN_QUERY, &token); err != nil {
-			t.Fatal(err)
-		}
-		defer token.Close()
-		return logonSessionOf(t, token)
-	}
-	agent, first, second := logonSessionOf(t, windows.GetCurrentProcessToken()), session(), session()
-	if first == agent || second == agent {
-		t.Errorf("a run is in the agent's logon session %+v: %+v, %+v", agent, first, second)
 	}
 	if first == second {
 		t.Errorf("two runs share the logon session %+v", first)
 	}
+}
+
+// Windows services may decide by the user of a token and not by what it can
+// open. A run of the installed agent is not SYSTEM: it is Local Service, with
+// no privilege but the one every program has, and no administrative group.
+func TestSandboxedWindowsRunIsNotTheAgentsIdentity(t *testing.T) {
+	if !runningAsLocalSystem() {
+		t.Skip("needs the agent running as LocalSystem, as installed")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	token := tokenOfHeldRun(t, ctx)
+	user, err := token.GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !user.User.Sid.IsWellKnown(windows.WinLocalServiceSid) {
+		t.Errorf("the run's user is %s, want Local Service", user.User.Sid)
+	}
+	groups, err := token.GetTokenGroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range groups.AllGroups() {
+		if g.Attributes&windows.SE_GROUP_ENABLED != 0 && isPrivilegedWindowsSID(g.Sid) {
+			t.Errorf("the run belongs to %s", g.Sid)
+		}
+	}
+	var n uint32
+	_ = windows.GetTokenInformation(token, windows.TokenPrivileges, nil, 0, &n)
+	buf := make([]byte, n)
+	if n == 0 {
+		t.Fatal("the privileges of the run cannot be read")
+	}
+	if err := windows.GetTokenInformation(token, windows.TokenPrivileges, &buf[0], n, &n); err != nil {
+		t.Fatal(err)
+	}
+	var traverse windows.LUID
+	name, _ := windows.UTF16PtrFromString("SeChangeNotifyPrivilege")
+	if err := windows.LookupPrivilegeValue(nil, name, &traverse); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range (*windows.Tokenprivileges)(unsafe.Pointer(&buf[0])).AllPrivileges() {
+		if p.Luid != traverse {
+			t.Errorf("the run holds the privilege %+v", p.Luid)
+		}
+	}
+}
+
+// The base of a sandbox token is checked after Windows hands it over: one that
+// is somebody else, or that lacks the run's own SID, runs nothing.
+func TestSandboxRefusesABaseTokenThatIsNotWhatItAskedFor(t *testing.T) {
+	jobSID, err := newJobSandboxSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSandboxIdentity(windows.GetCurrentProcessToken(), jobSID); !errors.Is(err, errSandboxIdentityUnexpected) {
+		t.Errorf("this program's own token was taken for a sandbox base: %v", err)
+	}
+	if !runningAsLocalSystem() {
+		return
+	}
+	base, err := sandboxBaseToken(jobSID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.Close()
+	other, err := newJobSandboxSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkSandboxIdentity(base, other); !errors.Is(err, errSandboxIdentityUnexpected) {
+		t.Errorf("the base of one run was taken for another's: %v", err)
+	}
+}
+
+// asToken runs do on a thread that has taken token on.
+func asToken(t *testing.T, token windows.Token, do func()) {
+	t.Helper()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	var thread windows.Token
+	if err := windows.DuplicateTokenEx(token, windows.TOKEN_QUERY|windows.TOKEN_IMPERSONATE, nil,
+		windows.SecurityImpersonation, windows.TokenImpersonation, &thread); err != nil {
+		t.Fatal(err)
+	}
+	defer thread.Close()
+	if err := windows.SetThreadToken(nil, thread); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := windows.RevertToSelf(); err != nil {
+			panic(err)
+		}
+	}()
+	do()
+}
+
+// Other services run as Local Service too. Being the same user as a run, and so
+// the owner of what it creates, gives them nothing of it.
+func TestLocalServiceCannotReachASandboxedRun(t *testing.T) {
+	if !runningAsLocalSystem() {
+		t.Skip("needs the agent running as LocalSystem, as installed")
+	}
+	jobSID, err := newJobSandboxSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, agentSID, err := createWindowsSandboxToken(jobSID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer run.Close()
+	// Local Service as another service has it: without this run's SID.
+	other, err := newJobSandboxSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := localServiceToken(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	base, err := windowsSandboxBase(agentSID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(base, "openrmm-test-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	if err := lockWindowsSandboxDir(dir, agentSID, jobSID.String()); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "work.txt")
+	var writeErr, readErr error
+	asToken(t, run, func() {
+		writeErr = os.WriteFile(file, []byte("of the run"), 0o600)
+		_, readErr = os.ReadFile(file)
+	})
+	if writeErr != nil || readErr != nil {
+		t.Fatalf("control: the run cannot use its own directory: write=%v read=%v", writeErr, readErr)
+	}
+	owned, err := windows.GetNamedSecurityInfo(file, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owner, _, err := owned.Owner(); err != nil || !owner.IsWellKnown(windows.WinLocalServiceSid) {
+		t.Fatalf("control: the file of the run belongs to %v (%v), want Local Service", owner, err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	pid, mustRun := startHeldRun(t, ctx, nil)
+	open := func(rights uint32) error {
+		h, err := windows.OpenProcess(rights, false, uint32(pid))
+		if err == nil {
+			_ = windows.CloseHandle(h)
+		}
+		return err
+	}
+	if err := open(windows.PROCESS_VM_READ); err != nil {
+		t.Fatalf("control: the agent cannot open the run's process: %v", err)
+	}
+	toService, err := windows.SecurityDescriptorFromString("D:(A;;FA;;;LS)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := toService.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	asToken(t, service, func() {
+		// An owner may usually change the permissions of what it owns.
+		if err := windows.SetNamedSecurityInfo(file, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err == nil {
+			t.Error("Local Service changed the permissions of a file of a run")
+		}
+		if raw, err := os.ReadFile(file); err == nil {
+			t.Errorf("Local Service read a file of a run: %q", raw)
+		}
+		for _, rights := range []uint32{windows.PROCESS_VM_READ, windows.PROCESS_TERMINATE, windows.WRITE_DAC} {
+			if open(rights) == nil {
+				t.Errorf("Local Service opened the process of a run with rights %#x", rights)
+			}
+		}
+	})
+	runtime.KeepAlive(toService)
+	mustRun("after Local Service tried to open it")
 }
 
 // Reaching this same computer by a network name gives a sandboxed run nothing

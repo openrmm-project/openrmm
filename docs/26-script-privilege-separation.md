@@ -213,11 +213,9 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
     link, or that belongs to anyone other than itself, `SYSTEM` or
     `Administrators`, is renamed to `<name>.refused-<number>`, with what it holds,
     and replaced.
-  - Points `TEMP`, `TMP` and `SystemTemp` at that directory. Windows gives a
-    process whose user is `SYSTEM` its temporary folder from `SystemTemp`, and
-    without it from `C:\Windows\SystemTemp`, which the run cannot open. Windows
-    PowerShell then could not write the test script it uses to look for a script
-    policy, and stayed in `ConstrainedLanguage` whether asked to or not.
+  - Points `TEMP` and `TMP` at that directory. Windows PowerShell writes a test
+    script there when it starts, to look for a script policy, and stays in
+    `ConstrainedLanguage` whether asked to or not if it cannot.
   - Gives each run its own copy of the agent account's PowerShell module cache,
     in the job directory, and points `PSModuleAnalysisCachePath` at it. The run
     cannot open the original, and without a cache PowerShell reads the installed
@@ -225,18 +223,28 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
     The agent copies only a regular file with the header of a module cache. If
     the account has no cache yet, scripts start slowly in either mode until
     Windows PowerShell has written one.
-  - Gives each run a logon session of its own when the agent runs as
+  - When the agent runs as `LocalSystem`, as installed, runs the script as
+    `NT AUTHORITY\LocalService`, the account with the fewest rights that Windows
+    has for a service, on top of everything above. A restricted token of
+    `SYSTEM` is still a token of `SYSTEM`: a Windows service that works for its
+    callers and looks only at who they are would take the script for the agent.
+    `whoami` in a sandboxed script therefore prints `nt authority\local service`.
+    Rules made for that account, or for ordinary accounts where `SYSTEM` is
+    exempt (AppLocker, for example), apply to sandboxed scripts. An agent
+    somebody starts by hand cannot change accounts and keeps that person's.
+  - Gives each run a logon session of its own, again when the agent runs as
     `LocalSystem`. The session is what Windows signs in with on the network: in
     the agent's own, a script would be the computer's account in its domain, and
-    could use a share another script had connected to with a password. The run
-    keeps the network, but signs in nowhere by itself: a script that needs a
-    share or another service names an account for it (for example with script
-    variables), or runs `elevated`. The Security event log records each such run
-    as a logon of type 9 (new credentials) for `openrmm-sandbox`, a name that is
-    not an account.
+    in one shared by several runs it could use a share another script had
+    connected to with a password. The run keeps the network, but signs in nowhere
+    by itself: a script that needs a share or another service names an account for
+    it (for example with script variables), or runs `elevated`. The Security event
+    log records each such run as a logon of `LOCAL SERVICE` (type 5) and one of
+    type 9 (new credentials) for `openrmm-sandbox`, a name that is not an account.
   - Opens what a run creates, its own process included, to its per-job SID and
-    not to `RESTRICTED`, which every sandboxed run carries. One run cannot open,
-    read or end the process of another.
+    not to `RESTRICTED`, which every sandboxed run carries, nor to Local Service,
+    which other services run as and which owns it. One run cannot open, read or
+    end the process of another, and neither can such a service.
   - When the agent runs as `LocalSystem`, grants `RESTRICTED` the rights a
     process needs to start on the window station and desktop the agent runs on,
     which otherwise admit only `SYSTEM` and `Administrators`. Windows shares

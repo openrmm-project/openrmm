@@ -246,7 +246,7 @@ func claimSandboxFolder(dir string, sd *windows.SECURITY_DESCRIPTOR, currentUser
 // modifying Medium/High/System objects anywhere else.
 func lockWindowsSandboxDir(dir, currentUserSID, jobSID string) error {
 	var aces strings.Builder
-	aces.WriteString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	aces.WriteString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;RC;;;OW)") // OW: as in ownerKeepsNoRights
 	if !strings.EqualFold(currentUserSID, "S-1-5-18") && !strings.EqualFold(currentUserSID, "S-1-5-32-544") {
 		aces.WriteString("(A;OICI;FA;;;")
 		aces.WriteString(currentUserSID)
@@ -276,54 +276,75 @@ func lockWindowsSandboxDir(dir, currentUserSID, jobSID string) error {
 	return nil
 }
 
-// createWindowsSandboxToken derives a restricted Low Integrity primary token
-// from the agent's identity (RFC #349 Phase 2):
-//   - gives the run a logon session of its own (sandboxSessionToken);
-//   - strips all privileges (DISABLE_MAX_PRIVILEGE);
-//   - disables well-known administrative group SIDs;
-//   - attaches restricting SIDs (Everyone, BUILTIN\Users, Authenticated Users,
+// createWindowsSandboxToken returns the restricted Low Integrity primary token
+// a run gets (RFC #349 Phase 2), and the SID of the agent's own account. The
+// token:
+//   - is not the agent's identity when the agent is SYSTEM, and belongs to a
+//     logon session of its own (sandboxBaseToken);
+//   - has no privileges (DISABLE_MAX_PRIVILEGE);
+//   - has the well-known administrative group SIDs disabled;
+//   - carries restricting SIDs (Everyone, BUILTIN\Users, Authenticated Users,
 //     RESTRICTED, optional LogonSessionId, and the per-job SID) WITHOUT SYSTEM
 //     or Administrators so dual AccessCheck denies statedir reads/writes and
-//     system-directory writes even when the agent runs as LocalSystem;
-//   - lowers TokenIntegrityLevel to Low Integrity (S-1-16-4096) for OS-wide
-//     No-Write-Up enforcement;
-//   - sets TokenDefaultDacl so the child can open what it creates, its own
-//     process included, and another sandboxed run cannot.
+//     system-directory writes whoever the agent runs as;
+//   - is Low Integrity (S-1-16-4096) for OS-wide No-Write-Up enforcement;
+//   - has a TokenDefaultDacl that lets the child open what it creates, its own
+//     process included, and another sandboxed run not.
 func createWindowsSandboxToken(jobSID *windows.SID) (windows.Token, string, error) {
-	base, err := sandboxSessionToken()
+	tu, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return 0, "", fmt.Errorf("GetTokenUser: %w", err)
+	}
+	agentSID := tu.User.Sid.String()
+	base, err := sandboxBaseToken(jobSID)
 	if err != nil {
 		return 0, "", err
 	}
 	defer base.Close()
-	return restrictSandboxToken(base, jobSID)
+	token, err := restrictSandboxToken(base, agentSID, jobSID)
+	if err != nil {
+		return 0, "", err
+	}
+	return token, agentSID, nil
 }
 
 const (
+	logonService         = 5 // LOGON32_LOGON_SERVICE
 	logonNewCredentials  = 9 // LOGON32_LOGON_NEW_CREDENTIALS
+	logonProviderDefault = 0 // LOGON32_PROVIDER_DEFAULT
 	logonProviderWinNT50 = 3 // LOGON32_PROVIDER_WINNT50
 )
 
-var procLogonUserW = sandboxAdvapi32.NewProc("LogonUserW")
+var (
+	procLogonUserW               = sandboxAdvapi32.NewProc("LogonUserW")
+	procLogonUserExExW           = sandboxAdvapi32.NewProc("LogonUserExExW")
+	procImpersonateLoggedOnUser  = sandboxAdvapi32.NewProc("ImpersonateLoggedOnUser")
+	procAllocateLocallyUniqueID  = sandboxAdvapi32.NewProc("AllocateLocallyUniqueId")
+	errSandboxIdentityUnexpected = errors.New("Windows returned another identity than the one asked for")
+)
 
-// sandboxSessionToken returns the token a sandbox token is derived from.
+// sandboxBaseToken returns the token a sandbox token is derived from.
 //
-// Restricting a token limits what it opens on this computer. It does not change
-// its logon session, and that is what Windows signs in with on the network: for
-// the installed agent, the session of SYSTEM, which is the computer's own
-// account in its domain. The session also keeps the network connections made in
-// it, so one run could use a share another had connected to with a password.
+// Restricting a token limits what it opens on this computer. It changes neither
+// its user nor its logon session, and both speak for the program elsewhere: a
+// Windows service that works on behalf of its callers may look at the user
+// alone, and the network looks at the session. For the installed agent both are
+// SYSTEM's, so a run must keep neither.
 //
-// So each run gets a logon session of its own. This kind of logon keeps the
-// identity on this computer and only replaces the credentials used elsewhere,
-// here with a name and a random password that exist nowhere. A script that
-// needs a share has to name an account for it. The session ends with the last
-// process that uses it.
+//   - The user is Local Service, the least privileged account Windows has for a
+//     service (localServiceToken).
+//   - The logon session is new, made for this run, with a name and a random
+//     password that exist nowhere. Local Service has one session for the whole
+//     computer, and a session keeps the network connections made in it, so one
+//     run could use a share another had connected to with a password. A script
+//     that needs a share names an account for it. The session ends with the
+//     last process that uses it.
 //
-// Only SYSTEM may start a program in another logon session. An agent somebody
-// runs by hand keeps theirs.
-func sandboxSessionToken() (windows.Token, error) {
-	var token windows.Token
+// Only SYSTEM may start a program as somebody else. An agent somebody runs by
+// hand keeps that person's identity and session.
+func sandboxBaseToken(jobSID *windows.SID) (windows.Token, error) {
 	if !runningAsLocalSystem() {
+		var token windows.Token
 		if err := windows.OpenProcessToken(windows.CurrentProcess(),
 			windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY|windows.TOKEN_ASSIGN_PRIMARY|windows.TOKEN_ADJUST_DEFAULT,
 			&token); err != nil {
@@ -331,6 +352,90 @@ func sandboxSessionToken() (windows.Token, error) {
 		}
 		return token, nil
 	}
+	service, err := localServiceToken(jobSID)
+	if err != nil {
+		return 0, fmt.Errorf("cannot sign in Local Service for the run: %w", err)
+	}
+	defer service.Close()
+	token, err := ownLogonSession(service)
+	if err != nil {
+		return 0, fmt.Errorf("cannot create a logon session for the run: %w", err)
+	}
+	// What the rest of the sandbox counts on, read back from Windows. A token
+	// that is not what was asked for runs nothing.
+	if err := checkSandboxIdentity(token, jobSID); err != nil {
+		token.Close()
+		return 0, err
+	}
+	return token, nil
+}
+
+// localServiceToken signs in Local Service with the groups a run needs besides
+// its own: a logon SID, LOCAL, RESTRICTED and the per-job SID.
+//
+// An access check on a restricted token is made twice, with the token's own
+// SIDs and with its restricting SIDs, and both must pass. The per-job SID and
+// RESTRICTED are restricting SIDs of the run (restrictSandboxToken), so as
+// groups too they pass both: what is opened to one of them is open to the run,
+// and nothing has to be opened to Local Service, which other services use.
+func localServiceToken(jobSID *windows.SID) (windows.Token, error) {
+	logonSID, err := newLogonSID()
+	if err != nil {
+		return 0, err
+	}
+	local, err := windows.CreateWellKnownSid(windows.WinLocalSid)
+	if err != nil {
+		return 0, err
+	}
+	restrictedCode, err := windows.CreateWellKnownSid(windows.WinRestrictedCodeSid)
+	if err != nil {
+		return 0, err
+	}
+	const enabled = windows.SE_GROUP_MANDATORY | windows.SE_GROUP_ENABLED_BY_DEFAULT | windows.SE_GROUP_ENABLED
+	groups := struct { // TOKEN_GROUPS
+		count  uint32
+		groups [4]windows.SIDAndAttributes
+	}{count: 4, groups: [4]windows.SIDAndAttributes{
+		{Sid: logonSID, Attributes: enabled | windows.SE_GROUP_LOGON_ID},
+		{Sid: local, Attributes: enabled},
+		{Sid: restrictedCode, Attributes: enabled},
+		{Sid: jobSID, Attributes: enabled},
+	}}
+	if err := procLogonUserExExW.Find(); err != nil {
+		return 0, err
+	}
+	user, err := windows.UTF16PtrFromString("LocalService")
+	if err != nil {
+		return 0, err
+	}
+	domain, err := windows.UTF16PtrFromString("NT AUTHORITY")
+	if err != nil {
+		return 0, err
+	}
+	var token windows.Token
+	r, _, callErr := procLogonUserExExW.Call(uintptr(unsafe.Pointer(user)), uintptr(unsafe.Pointer(domain)), 0,
+		logonService, logonProviderDefault, uintptr(unsafe.Pointer(&groups)), uintptr(unsafe.Pointer(&token)), 0, 0, 0, 0)
+	runtime.KeepAlive(&groups)
+	if r == 0 {
+		return 0, callErr
+	}
+	return token, nil
+}
+
+// newLogonSID makes the SID that names a logon (S-1-5-5-x-y). Windows adds one
+// itself only when it is given no groups.
+func newLogonSID() (*windows.SID, error) {
+	var id windows.LUID
+	if r, _, err := procAllocateLocallyUniqueID.Call(uintptr(unsafe.Pointer(&id))); r == 0 {
+		return nil, fmt.Errorf("AllocateLocallyUniqueId: %w", err)
+	}
+	return windows.StringToSid(fmt.Sprintf("S-1-5-5-%d-%d", uint32(id.HighPart), id.LowPart))
+}
+
+// ownLogonSession returns a copy of token in a logon session of its own. This
+// kind of logon keeps the identity of whoever asks for it on this computer and
+// replaces the credentials used elsewhere, so the thread takes token on to ask.
+func ownLogonSession(token windows.Token) (windows.Token, error) {
 	var secret [24]byte
 	if _, err := rand.Read(secret[:]); err != nil {
 		return 0, err
@@ -343,22 +448,60 @@ func sandboxSessionToken() (windows.Token, error) {
 		}
 		text[i] = p
 	}
-	r, _, err := procLogonUserW.Call(uintptr(unsafe.Pointer(text[0])), uintptr(unsafe.Pointer(text[1])),
-		uintptr(unsafe.Pointer(text[2])), logonNewCredentials, logonProviderWinNT50, uintptr(unsafe.Pointer(&token)))
-	if r == 0 {
-		return 0, fmt.Errorf("cannot create a logon session for the run: %w", err)
+	runtime.LockOSThread()
+	if r, _, err := procImpersonateLoggedOnUser.Call(uintptr(token)); r == 0 {
+		runtime.UnlockOSThread()
+		return 0, fmt.Errorf("ImpersonateLoggedOnUser: %w", err)
 	}
-	return token, nil
+	var own windows.Token
+	r, _, callErr := procLogonUserW.Call(uintptr(unsafe.Pointer(text[0])), uintptr(unsafe.Pointer(text[1])),
+		uintptr(unsafe.Pointer(text[2])), logonNewCredentials, logonProviderWinNT50, uintptr(unsafe.Pointer(&own)))
+	if err := windows.RevertToSelf(); err != nil {
+		// The thread stays locked, and ends with the goroutine, rather than
+		// serve another one with an identity it did not ask for.
+		if r != 0 {
+			own.Close()
+		}
+		return 0, fmt.Errorf("RevertToSelf: %w", err)
+	}
+	runtime.UnlockOSThread()
+	if r == 0 {
+		return 0, callErr
+	}
+	return own, nil
 }
 
-// restrictSandboxToken derives the sandbox token from cur.
-func restrictSandboxToken(cur windows.Token, jobSID *windows.SID) (windows.Token, string, error) {
-	tu, err := cur.GetTokenUser()
+// checkSandboxIdentity refuses a base token whose user is not Local Service or
+// that lacks the per-job SID among its groups.
+func checkSandboxIdentity(token windows.Token, jobSID *windows.SID) error {
+	tu, err := token.GetTokenUser()
 	if err != nil {
-		return 0, "", fmt.Errorf("GetTokenUser: %w", err)
+		return fmt.Errorf("GetTokenUser: %w", err)
 	}
-	currentUserSID := tu.User.Sid.String()
+	if !tu.User.Sid.IsWellKnown(windows.WinLocalServiceSid) {
+		return fmt.Errorf("the run's user is %s: %w", tu.User.Sid, errSandboxIdentityUnexpected)
+	}
+	groups, err := token.GetTokenGroups()
+	if err != nil {
+		return fmt.Errorf("GetTokenGroups: %w", err)
+	}
+	for _, g := range groups.AllGroups() {
+		if g.Sid.Equals(jobSID) && g.Attributes&windows.SE_GROUP_ENABLED != 0 {
+			return nil
+		}
+	}
+	return fmt.Errorf("the run's own SID is missing: %w", errSandboxIdentityUnexpected)
+}
 
+// ownerKeepsNoRights takes from the owner of an object the rights Windows gives
+// it whatever the DACL says, to read and to change the permissions. What a run
+// of the installed agent creates belongs to Local Service, which other services
+// use; the run itself has full control through its own SID.
+const ownerKeepsNoRights = "(A;;RC;;;OW)"
+
+// restrictSandboxToken derives the sandbox token from cur. agentSID is the
+// agent's own account.
+func restrictSandboxToken(cur windows.Token, agentSID string, jobSID *windows.SID) (windows.Token, error) {
 	var disable []windows.SIDAndAttributes
 	for _, wk := range []windows.WELL_KNOWN_SID_TYPE{
 		windows.WinBuiltinAdministratorsSid,
@@ -382,7 +525,7 @@ func restrictSandboxToken(cur windows.Token, jobSID *windows.SID) (windows.Token
 	} {
 		sid, err := windows.CreateWellKnownSid(wk)
 		if err != nil {
-			return 0, "", fmt.Errorf("CreateWellKnownSid(%d): %w", wk, err)
+			return 0, fmt.Errorf("CreateWellKnownSid(%d): %w", wk, err)
 		}
 		restrict = append(restrict, windows.SIDAndAttributes{Sid: sid})
 	}
@@ -414,13 +557,13 @@ func restrictSandboxToken(cur windows.Token, jobSID *windows.SID) (windows.Token
 	runtime.KeepAlive(disable)
 	runtime.KeepAlive(restrict)
 	if r1 == 0 {
-		return 0, "", fmt.Errorf("CreateRestrictedToken: %w", callErr)
+		return 0, fmt.Errorf("CreateRestrictedToken: %w", callErr)
 	}
 
 	lowSID, err := windows.StringToSid(lowIntegritySIDText)
 	if err != nil {
 		restricted.Close()
-		return 0, "", fmt.Errorf("StringToSid(Low): %w", err)
+		return 0, fmt.Errorf("StringToSid(Low): %w", err)
 	}
 	tml := windows.Tokenmandatorylabel{
 		Label: windows.SIDAndAttributes{
@@ -436,7 +579,7 @@ func restrictSandboxToken(cur windows.Token, jobSID *windows.SID) (windows.Token
 	if err := windows.SetTokenInformation(restricted, windows.TokenIntegrityLevel,
 		&tmlBuf[0], uint32(len(tmlBuf))); err != nil {
 		restricted.Close()
-		return 0, "", fmt.Errorf("SetTokenInformation(TokenIntegrityLevel): %w", err)
+		return 0, fmt.Errorf("SetTokenInformation(TokenIntegrityLevel): %w", err)
 	}
 	runtime.KeepAlive(lowSID)
 
@@ -444,10 +587,10 @@ func restrictSandboxToken(cur windows.Token, jobSID *windows.SID) (windows.Token
 	// to the per-job SID, not to RESTRICTED: every sandboxed run carries
 	// RESTRICTED, and one run could then open another's process.
 	var daclText strings.Builder
-	daclText.WriteString("D:(A;;GA;;;SY)(A;;GA;;;BA)")
-	if !strings.EqualFold(currentUserSID, "S-1-5-18") && !strings.EqualFold(currentUserSID, "S-1-5-32-544") {
+	daclText.WriteString("D:(A;;GA;;;SY)(A;;GA;;;BA)" + ownerKeepsNoRights)
+	if !strings.EqualFold(agentSID, "S-1-5-18") && !strings.EqualFold(agentSID, "S-1-5-32-544") {
 		daclText.WriteString("(A;;GA;;;")
-		daclText.WriteString(currentUserSID)
+		daclText.WriteString(agentSID)
 		daclText.WriteString(")")
 	}
 	daclText.WriteString("(A;;GA;;;")
@@ -456,12 +599,12 @@ func restrictSandboxToken(cur windows.Token, jobSID *windows.SID) (windows.Token
 	sd, err := windows.SecurityDescriptorFromString(daclText.String())
 	if err != nil {
 		restricted.Close()
-		return 0, "", fmt.Errorf("build token default DACL: %w", err)
+		return 0, fmt.Errorf("build token default DACL: %w", err)
 	}
 	dacl, _, err := sd.DACL()
 	if err != nil {
 		restricted.Close()
-		return 0, "", fmt.Errorf("read token default DACL: %w", err)
+		return 0, fmt.Errorf("read token default DACL: %w", err)
 	}
 	tdd := struct {
 		DefaultDacl *windows.ACL
@@ -469,11 +612,11 @@ func restrictSandboxToken(cur windows.Token, jobSID *windows.SID) (windows.Token
 	if err := windows.SetTokenInformation(restricted, windows.TokenDefaultDacl,
 		(*byte)(unsafe.Pointer(&tdd)), uint32(unsafe.Sizeof(tdd))); err != nil {
 		restricted.Close()
-		return 0, "", fmt.Errorf("SetTokenInformation(TokenDefaultDacl): %w", err)
+		return 0, fmt.Errorf("SetTokenInformation(TokenDefaultDacl): %w", err)
 	}
 	runtime.KeepAlive(sd)
 
-	return restricted, currentUserSID, nil
+	return restricted, nil
 }
 
 // sandboxWindowsEnv builds a sanitized environment for a Windows sandboxed
@@ -497,13 +640,6 @@ func sandboxWindowsEnv(jobDir string, spec scriptSpec) []string {
 	env = append(env,
 		"TEMP="+jobDir,
 		"TMP="+jobDir,
-		// A process whose user is SYSTEM gets its temporary folder from here,
-		// not from TEMP (GetTempPath2, which .NET uses). Unset, it is
-		// C:\Windows\SystemTemp, which the restricted token cannot open.
-		// Windows PowerShell writes a test script there when it starts, to see
-		// whether a policy blocks scripts, and stays in ConstrainedLanguage if
-		// it cannot.
-		"SystemTemp="+jobDir,
 		"USERPROFILE="+jobDir,
 		"LOCALAPPDATA="+jobDir,
 		"APPDATA="+jobDir,

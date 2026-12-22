@@ -22,9 +22,10 @@ import (
 // the same tests passed for an administrator and failed for SYSTEM.
 //
 // So the agent grants the RESTRICTED SID (S-1-5-12) a small set of rights on
-// its own window station and desktop. RESTRICTED is one of the restricting SIDs
-// and only a restricted token carries it, so the first check (the token's own
-// SID, SYSTEM) still has to pass, and nothing else gains access. The rights are
+// its own window station and desktop. A run of the service carries RESTRICTED
+// both as a group and as a restricting SID (localServiceToken), so the one
+// entry passes the two checks Windows makes. A token carries it only if whoever
+// made the token put it there, so no other program gains access. The rights are
 // those user32 and the console need to start: to enumerate and read the
 // station, and to read objects, create windows and menus on the desktop. They
 // do not include hooks, journalling, writing to other threads' windows,

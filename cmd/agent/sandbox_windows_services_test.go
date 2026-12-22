@@ -18,9 +18,9 @@ import (
 	"github.com/p1ngu/rmm/internal/protocol"
 )
 
-// A sandboxed run keeps the agent's user, SYSTEM for the installed service, on
-// a restricted token. A Windows service that starts programs for its callers
-// must not take the run for that user. Each route is asked to write a file only
+// A Windows service that starts programs for its callers must not do it for a
+// sandboxed run with more rights than the run has, least of all with those of
+// the agent that started it. Each route is asked to write a file only
 // SYSTEM and Administrators may create; the elevated run is the control and
 // must succeed through every route.
 func TestSandboxedWindowsRunCannotStartProgramsThroughServices(t *testing.T) {

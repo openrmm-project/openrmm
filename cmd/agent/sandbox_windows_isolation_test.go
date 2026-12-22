@@ -20,8 +20,10 @@ import (
 )
 
 // The temporary folder a sandboxed run is given is its job directory, by the
-// environment and by the call .NET makes. For SYSTEM the two differ: Windows
-// ignores TEMP there and reads SystemTemp.
+// environment and by the call .NET makes. Windows PowerShell writes a test script
+// there when it starts, to see whether a policy blocks scripts, and stays in
+// ConstrainedLanguage if it cannot. For a program that runs as SYSTEM the two
+// differ: Windows ignores TEMP there.
 func TestSandboxedWindowsTemporaryFolderIsTheJobDirectory(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

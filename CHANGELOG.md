@@ -45,9 +45,10 @@ tag.
     `/etc/rmm-agent` with `0600` state files, orphan cleanup), and a
     `CreateRestrictedToken` + Low Integrity (`S-1-16-4096`) + per-job SID +
     `JOB_OBJECT_UILIMIT_ALL` worker on Windows (denying reads/writes on
-    `C:\ProgramData\rmm-agent`, with a logon session of its own, so it does not
-    sign in on the network as the computer, and supporting opt-in PowerShell
-    `ConstrainedLanguageMode` set as the first statement of the script).
+    `C:\ProgramData\rmm-agent`; run by the installed service, it is
+    `LocalService` and not `SYSTEM`, with a logon session of its own, so it does
+    not sign in on the network as the computer; opt-in PowerShell
+    `ConstrainedLanguageMode` is set as the first statement of the script).
   - **Endpoint-enforced local policy (`policy.json`) and offline Ed25519 script
     signing:** agents honor an administrator-managed `policy.json` (or
     `-policy-file` / `RMM_POLICY_FILE`, failing closed on bad permissions,

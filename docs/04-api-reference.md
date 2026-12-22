@@ -166,7 +166,7 @@ acknowledges that confirmation.
 | GET | `/api/jobs/{id}` | `jobs.view` | One job (with result) |
 | POST | `/api/jobs/{id}/approve` | `jobs.manage` | Approve → dispatch |
 | POST | `/api/jobs/{id}/reject` | `jobs.manage` | Reject a proposal |
-| POST | `/api/jobs/{id}/cancel` | `jobs.manage` | Reject if pending, or request cancel of a running job |
+| POST | `/api/jobs/{id}/cancel` | `jobs.manage` | Reject a job awaiting approval; end one that was approved but not sent yet (offline device, or an agent too old for its execution mode), which is then never sent; or request cancel of a running job |
 | POST | `/api/jobs/{id}/complete` | `jobs.manage` | Force-finalize an in-flight job as completed (or failed with `{"success":false}`) when the agent's result never arrived — audited as `job.complete_manual` |
 | GET | `/api/jobs/batch/{batch_id}` | `jobs.view` | The jobs in a bulk batch (scope-filtered) |
 | POST | `/api/jobs/batch/{batch_id}/approve` | `jobs.manage` | Approve every awaiting job in the batch |
@@ -563,7 +563,7 @@ Two profiles; details in [20-email-notifications](20-email-notifications.md).
 | GET/POST | `/api/policies/{id}/exclusions` | `policies.view` / `policies.manage` | List, or add `{agent_id}`: devices the policy leaves out whichever assignment reaches them. Audited as `policy.exclude` |
 | DELETE | `/api/policies/{id}/exclusions/{agentID}` | `policies.manage` | Put the device back. Audited as `policy.include` |
 | GET | `/api/policies/{id}/review` | `policies.view` | Everything switching the policy on puts into effect — scopes, tasks, checks, pending AI proposals — sealed with a `fingerprint`. Tasks need `tasks.view` and checks `checks.view`; a review missing either, or read by a restricted principal (who sees only its own scopes), has no fingerprint |
-| POST | `/api/policies/{id}/activate` | `policies.manage`, `tasks.view`, `checks.view` (+ `tasks.manage` / `checks.manage` when it carries AI proposals of them) | `{fingerprint}` of the review read. Switches the policy on and approves its AI proposals in one transaction; **409** when the policy changed after the review. Unrestricted principals only. Audited as `policy.activate` |
+| POST | `/api/policies/{id}/activate` | `policies.manage`, `tasks.view`, `checks.view` (+ `scripts.view` when a task or check of it runs a library script, `tasks.manage` / `checks.manage` when it carries AI proposals of them) | `{fingerprint}` of the review read. Switches the policy on and approves its AI proposals in one transaction; **409** when the policy changed after the review. Unrestricted principals only. Audited as `policy.activate` |
 | POST | `/api/policies/{id}/deactivate` | `policies.manage` | Switch the policy off: it applies nothing until activated again. Audited as `policy.deactivate` |
 
 ## Alerts

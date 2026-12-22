@@ -37,6 +37,7 @@ func TestLibraryOnlyMigrationConvertsInlineCodePostgres(t *testing.T) {
 	libID := uuid.NewString()
 	exec(`INSERT INTO scripts (id,name,shell,body,execution_mode) VALUES ($1,'already in the library','bash','echo lib','elevated')`, libID)
 	byPerson, proposal, approvedAI, inLibrary, empty := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	leftover, noShell := uuid.NewString(), uuid.NewString()
 	task := func(id, name, shell, script, proposedBy, approvedBy string, scriptID any, enabled bool) {
 		t.Helper()
 		exec(`INSERT INTO tasks (id,name,shell,script,script_id,schedule_kind,interval_sec,enabled,proposed_by,approved_by)
@@ -47,8 +48,12 @@ func TestLibraryOnlyMigrationConvertsInlineCodePostgres(t *testing.T) {
 	task(approvedAI, "AI backup", "bash", "restic backup /", "ai:alice", "bob", nil, true)
 	task(inLibrary, "Library task", "bash", "", "", "", libID, true)
 	task(empty, "Nothing to run", "bash", "   ", "", "", nil, false)
+	// An API client could send both a library script and text, and the library
+	// script is what ran; and it could leave the shell out.
+	task(leftover, "Both", "sh", "echo leftover", "", "", libID, true)
+	task(noShell, "No shell", "", "echo plain", "", "", nil, true)
 
-	byPersonCheck, proposalCheck, diskCheck := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	byPersonCheck, proposalCheck, diskCheck, oddCheck := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	check := func(id, typ, name, config, proposedBy, approvedBy string, enabled bool) {
 		t.Helper()
 		exec(`INSERT INTO checks (id,type,name,config,interval_sec,enabled,proposed_by,approved_by) VALUES ($1,$2,$3,$4::jsonb,300,$5,$6,$7)`,
@@ -57,6 +62,10 @@ func TestLibraryOnlyMigrationConvertsInlineCodePostgres(t *testing.T) {
 	check(byPersonCheck, "script", "Spooler running", `{"shell":"powershell","script":"Get-Service Spooler","network":"none","constrained_language":true}`, "", "", true)
 	check(proposalCheck, "script", "AI probe", `{"shell":"bash","script":"systemctl is-active cups"}`, "mcp:claude", "", false)
 	check(diskCheck, "diskspace", "Disk", `{"path":"/"}`, "", "", true)
+
+	// Nothing read a script_id in a check's config before, so any value in it
+	// is only something a client left there.
+	check(oddCheck, "script", "Odd", `{"script_id":"not-an-id","shell":"","script":"uptime"}`, "", "", true)
 
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
@@ -107,6 +116,13 @@ func TestLibraryOnlyMigrationConvertsInlineCodePostgres(t *testing.T) {
 	if lib, _ := st.GetScript(ctx, libID); lib.HiddenFromScoped {
 		t.Fatal("an existing library script was hidden")
 	}
+	if tk, _ := st.GetTask(ctx, leftover); tk.ScriptID == nil || *tk.ScriptID != libID || tk.Script != "" || tk.Shell != "" {
+		t.Fatalf("a task keeps its library script and loses the leftover text: %+v", tk)
+	}
+	sid, _, _ = converted(noShell)
+	if sc, err = st.GetScript(ctx, sid); err != nil || sc.Shell != "bash" || sc.Body != "echo plain" {
+		t.Fatalf("a task without a shell = %+v %v", sc, err)
+	}
 	if tk, _ := st.GetTask(ctx, empty); tk.ScriptID != nil {
 		t.Fatalf("a task with no code was given a script: %+v", tk)
 	}
@@ -132,6 +148,11 @@ func TestLibraryOnlyMigrationConvertsInlineCodePostgres(t *testing.T) {
 	if sc, err = st.GetScript(ctx, sid); err != nil || sc.Shell != "powershell" || sc.Body != "Get-Service Spooler" || sc.Category != "Converted from checks" || !sc.HiddenFromScoped || sc.Pending {
 		t.Fatalf("converted check script = %+v %v", sc, err)
 	}
+	cfg = cfgOf(oddCheck)
+	sid, _ = cfg["script_id"].(string)
+	if sc, err = st.GetScript(ctx, sid); err != nil || sc.Shell != "bash" || sc.Body != "uptime" || cfg["script"] != nil {
+		t.Fatalf("a check with something else in script_id = %v %+v %v", cfg, sc, err)
+	}
 	cfg = cfgOf(proposalCheck)
 	sid, _ = cfg["script_id"].(string)
 	if sc, err = st.GetScript(ctx, sid); err != nil || !sc.Pending || sc.ProposedBy != "mcp:claude" {
@@ -146,21 +167,21 @@ func TestLibraryOnlyMigrationConvertsInlineCodePostgres(t *testing.T) {
 
 	// ---- The audit trail names every conversion, and nothing is converted twice ----
 	var n int
-	if err := st.pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action='script.convert' AND actor='system:migration-054'`).Scan(&n); err != nil || n != 5 {
-		t.Fatalf("conversions audited = %d (%v), want 5", n, err)
+	if err := st.pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action='script.convert' AND actor='system:migration-054'`).Scan(&n); err != nil || n != 7 {
+		t.Fatalf("conversions audited = %d (%v), want 7", n, err)
 	}
 	var detail string
 	if err := st.pool.QueryRow(ctx, `SELECT detail::text FROM audit_log WHERE action='script.convert' AND detail->>'task_id'=$1`, proposal).Scan(&detail); err != nil || !strings.Contains(detail, `"pending": true`) {
 		t.Fatalf("the audit record of the proposal = %s (%v)", detail, err)
 	}
-	if err := st.pool.QueryRow(ctx, `SELECT count(*) FROM scripts WHERE category IN ('Converted from tasks','Converted from checks')`).Scan(&n); err != nil || n != 5 {
-		t.Fatalf("converted scripts = %d (%v), want 5", n, err)
+	if err := st.pool.QueryRow(ctx, `SELECT count(*) FROM scripts WHERE category IN ('Converted from tasks','Converted from checks')`).Scan(&n); err != nil || n != 7 {
+		t.Fatalf("converted scripts = %d (%v), want 7", n, err)
 	}
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatalf("reapply migrations: %v", err)
 	}
-	if err := st.pool.QueryRow(ctx, `SELECT count(*) FROM scripts WHERE category IN ('Converted from tasks','Converted from checks')`).Scan(&n); err != nil || n != 5 {
-		t.Fatalf("converted scripts after reapplying = %d (%v), want 5", n, err)
+	if err := st.pool.QueryRow(ctx, `SELECT count(*) FROM scripts WHERE category IN ('Converted from tasks','Converted from checks')`).Scan(&n); err != nil || n != 7 {
+		t.Fatalf("converted scripts after reapplying = %d (%v), want 7", n, err)
 	}
 
 	// ---- Hiding is a flag of its own, and a category count honours it ----
@@ -186,7 +207,7 @@ func TestLibraryOnlyMigrationConvertsInlineCodePostgres(t *testing.T) {
 		}
 		return 0
 	}
-	if all, scoped := count(false), count(true); all != 3 || scoped != 0 {
-		t.Fatalf("category counts: all=%d scoped=%d, want 3 and 0", all, scoped)
+	if all, scoped := count(false), count(true); all != 4 || scoped != 0 {
+		t.Fatalf("category counts: all=%d scoped=%d, want 4 and 0", all, scoped)
 	}
 }

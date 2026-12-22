@@ -107,7 +107,7 @@ func TestPolicyActivationThroughTheAPIE2E(t *testing.T) {
 	}
 	restore()
 	// Able to read everything but not to approve the AI task and check inside.
-	restore = f.asUser(t, "", []string{models.PermPoliciesView, models.PermPoliciesManage, models.PermTasksView, models.PermChecksView}, nil)
+	restore = f.asUser(t, "", []string{models.PermPoliciesView, models.PermPoliciesManage, models.PermTasksView, models.PermChecksView, models.PermScriptsView}, nil)
 	if rec := f.do(http.MethodPost, base+"/activate", body); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "tasks.manage") {
 		t.Fatalf("activation without tasks/checks manage = %d %s", rec.Code, rec.Body.String())
 	}

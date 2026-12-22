@@ -1313,6 +1313,8 @@
   'edits.pendingTarget': 'Esto sigue siendo una propuesta pendiente de revisión. Revísala en su propia pantalla: una edición no puede aprobarla.',
   'edits.before': 'Ahora',
   'edits.after': 'Después de la edición',
+  'edits.script': 'Script que pasaría a ejecutarse: {name}',
+  'edits.scriptNoCode': 'Para leer su código hace falta el permiso de ver scripts.',
   'edits.attachAdded': 'También se aplicará a',
   'edits.attachRemoved': 'Dejará de aplicarse a',
   'edits.assignAdded': 'Asignaciones añadidas',

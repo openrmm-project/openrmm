@@ -147,3 +147,32 @@ func VisibleScripts(all []Script, scoped bool) []Script {
 func ScriptMayBeNamed(sc *Script, scoped bool, current string) bool {
 	return sc == nil || ScriptVisibleTo(sc, scoped) || sc.ID == current
 }
+
+// ReferencedScriptIDs lists, without repeats, the library scripts a set of
+// tasks and checks runs.
+func ReferencedScriptIDs(tasks, checkFailureTasks []Task, checks []Check) []string {
+	seen := map[string]bool{}
+	var ids []string
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	for _, group := range [][]Task{tasks, checkFailureTasks} {
+		for _, t := range group {
+			if t.ScriptID != nil {
+				add(*t.ScriptID)
+			}
+		}
+	}
+	for _, c := range checks {
+		if c.Type != CheckScript {
+			continue
+		}
+		if cfg, err := ParseScriptCheckConfig(c.Config); err == nil {
+			add(cfg.ScriptID)
+		}
+	}
+	return ids
+}

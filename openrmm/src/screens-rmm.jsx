@@ -907,7 +907,15 @@ function EditProposalReview({ id, onClose }) {
   const p = d?.proposal;
   const names = d?.names || {};
   const label = (key) => names[key] || key.slice(key.indexOf(':') + 1);
+  // The library script a task (script_id) or a script check (config.script_id)
+  // runs, by name and mode: an id does not tell a reviewer what would run.
+  const scripts = d?.scripts || {};
+  const scriptIn = (view) => view?.fields?.script_id || view?.fields?.config?.script_id || '';
+  const scriptLabel = (sid) => (scripts[sid] ? `${scripts[sid].name} · ${t(scripts[sid].execution_mode === 'elevated' ? 'execmode.elevated' : 'execmode.sandboxed')} (${sid})` : sid);
+  const newScript = d && !d.gone && scriptIn(d.proposed) !== scriptIn(d.current) ? scripts[scriptIn(d.proposed)] : null;
   const fieldValue = (key, v) => {
+    if (key === 'script_id' && v) return scriptLabel(v);
+    if (key === 'config' && scripts[v?.script_id]) return scriptLabel(v.script_id) + '\n' + editValue(v);
     if (key === 'trigger_check_ids' && Array.isArray(v)) {
       return v.length ? v.map((id) => (names['check:' + id] ? `${names['check:' + id]} (${id})` : id)).join('\n') : '—';
     }
@@ -953,6 +961,12 @@ function EditProposalReview({ id, onClose }) {
             </div>
           </div>
         ))}
+        {newScript && (
+          <div className="space-y-1.5" data-edit-script="">
+            <div className="flex items-center gap-2 text-[12px] font-semibold text-ink">{t('edits.script', { name: newScript.name })}<ExecutionModeBadge mode={newScript.execution_mode} size="sm" /></div>
+            {newScript.body ? <CodeBlock code={newScript.body} shell={newScript.shell} maxHeight={260} />
+              : <div className="text-[12px] text-faint">{t('edits.scriptNoCode')}</div>}
+          </div>)}
         {diff && <>
           {changeList(t('edits.attachAdded'), diff.attachments.added, label)}
           {changeList(t('edits.attachRemoved'), diff.attachments.removed, label)}

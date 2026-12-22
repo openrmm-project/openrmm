@@ -183,3 +183,66 @@ func TestValidatePatchPolicy(t *testing.T) {
 		}
 	}
 }
+
+// A review shows the code of a library script only to a caller who may read the
+// library, and only the scripts of the tasks and checks it still shows. What it
+// leaves out also takes the fingerprint, and is not counted.
+func TestPolicyReviewLimitsScriptsToWhatTheCallerMayRead(t *testing.T) {
+	ofTask, ofCheck, hidden := "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"
+	review := func() *PolicyReview {
+		r := &PolicyReview{
+			Policy: Policy{ID: "p1", Name: "Servers"},
+			Tasks:  []Task{{ID: "t1", Name: "Clean", ScriptID: &ofTask}, {ID: "t2", Name: "Rotate", ScriptID: &hidden}},
+			Checks: []Check{{ID: "c1", Type: CheckScript, Name: "Probe", Config: ScriptCheckConfig{ScriptID: ofCheck}.Raw()}},
+			Scripts: []Script{
+				{ID: ofTask, Name: "clean", Body: "echo clean"},
+				{ID: ofCheck, Name: "probe", Body: "echo probe", ProposedBy: "ai:x"},
+				{ID: hidden, Name: "rotate", Body: "echo rotate", ProposedBy: "ai:x", HiddenFromScoped: true},
+			},
+		}
+		r.Seal()
+		return r
+	}
+	names := func(r *PolicyReview) string {
+		var out []string
+		for _, sc := range r.Scripts {
+			out = append(out, sc.Name)
+		}
+		return strings.Join(out, ",")
+	}
+	for name, tc := range map[string]struct {
+		cut          func(*PolicyReview)
+		read, scoped bool
+		want         string
+		pending      int
+		sealed       bool
+	}{
+		"reads the library":           {nil, true, false, "clean,probe,rotate", 2, true},
+		"without scripts.view":        {nil, false, false, "", 0, false},
+		"scoped, one hidden":          {nil, true, true, "clean,probe", 1, false},
+		"the checks were left out":    {func(r *PolicyReview) { r.Checks = nil }, true, false, "clean,rotate", 1, false},
+		"nothing shown runs a script": {func(r *PolicyReview) { r.Checks, r.Tasks = nil, nil }, true, false, "", 0, false},
+	} {
+		r := review()
+		if r.PendingScripts != 2 || r.Fingerprint == "" {
+			t.Fatalf("sealed review: %+v", r)
+		}
+		if tc.cut != nil {
+			tc.cut(r)
+		}
+		r.LimitScripts(tc.read, tc.scoped)
+		if names(r) != tc.want || r.PendingScripts != tc.pending || (r.Fingerprint != "") != tc.sealed {
+			t.Errorf("%s: scripts %q pending %d sealed %v, want %q %d %v", name, names(r), r.PendingScripts, r.Fingerprint != "", tc.want, tc.pending, tc.sealed)
+		}
+		if r.Scripts == nil {
+			t.Errorf("%s: scripts must stay a list", name)
+		}
+	}
+	// A policy that runs no script hides nothing from a caller who cannot read
+	// the library, who can then still activate it.
+	plain := &PolicyReview{Policy: Policy{ID: "p2"}, Checks: []Check{{ID: "c2", Type: CheckMemory, Config: json.RawMessage(`{}`)}}}
+	plain.Seal()
+	if plain.LimitScripts(false, false); plain.Fingerprint == "" {
+		t.Error("a policy without scripts lost its fingerprint")
+	}
+}

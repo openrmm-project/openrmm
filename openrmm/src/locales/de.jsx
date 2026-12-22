@@ -1313,6 +1313,8 @@
   'edits.pendingTarget': 'Das ist noch ein Vorschlag, der auf Prüfung wartet. Prüfe ihn auf seiner eigenen Seite: Eine Änderung kann ihn nicht freigeben.',
   'edits.before': 'Jetzt',
   'edits.after': 'Nach der Änderung',
+  'edits.script': 'Skript, das dann ausgeführt würde: {name}',
+  'edits.scriptNoCode': 'Zum Lesen des Codes ist die Berechtigung zum Anzeigen von Skripten nötig.',
   'edits.attachAdded': 'Gilt zusätzlich für',
   'edits.attachRemoved': 'Gilt nicht mehr für',
   'edits.assignAdded': 'Hinzugefügte Zuweisungen',

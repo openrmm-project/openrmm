@@ -231,7 +231,9 @@ changes every task and check that runs it.
   the task or check now names it. The review state travels with it: what a
   person wrote or approved becomes a script that needs no review, and an AI
   proposal nobody approved becomes a script that is still a proposal. No script
-  is released for the AI to run on its own. Each conversion is an audit entry
+  is released for the AI to run on its own. What the scheduler ignored goes away:
+  a task that named a library script and also kept old text of its own keeps the
+  script, and text without a shell becomes a `bash` script. Each conversion is an audit entry
   (`script.convert`, by `system:migration-054`) naming the task or check and the
   script.
 - **Who reads a converted script.** The library is global, so anyone with
@@ -461,12 +463,15 @@ server re-reads the policy with its rows locked and refuses the activation
 more task while the dialog was open, or a colleague who edited a script — and
 the console reloads the review for a second reading. A task or check a person
 switched off stays off. Activating takes `policies.manage` and an unrestricted
-principal, as every policy mutation does, plus `tasks.view` and `checks.view`:
+principal, as every policy mutation does, plus `tasks.view` and `checks.view`,
+and `scripts.view` when a task or check of the policy runs a library script:
 nobody switches on what they cannot read. Approving the AI tasks or checks
 inside also takes `tasks.manage` or `checks.manage`, so the activation never
 makes an approval its caller could not make alone. The review shows only what
 its reader may see — without `tasks.view` or `checks.view` that section is left
-out and the review carries no fingerprint, and a principal confined to some
+out, without `scripts.view` the scripts' code is, a script hidden from users
+restricted to a scope of clients is left out for them, and in each case the
+review carries no fingerprint — and a principal confined to some
 clients sees only the scopes it controls, as the assignment listing does. Audited as `policy.activate`
 with the policy name and the number of tasks and checks approved.
 

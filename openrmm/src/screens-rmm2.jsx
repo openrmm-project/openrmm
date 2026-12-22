@@ -1011,8 +1011,9 @@ function PolicyDetail({ policy, onClose, onSaved }) {
         <div className="flex-1 min-w-0"><h2 className="text-[16px] font-semibold text-ink truncate">{policy.name}</h2><div className="text-[12px] text-muted truncate">{policy.description || t('pol.noDescription')}</div></div>
         {can('policies.manage') && (policy.enabled
           ? <Button size="sm" variant="ghost" icon="reject" onClick={() => setConfirmOff(true)}>{t('pol.deactivate')}</Button>
-          // Activating needs to read what it switches on, as the server requires.
-          : can('tasks.view') && can('checks.view') && <Button size="sm" variant="primary" icon="check" onClick={() => setActivating(true)}>{t('pol.activate')}</Button>)}
+          // Activating needs to read what it switches on, as the server requires:
+          // its tasks and checks, and the library scripts they run.
+          : can('tasks.view') && can('checks.view') && (can('scripts.view') || !(tasks.length || checks.some((c) => c.type === 'script'))) && <Button size="sm" variant="primary" icon="check" onClick={() => setActivating(true)}>{t('pol.activate')}</Button>)}
         {can('policies.manage') && <Button size="sm" variant="ghost" icon="edit" onClick={() => setEditing({ name: policy.name, description: policy.description || '' })}>{t('action.edit')}</Button>}
         <button onClick={onClose} className="text-faint hover:text-ink p-1"><Icon name="close" size={18} /></button>
       </div>

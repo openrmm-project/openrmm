@@ -139,7 +139,7 @@ func TestPolicyActivationWaitsForItsScriptsIntegration(t *testing.T) {
 		t.Fatalf("the review does not show the script it would run: %+v", review.Scripts)
 	}
 	id := review.Policy.ID
-	rights := ActivationRights{true, true}
+	rights := ActivationRights{true, true, true}
 	if _, err := f.st.ActivatePolicy(f.ctx, id, "admin", review.Fingerprint, rights); !errors.Is(err, ErrScriptPending) {
 		t.Fatalf("a policy was switched on while its script awaited review: %v", err)
 	}

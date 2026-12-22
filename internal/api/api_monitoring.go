@@ -60,6 +60,11 @@ func applyCheckDefaults(body []byte, c *models.Check, existing *models.Check) {
 	}
 	setFloat("hysteresis", &c.Hysteresis, 2, oldHysteresis)
 	if existing != nil {
+		// The stored mode is what an edit that names none keeps, so it is what
+		// the edit is validated against.
+		if c.ExecutionMode == "" {
+			c.ExecutionMode = existing.ExecutionMode
+		}
 		if _, ok := raw["enabled"]; !ok {
 			c.Enabled = existing.Enabled
 		}
@@ -124,7 +129,8 @@ func decodeTaskPayload(body []byte, fallbackTimeout int) (models.Task, error) {
 // already runs it, but not hand it to another.
 func (s *Server) requireTaskScript(w http.ResponseWriter, r *http.Request, t *models.Task, current string) bool {
 	sc, err := s.store.LibraryScriptFor(r.Context(), *t.ScriptID, t.Enabled)
-	if err == nil && !models.ScriptMayBeNamed(sc, s.scopeUserID(r) != "", current) {
+	// Before the script's state is mentioned: a hidden one reads as missing.
+	if !models.ScriptMayBeNamed(sc, s.scopeUserID(r) != "", current) {
 		err = store.ErrNoSuchScript
 	}
 	if err != nil {
@@ -146,7 +152,8 @@ func (s *Server) requireCheckScript(w http.ResponseWriter, r *http.Request, c *m
 		return false
 	}
 	sc, err := s.store.LibraryScriptForCheck(r.Context(), cfg.ScriptID, c.Enabled)
-	if err == nil && !models.ScriptMayBeNamed(sc, s.scopeUserID(r) != "", current) {
+	// Before the script's state is mentioned: a hidden one reads as missing.
+	if !models.ScriptMayBeNamed(sc, s.scopeUserID(r) != "", current) {
 		err = store.ErrNoSuchScript
 	}
 	if err != nil {
@@ -746,6 +753,11 @@ func (s *Server) updateTask(w http.ResponseWriter, r *http.Request) {
 	// script text of its own is refused, as it is on create.
 	if t.ScriptID == nil && strings.TrimSpace(t.Script) == "" {
 		t.ScriptID = existing.ScriptID
+	}
+	// An edit that names no mode keeps the stored one, and the audit has to say
+	// which one an approval was given for.
+	if t.ExecutionMode == "" {
+		t.ExecutionMode = existing.ExecutionMode
 	}
 	if err := models.ValidateTaskScript(&t); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())

@@ -68,7 +68,7 @@ func (s *Store) DeleteScriptIfUnused(ctx context.Context, id string) error {
 // TaskScriptSearchFields fetches only the visible library metadata needed
 // for task search, without loading script bodies or variable declarations.
 func (s *Store) TaskScriptSearchFields(ctx context.Context, tasks []models.Task, scoped bool) (map[string][]string, error) {
-	ids := referencedScriptIDs(tasks, nil, nil)
+	ids := models.ReferencedScriptIDs(tasks, nil, nil)
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -115,39 +115,14 @@ func scriptsByID(ctx context.Context, q dbQuerier, ids []string) ([]models.Scrip
 	return out, rows.Err()
 }
 
-// referencedScriptIDs lists, without repeats, the library scripts a set of
-// tasks and checks run.
-func referencedScriptIDs(tasks, checkFailureTasks []models.Task, checks []models.Check) []string {
-	seen := map[string]bool{}
-	var ids []string
-	add := func(id string) {
-		if id != "" && !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
-		}
-	}
-	for _, group := range [][]models.Task{tasks, checkFailureTasks} {
-		for _, t := range group {
-			if t.ScriptID != nil {
-				add(*t.ScriptID)
-			}
-		}
-	}
-	for _, c := range checks {
-		if c.Type != models.CheckScript {
-			continue
-		}
-		if cfg, err := models.ParseScriptCheckConfig(c.Config); err == nil {
-			add(cfg.ScriptID)
-		}
-	}
-	return ids
-}
-
 // LibraryScriptFor loads the script a task or script check runs. A script that
 // does not exist is ErrNoSuchScript. With switchedOn, a script nobody has
 // reviewed is refused too (ErrScriptPending): what would run it on a schedule
 // stays off until a person has read the code.
+//
+// A script that exists is returned along with the error about its state, so a
+// caller can first answer whether the user may know of it at all: a script
+// hidden from them has to read as missing, whatever state it is in.
 func (s *Store) LibraryScriptFor(ctx context.Context, id string, switchedOn bool) (*models.Script, error) {
 	sc, err := s.GetScript(ctx, id)
 	if errors.Is(err, ErrNotFound) {
@@ -157,7 +132,7 @@ func (s *Store) LibraryScriptFor(ctx context.Context, id string, switchedOn bool
 		return nil, err
 	}
 	if switchedOn && models.ScriptAwaitingReview(sc) {
-		return nil, ErrScriptPending
+		return sc, ErrScriptPending
 	}
 	return sc, nil
 }
@@ -168,10 +143,10 @@ func (s *Store) LibraryScriptFor(ctx context.Context, id string, switchedOn bool
 func (s *Store) LibraryScriptForCheck(ctx context.Context, id string, switchedOn bool) (*models.Script, error) {
 	sc, err := s.LibraryScriptFor(ctx, id, switchedOn)
 	if err != nil {
-		return nil, err
+		return sc, err
 	}
 	if len(sc.Variables) > 0 {
-		return nil, models.ErrCheckScriptVariables
+		return sc, models.ErrCheckScriptVariables
 	}
 	return sc, nil
 }

@@ -159,7 +159,7 @@ func TestSwitchedOffPolicyAppliesNothingIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := f.st.ActivatePolicy(f.ctx, pol.ID, "admin", review.Fingerprint, ActivationRights{})
+	out, err := f.st.ActivatePolicy(f.ctx, pol.ID, "admin", review.Fingerprint, ActivationRights{ReadScripts: true})
 	if err != nil || !out.Policy.Enabled || out.ApprovedPolicy || out.ApprovedTasks != 0 {
 		t.Fatalf("reactivate: %+v %v", out, err)
 	}
@@ -201,7 +201,7 @@ func TestPolicyProposalIsInertUntilActivatedIntegration(t *testing.T) {
 	}
 
 	for _, fp := range []string{"", "bogus"} {
-		if _, err := f.st.ActivatePolicy(f.ctx, pol.ID, "admin", fp, ActivationRights{true, true}); !errors.Is(err, ErrReviewStale) || !errors.Is(err, ErrConflict) {
+		if _, err := f.st.ActivatePolicy(f.ctx, pol.ID, "admin", fp, ActivationRights{true, true, true}); !errors.Is(err, ErrReviewStale) || !errors.Is(err, ErrConflict) {
 			t.Fatalf("fingerprint %q: %v", fp, err)
 		}
 	}
@@ -209,7 +209,7 @@ func TestPolicyProposalIsInertUntilActivatedIntegration(t *testing.T) {
 	if _, err := f.st.CreateTask(f.ctx, shellTask(pol.ID, false, "mcp:api")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.st.ActivatePolicy(f.ctx, pol.ID, "admin", review.Fingerprint, ActivationRights{true, true}); !errors.Is(err, ErrReviewStale) {
+	if _, err := f.st.ActivatePolicy(f.ctx, pol.ID, "admin", review.Fingerprint, ActivationRights{true, true, true}); !errors.Is(err, ErrReviewStale) {
 		t.Fatalf("a review that missed a task was accepted: %v", err)
 	}
 	// A person adds a task of their own, switched off; it stays off.
@@ -221,17 +221,17 @@ func TestPolicyProposalIsInertUntilActivatedIntegration(t *testing.T) {
 	if err != nil || fresh.PendingTasks != 2 || fresh.Fingerprint == review.Fingerprint {
 		t.Fatalf("fresh review: %+v %v", fresh, err)
 	}
-	if _, err := f.st.ActivatePolicy(f.ctx, pol.ID, "admin", fresh.Fingerprint, ActivationRights{ApproveChecks: true}); !errors.Is(err, ErrApprovalNotPermitted) {
+	if _, err := f.st.ActivatePolicy(f.ctx, pol.ID, "admin", fresh.Fingerprint, ActivationRights{ApproveChecks: true, ReadScripts: true}); !errors.Is(err, ErrApprovalNotPermitted) {
 		t.Fatalf("tasks approved without the tasks permission: %v", err)
 	}
-	if _, err := f.st.ActivatePolicy(f.ctx, pol.ID, "admin", fresh.Fingerprint, ActivationRights{ApproveTasks: true}); !errors.Is(err, ErrApprovalNotPermitted) {
+	if _, err := f.st.ActivatePolicy(f.ctx, pol.ID, "admin", fresh.Fingerprint, ActivationRights{ApproveTasks: true, ReadScripts: true}); !errors.Is(err, ErrApprovalNotPermitted) {
 		t.Fatalf("checks approved without the checks permission: %v", err)
 	}
 	if still, _ := f.st.GetPolicy(f.ctx, pol.ID); still.Enabled {
 		t.Fatal("a refused activation switched the policy on")
 	}
 
-	out, err := f.st.ActivatePolicy(f.ctx, pol.ID, "admin", fresh.Fingerprint, ActivationRights{true, true})
+	out, err := f.st.ActivatePolicy(f.ctx, pol.ID, "admin", fresh.Fingerprint, ActivationRights{true, true, true})
 	if err != nil || !out.ApprovedPolicy || out.ApprovedTasks != 2 || out.ApprovedChecks != 1 || !out.Policy.Enabled || out.Policy.ApprovedBy != "admin" || out.Policy.Pending {
 		t.Fatalf("activation: %+v %v", out, err)
 	}
@@ -255,11 +255,11 @@ func TestPolicyProposalIsInertUntilActivatedIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	again, _ := f.st.PolicyReview(f.ctx, pol.ID)
-	second, err := f.st.ActivatePolicy(f.ctx, pol.ID, "other", again.Fingerprint, ActivationRights{})
+	second, err := f.st.ActivatePolicy(f.ctx, pol.ID, "other", again.Fingerprint, ActivationRights{ReadScripts: true})
 	if err != nil || second.ApprovedPolicy || second.Policy.ApprovedBy != "admin" {
 		t.Fatalf("second activation: %+v %v", second, err)
 	}
-	if _, err := f.st.ActivatePolicy(f.ctx, uuid.NewString(), "admin", "x", ActivationRights{}); !errors.Is(err, ErrNotFound) {
+	if _, err := f.st.ActivatePolicy(f.ctx, uuid.NewString(), "admin", "x", ActivationRights{ReadScripts: true}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing policy: %v", err)
 	}
 }

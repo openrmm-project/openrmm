@@ -1326,6 +1326,8 @@
   'edits.pendingTarget': 'This is still a proposal awaiting review. Review it on its own screen: an edit cannot approve it.',
   'edits.before': 'Now',
   'edits.after': 'After the edit',
+  'edits.script': 'Script it would run: {name}',
+  'edits.scriptNoCode': 'Reading its code takes the permission to view scripts.',
   'edits.attachAdded': 'Will also apply to',
   'edits.attachRemoved': 'Will no longer apply to',
   'edits.assignAdded': 'Assignments added',

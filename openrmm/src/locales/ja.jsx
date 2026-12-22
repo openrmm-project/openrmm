@@ -1313,6 +1313,8 @@
   'edits.pendingTarget': 'これはまだレビュー待ちの提案です。専用の画面でレビューしてください。編集で承認することはできません。',
   'edits.before': '現在',
   'edits.after': '編集後',
+  'edits.script': '実行されるようになるスクリプト: {name}',
+  'edits.scriptNoCode': 'コードを読むにはスクリプトの表示権限が必要です。',
   'edits.attachAdded': '追加の適用先',
   'edits.attachRemoved': '適用されなくなる先',
   'edits.assignAdded': '追加される割り当て',

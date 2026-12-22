@@ -214,11 +214,11 @@ func withLibraryFlow(err error) error {
 func (tc ToolContext) requireLibraryScripts(ctx context.Context, ids ...string) error {
 	for _, id := range ids {
 		sc, err := tc.Store.LibraryScriptFor(ctx, id, false)
-		if err != nil {
-			return err
-		}
 		if !models.ScriptMayBeNamed(sc, tc.ScopeUserID != "", "") {
 			return store.ErrNoSuchScript
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return nil
@@ -228,11 +228,12 @@ func (tc ToolContext) requireLibraryScripts(ctx context.Context, ids ...string) 
 // cannot bind script variables.
 func (tc ToolContext) requireCheckLibraryScript(ctx context.Context, id string) error {
 	sc, err := tc.Store.LibraryScriptForCheck(ctx, id, false)
-	if err != nil {
-		return err
-	}
+	// Before the script's state is mentioned: a hidden one reads as missing.
 	if !models.ScriptMayBeNamed(sc, tc.ScopeUserID != "", "") {
 		return store.ErrNoSuchScript
+	}
+	if err != nil {
+		return err
 	}
 	return nil
 }

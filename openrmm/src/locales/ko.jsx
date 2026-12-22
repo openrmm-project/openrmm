@@ -1278,6 +1278,8 @@
   'edits.pendingTarget': "아직 검토를 기다리는 제안입니다. 해당 화면에서 검토하세요. 편집으로는 승인할 수 없습니다.",
   'edits.before': "현재",
   'edits.after': "편집 후",
+  'edits.script': '실행하게 될 스크립트: {name}',
+  'edits.scriptNoCode': '코드를 읽으려면 스크립트 보기 권한이 필요합니다.',
   'edits.attachAdded': "추가로 적용할 대상",
   'edits.attachRemoved': "더 이상 적용하지 않을 대상",
   'edits.assignAdded': "추가된 할당",

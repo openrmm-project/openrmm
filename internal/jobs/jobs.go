@@ -1002,7 +1002,13 @@ func (s *Service) RejectBatch(ctx context.Context, batchID, actor string) (int, 
 	return n, nil
 }
 
-// Cancel stops a job. Proposals (not yet dispatched) are rejected; in-flight
+// canceledBeforeSend is what a job cancelled while it still waited reports.
+const canceledBeforeSend = "canceled before it was sent to the device"
+
+// Cancel stops a job. Proposals (not yet dispatched) are rejected. A job that
+// still waits to be sent (the device is offline, or it is held until the agent
+// is updated) is finalized here: the agent has never heard of it, so telling
+// the agent would change nothing and the job would be sent later. In-flight
 // jobs get a job_cancel pushed to the agent, which kills the process and reports
 // the result. If the agent is offline the job is finalized as failed here.
 func (s *Service) Cancel(ctx context.Context, jobID, actor string) (*models.Job, error) {
@@ -1015,14 +1021,33 @@ func (s *Service) Cancel(ctx context.Context, jobID, actor string) (*models.Job,
 		return nil, fmt.Errorf("job is %s, cannot cancel", j.Status)
 	case models.JobAwaitingApproval:
 		return s.Reject(ctx, jobID, actor)
+	case models.JobPending:
+		// Only while it still waits: a job sent in the meantime is cancelled on
+		// the device below.
+		waiting, err := s.store.TransitionJobStatus(ctx, jobID, models.JobPending, models.JobFailed, nil)
+		if err != nil {
+			return nil, err
+		}
+		if waiting {
+			if err := s.store.SetJobResult(ctx, jobID, models.JobFailed, -1, "", canceledBeforeSend); err != nil {
+				return nil, err
+			}
+			s.audit(ctx, actor, "job.cancel", jobID, map[string]any{"agent": j.AgentID, "host": s.hostname(ctx, j.AgentID), "delivered": false, "sent": false})
+			return s.store.GetJob(ctx, jobID)
+		}
 	}
-	frame, _ := encode(protocol.MsgJobCancel, protocol.JobCancelMsg{JobID: jobID})
-	delivered := s.hub.Send(j.AgentID, frame)
+	delivered := s.sendCancel(j.AgentID, jobID)
 	s.audit(ctx, actor, "job.cancel", jobID, map[string]any{"agent": j.AgentID, "host": s.hostname(ctx, j.AgentID), "delivered": delivered})
 	if !delivered {
 		_ = s.store.SetJobResult(ctx, jobID, models.JobFailed, -1, "", "canceled (agent offline)")
 	}
 	return s.store.GetJob(ctx, jobID)
+}
+
+// sendCancel tells the agent to stop a job it was sent.
+func (s *Service) sendCancel(agentID, jobID string) bool {
+	frame, _ := encode(protocol.MsgJobCancel, protocol.JobCancelMsg{JobID: jobID})
+	return s.hub.Send(agentID, frame)
 }
 
 // CompleteManual force-finalizes an in-flight job as completed (or failed) when
@@ -1114,10 +1139,29 @@ func (s *Service) dispatch(ctx context.Context, j *models.Job) {
 		return
 	}
 	if sent {
-		_ = s.store.SetJobStatus(ctx, j.ID, models.JobSent, nil)
+		s.recordSent(ctx, j)
 	}
 	// If offline, the job stays 'pending' and is delivered by DispatchPending
 	// when the agent reconnects.
+}
+
+// recordSent marks a job as sent. One that was waiting is marked only if it
+// still is: somebody may have cancelled it (or finalized it by hand) between
+// the moment it was read and the moment the frame left. Such a job stays
+// finished on record, and the device, which has just received it, is told to
+// stop it. An agent that no longer runs the job ignores that.
+func (s *Service) recordSent(ctx context.Context, j *models.Job) {
+	if j.Status != models.JobPending {
+		_ = s.store.SetJobStatus(ctx, j.ID, models.JobSent, nil)
+		return
+	}
+	marked, err := s.store.TransitionJobStatus(ctx, j.ID, models.JobPending, models.JobSent, nil)
+	if err != nil || marked {
+		return
+	}
+	if now, err := s.store.GetJob(ctx, j.ID); err == nil && now.Status == models.JobFailed {
+		s.sendCancel(j.AgentID, j.ID)
+	}
 }
 
 // checkScriptVars refuses a run that would need variables the agent cannot

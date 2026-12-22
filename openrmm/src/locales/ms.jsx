@@ -1278,6 +1278,8 @@
   'edits.pendingTarget': "Ini masih cadangan yang menunggu semakan. Semak di skrinnya sendiri: suntingan tidak boleh meluluskannya.",
   'edits.before': "Sekarang",
   'edits.after': "Selepas suntingan",
+  'edits.script': 'Skrip yang akan dijalankan: {name}',
+  'edits.scriptNoCode': 'Kebenaran untuk melihat skrip diperlukan untuk membaca kodnya.',
   'edits.attachAdded': "Turut digunakan pada",
   'edits.attachRemoved': "Tidak lagi digunakan pada",
   'edits.assignAdded': "Tugasan ditambah",

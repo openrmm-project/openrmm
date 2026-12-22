@@ -37,6 +37,36 @@ type PolicyReview struct {
 	Fingerprint    string            `json:"fingerprint"`
 }
 
+// LimitScripts leaves in the review only the library scripts the caller may
+// read: those run by a task or check the review still shows, that are not
+// hidden from the caller (scoped), and none at all without scripts.view
+// (mayRead). It runs after the other sections were cut to what the caller may
+// see. A review that no longer shows all the code it seals loses its
+// fingerprint, so it cannot be used to activate; the pending count is of the
+// scripts shown, so it says nothing about the others.
+func (r *PolicyReview) LimitScripts(mayRead, scoped bool) {
+	shown := map[string]bool{}
+	if mayRead {
+		for _, id := range ReferencedScriptIDs(r.Tasks, r.CheckFailureTasks, r.Checks) {
+			shown[id] = true
+		}
+	}
+	kept := make([]Script, 0, len(r.Scripts))
+	r.PendingScripts = 0
+	for i := range r.Scripts {
+		sc := &r.Scripts[i]
+		if !shown[sc.ID] || !ScriptVisibleTo(sc, scoped) {
+			r.Fingerprint = ""
+			continue
+		}
+		if ScriptAwaitingReview(sc) {
+			r.PendingScripts++
+		}
+		kept = append(kept, *sc)
+	}
+	r.Scripts = kept
+}
+
 // PatchPolicyReview is the same for a patch policy: its settings and the scopes
 // it covers, sealed by a fingerprint.
 type PatchPolicyReview struct {

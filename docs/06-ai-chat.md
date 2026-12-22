@@ -154,7 +154,12 @@ row in `edit_proposals`; the object does not change.
 - **Reviewed where the object lives.** Scripts, Checks, Scheduled tasks,
   Policies and Patches ▸ Policies list the edits waiting for them. The review
   shows each changed field before and after, and the attachments, assignments
-  and exclusions added or removed, with names.
+  and exclusions added or removed, with names. An edit that gives a task or a
+  check another library script shows that script's name, execution mode and, to
+  readers with `scripts.view`, its code.
+- **Never more rights.** An edit can lower an execution mode, not raise it, and
+  it cannot give a task or a check a script that would make it run elevated when
+  it did not. A person makes that change on the object's own screen.
 - **Decided as the person.** Applying or rejecting requires management
   permission over the whole object. The server accepts one decision at a
   time. Applying uses the same validation as a manual edit. Its changes,

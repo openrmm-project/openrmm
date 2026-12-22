@@ -265,6 +265,11 @@ func (s *Server) getEditProposal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	proposed := models.ProposedView(target.View, c)
+	scripts, err := s.editReviewScripts(r, p.Kind, target, c)
+	if err != nil {
+		writeErr(w, httpStatusFor(err), err.Error())
+		return
+	}
 	stale := p.Status == models.EditPending && target.View.Hash() != p.BaseHash
 	current := target.View
 	s.redactEditView(r, &current)
@@ -275,7 +280,50 @@ func (s *Server) getEditProposal(w http.ResponseWriter, r *http.Request) {
 	out["stale"] = stale
 	out["pending_target"] = target.Pending
 	out["names"] = s.editNames(r, current, proposed)
+	out["scripts"] = scripts
 	writeJSON(w, http.StatusOK, out)
+}
+
+// editReviewScript is a library script as an edit's review shows it. Body needs
+// scripts.view.
+type editReviewScript struct {
+	Name          string `json:"name"`
+	Shell         string `json:"shell"`
+	ExecutionMode string `json:"execution_mode"`
+	Pending       bool   `json:"pending"`
+	Body          string `json:"body,omitempty"`
+}
+
+// editReviewScripts describes, by id, the library scripts a task or check runs
+// before and after the edit: an id alone does not tell a reviewer what the edit
+// would put in place. A script the caller may not see is left out.
+func (s *Server) editReviewScripts(r *http.Request, kind string, t *store.EditTarget, c *models.EditChanges) (map[string]editReviewScript, error) {
+	out := map[string]editReviewScript{}
+	scripts, err := s.store.EditScripts(r.Context(), kind, t, c)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range []string{scripts.CurrentID, scripts.ProposedID} {
+		if _, done := out[id]; done || id == "" {
+			continue
+		}
+		sc, err := s.store.GetScript(r.Context(), id)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !models.ScriptVisibleTo(sc, s.scopeUserID(r) != "") {
+			continue
+		}
+		view := editReviewScript{Name: sc.Name, Shell: sc.Shell, ExecutionMode: sc.ExecutionMode, Pending: models.ScriptAwaitingReview(sc)}
+		if hasPermission(r, models.PermScriptsView) {
+			view.Body = sc.Body
+		}
+		out[id] = view
+	}
+	return out, nil
 }
 
 // editNames maps the ids a review mentions ("policy:<id>", "agent:<id>",
@@ -379,7 +427,16 @@ func (s *Server) lockEditDecision(w http.ResponseWriter, r *http.Request) (*mode
 	scoped := s.scopeUserID(r) != ""
 	if scoped && p.Kind != models.EditCheck && p.Kind != models.EditTask {
 		// Match the hidden policy proposals and the global script write rule.
+		// A script hidden from the caller reads as missing, like its proposal.
+		visible := false
 		if p.Kind == models.EditScript {
+			sc, err := s.store.GetScript(ctx, p.TargetID)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return nil, nil, err
+			}
+			visible = sc != nil && models.ScriptVisibleTo(sc, true)
+		}
+		if visible {
 			writeErr(w, http.StatusForbidden, "restricted principals cannot mutate the global script library")
 		} else {
 			writeErr(w, http.StatusNotFound, "not found")
@@ -539,6 +596,15 @@ func (s *Server) applyLockedEditProposal(w *stepRecorder, r *http.Request) error
 	c, err := decodeEditChanges(p)
 	if err != nil {
 		return finish(models.EditFailed, err.Error(), http.StatusUnprocessableEntity)
+	}
+	// Asked again here, under the lock: the modes may have changed since the
+	// proposal was made.
+	scripts, err := s.store.EditScripts(ctx, p.Kind, target, c)
+	if err != nil {
+		return err
+	}
+	if scripts.RaisesMode() {
+		return finish(models.EditFailed, store.ErrEditRaisesMode.Error(), http.StatusConflict)
 	}
 	var done []string
 	var failedStep, failure string

@@ -24,7 +24,7 @@ function harness({ perms = null, data = {} } = {}) {
     t: (key, vars) => (vars ? key + ' ' + JSON.stringify(vars) : key),
     timeAgo: (v) => 'ago(' + v + ')',
     api: new Proxy({}, { get: (_, name) => async (...args) => { calls.push([name, ...args]); return {}; } }),
-    ...Object.fromEntries(['Modal', 'Button', 'Icon', 'CodeBlock'].map((k) => [k, k])),
+    ...Object.fromEntries(['Modal', 'Button', 'Icon', 'CodeBlock', 'ExecutionModeBadge'].map((k) => [k, k])),
   };
   sandbox.window = { dataBus: { emit: (e) => emitted.push(e) } };
   vm.createContext(sandbox);
@@ -97,4 +97,31 @@ test('each screen lists the edits waiting for its kind of object, and nothing wh
   assert.match(rmm2, /<window\.EditProposalsPanel kind="script" \/>/);
   assert.match(rmm2, /<window\.EditProposalsPanel kind="policy" \/>/);
   assert.match(patches, /<window\.EditProposalsPanel kind="patch_policy" \/>/);
+});
+
+test('an edit that chooses another script names it, says how it runs and shows its code', () => {
+  const swap = (over = {}) => detail({
+    proposal: { ...detail().proposal, kind: 'task' },
+    current: { fields: { name: 'nightly', script_id: 'sc-1' } }, proposed: { fields: { name: 'nightly', script_id: 'sc-2' } }, names: {},
+    scripts: { 'sc-1': { name: 'Clean temp', shell: 'bash', execution_mode: 'elevated', body: 'rm -rf /tmp/x' }, 'sc-2': { name: 'List temp', shell: 'bash', execution_mode: 'sandboxed', body: 'ls /tmp' } },
+    ...over,
+  });
+  let ui = harness({ data: { 'edit-proposal:ep-1': swap() } });
+  let tree = ui.render('EditProposalReview', { id: 'ep-1', onClose() {} });
+  const blocks = ui.find(tree, (n) => n.type === 'CodeBlock').map((n) => n.props.code);
+  assert.deepEqual(blocks, ['Clean temp · execmode.elevated (sc-1)', 'List temp · execmode.sandboxed (sc-2)', 'ls /tmp']);
+  assert.equal(ui.find(tree, (n) => n.type === 'ExecutionModeBadge')[0].props.mode, 'sandboxed');
+
+  // Without scripts.view the server leaves the code out, and the review says so.
+  const noCode = swap(); delete noCode.scripts['sc-2'].body;
+  ui = harness({ data: { 'edit-proposal:ep-1': noCode } });
+  tree = ui.render('EditProposalReview', { id: 'ep-1', onClose() {} });
+  assert.match(JSON.stringify(tree), /edits\.scriptNoCode/);
+
+  // A check names its script inside its config; one that stays the same is not shown again.
+  const cfg = (id, network) => ({ fields: { config: { script_id: id, ...(network ? { network } : {}) } } });
+  ui = harness({ data: { 'edit-proposal:ep-1': swap({ current: cfg('sc-2'), proposed: cfg('sc-2', 'none') }) } });
+  tree = ui.render('EditProposalReview', { id: 'ep-1', onClose() {} });
+  assert.equal(ui.find(tree, (n) => n.props?.['data-edit-script'] !== undefined).length, 0);
+  assert.match(ui.find(tree, (n) => n.type === 'CodeBlock')[1].props.code, /^List temp · execmode\.sandboxed \(sc-2\)\n/);
 });

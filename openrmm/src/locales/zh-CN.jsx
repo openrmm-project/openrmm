@@ -1313,6 +1313,8 @@
   'edits.pendingTarget': '这仍是一个等待审核的提议。请在它自己的页面上审核：修改无法批准它。',
   'edits.before': '当前',
   'edits.after': '修改后',
+  'edits.script': '将要运行的脚本：{name}',
+  'edits.scriptNoCode': '查看其代码需要“查看脚本”权限。',
   'edits.attachAdded': '将同时应用到',
   'edits.attachRemoved': '将不再应用到',
   'edits.assignAdded': '新增的分配',

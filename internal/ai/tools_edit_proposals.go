@@ -190,12 +190,12 @@ func (tc ToolContext) editTarget(ctx context.Context, kind, id string, manage bo
 	}
 	switch kind {
 	case models.EditScript:
-		if manage {
-			return nil, errors.New("only an unrestricted administrator may change the global script library")
-		}
 		// A script hidden from users restricted to a scope does not exist for them.
 		if hidden, _ := t.Object["hidden_from_scoped"].(bool); hidden {
 			return nil, fmt.Errorf("%s %s not found", kind, id)
+		}
+		if manage {
+			return nil, errors.New("only an unrestricted administrator may change the global script library")
 		}
 	case models.EditPolicy, models.EditPatchPolicy:
 		if manage {
@@ -359,6 +359,9 @@ func proposeEdit(ctx context.Context, tc ToolContext, kind string, args json.Raw
 		if err := validateEditedObject(kind, t.Object, in.Fields); err != nil {
 			return nil, fmt.Errorf("the edit would not be valid, nothing was proposed: %w", err)
 		}
+		if err := tc.requireEditScript(ctx, kind, t, &in.EditChanges); err != nil {
+			return nil, fmt.Errorf("nothing was proposed: %w", err)
+		}
 	}
 	for _, a := range in.Attach {
 		if a.AgentID != nil && !tc.allows(ctx, *a.AgentID) {
@@ -436,6 +439,28 @@ func proposeEdit(ctx context.Context, tc ToolContext, kind string, args json.Raw
 	}
 	tc.auditProposal(ctx, tc.Store, kind+".edit.propose", p.ID, detail)
 	return map[string]any{"proposal_id": p.ID, "kind": kind, "target_id": in.ID, "name": t.Name, "status": models.EditPending, "message": editProposalNotice}, nil
+}
+
+// requireEditScript checks the library script an edit points a task or check
+// at, as creating one does: it exists, the user the assistant acts for may name
+// it, and it does not give the runs more rights than they have now.
+func (tc ToolContext) requireEditScript(ctx context.Context, kind string, t *store.EditTarget, c *models.EditChanges) error {
+	scripts, err := tc.Store.EditScripts(ctx, kind, t, c)
+	if err != nil || !scripts.Swaps() {
+		return err
+	}
+	if kind == models.EditCheck {
+		err = tc.requireCheckLibraryScript(ctx, scripts.ProposedID)
+	} else {
+		err = tc.requireLibraryScripts(ctx, scripts.ProposedID)
+	}
+	if err != nil {
+		return err
+	}
+	if scripts.RaisesMode() {
+		return store.ErrEditRaisesMode
+	}
+	return nil
 }
 
 // validateEditedObject runs the validation the object's edit handler runs, on

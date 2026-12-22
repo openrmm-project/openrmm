@@ -86,7 +86,17 @@ func TestSandboxedWindowsStateDirDenialAndSystemWriteDenial(t *testing.T) {
 	if err := os.WriteFile(secretFile, []byte(`{"token":"win-secret-token"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	hardenStateDir(stateDir)
+	if err := restrictAgentDir(stateDir); err != nil {
+		t.Fatal(err)
+	}
+	// The control: the agent's own rights do read it.
+	if code, stdout, stderr := runScriptSpec(ctx, scriptSpec{
+		Shell:  "powershell",
+		Script: "Get-Content -LiteralPath '" + strings.ReplaceAll(secretFile, "'", "''") + "'",
+		Mode:   protocol.ExecElevated,
+	}); code != 0 || !strings.Contains(stdout, "win-secret-token") {
+		t.Fatalf("control: an elevated script cannot read the file: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
 
 	ps := `
 $readDenied = $false

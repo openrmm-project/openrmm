@@ -545,18 +545,18 @@ function BulkDeployModal({ open, onClose, devices, sites, clients, navigate }) {
   };
 
   return (
-    <Modal open={open} onClose={onClose} width="max-w-3xl">
+    <Modal open={open} onClose={onClose} width="max-w-5xl">
       <div className="p-5 space-y-4">
         <div className="flex items-center gap-2.5">
           <div className="h-9 w-9 rounded-xl bg-brandsoft border border-brand/25 flex items-center justify-center text-brandhi"><Icon name="flash" size={18} /></div>
           <div><div className="text-[15px] font-semibold text-ink">{t('deploy.title')}</div><div className="text-[12.5px] text-muted">{t('deploy.subtitle')}</div></div>
         </div>
         <div className="grid md:grid-cols-2 gap-4">
-          <div className="space-y-2">
-            <div className="grid grid-cols-3 gap-1.5">
-              <Select value={companyF} onChange={(e) => { setCompanyF(e.target.value); setSiteF(''); setDeptF(''); }} className="h-8 text-[12px]"><option value="">{t('deploy.allCompanies')}</option>{clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select>
-              <Select value={siteF} onChange={(e) => { setSiteF(e.target.value); setDeptF(''); }} className="h-8 text-[12px]"><option value="">{t('deploy.allSites')}</option>{sites.filter((s) => !companyF || s.client_id === companyF).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select>
-              <Select value={deptF} onChange={(e) => setDeptF(e.target.value)} disabled={!siteF} className="h-8 text-[12px]"><option value="">{siteF ? t('deploy.allDepts') : t('deploy.pickSite')}</option>{groups.filter((g) => g.site_id === siteF).map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</Select>
+          <div className="space-y-2 min-w-0">
+            <div className="flex flex-wrap sm:flex-nowrap gap-1.5">
+              <div className="min-w-0 max-w-full"><Select compact value={companyF} onChange={(e) => { setCompanyF(e.target.value); setSiteF(''); setDeptF(''); }}><option value="">{t('deploy.allCompanies')}</option>{clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></div>
+              <div className="min-w-0 max-w-full"><Select compact value={siteF} onChange={(e) => { setSiteF(e.target.value); setDeptF(''); }}><option value="">{t('deploy.allSites')}</option>{sites.filter((s) => !companyF || s.client_id === companyF).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select></div>
+              <div className="min-w-0 max-w-full"><Select compact value={deptF} onChange={(e) => setDeptF(e.target.value)} disabled={!siteF}><option value="">{siteF ? t('deploy.allDepts') : t('deploy.pickSite')}</option>{groups.filter((g) => g.site_id === siteF).map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</Select></div>
             </div>
             <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('deploy.filterHost')} className="h-8" />
             <div className="flex items-center justify-between text-[11.5px] text-faint"><span>{t('deploy.selection', { selected: ids.length, companies: tn('deploy.companies', selCompanies), batches: tn('deploy.batches', selCompanies) })}</span><span className="flex gap-3"><button onClick={selectAll} className="hover:text-ink">{t('action.selectAll')}</button><button onClick={() => setSel({})} className="hover:text-ink">{t('action.clear')}</button></span></div>
@@ -572,7 +572,7 @@ function BulkDeployModal({ open, onClose, devices, sites, clients, navigate }) {
               {filtered.length === 0 && <div className="px-3 py-6 text-center text-[12px] text-faint">{t('deploy.noDevices')}</div>}
             </div>
           </div>
-          <div className="space-y-3">
+          <div className="space-y-3 min-w-0">
             {canLibrary && (
               <div role="group" aria-label={t('deploy.source')} className="flex gap-1 p-0.5 bg-app rounded-lg border border-line2 w-fit">
                 {['text', 'library'].map((v) => (

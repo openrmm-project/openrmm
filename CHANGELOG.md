@@ -68,6 +68,52 @@ tag.
 
 - **The Windows remote chat shows every message exactly as it was typed.** A
   message or a guest name written as RTF could show as formatted text.
+- **Notifications have a solid background.** They asked for a translucent fill
+  that the build leaves out, so a notification was see-through over the page
+  behind it. They now use the solid fill of menus and tooltips
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Danger buttons respond to the pointer.** The red buttons that delete, remove
+  or revoke asked for a stronger red fill on hover that the build leaves out, so
+  nothing changed under the pointer. Their border now turns red
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Rows and lists highlight under the pointer.** Table rows, the sidebar's
+  links, the assistant's conversations and other clickable lists asked for a
+  translucent grey on hover that the build left out. That hover is now
+  generated, in both themes. On the dark theme script and policy cards, which
+  have a fill of their own, take the solid grey. In Patches ▸ Compliance a device
+  no longer takes the colour of its site's row on the light theme
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Focused controls show one blue outline.** The build leaves the ring's own
+  colour out, so a focused field showed its blue border inside a fainter 2px ring
+  in the default blue, and a focused button that ring round its own border.
+  Fields, buttons, the code editor, the assistant's prompt box and a job card
+  opened from a link now show a single, stronger 2px blue ring
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **The top bar and the assistant's prompt bar use the panel colour.** Both
+  asked for a translucent panel fill that the build left out, so they showed the
+  page colour instead. The theme button also gets a name that screen readers
+  announce ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Creating a user says what is wrong.** The form only greyed out its button,
+  with a faint hint. It now lists the password rules with a tick or a cross on
+  each, says when a username or email address is already taken or an address is
+  malformed, marks those fields in red and keeps the server's error in the
+  dialog when creating fails
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Menus open toward the side with room.** On a narrow window the Columns menu
+  of Devices and Reports could open under the sidebar and be cut off. It and the
+  other drop-down menus now open toward the side that has room
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Deploy to many devices and New check fit their contents.** The deploy dialog
+  cut the labels of its company, site and department filters, and the
+  reliability fields of a new check were cramped. Both dialogs are wider and the
+  filters show their labels whole
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Changing or resetting a password lists the rules.** Change password and the
+  reset screen only checked the length, so a password the server refuses failed
+  on submit with an error in English. They now list the rules with a tick or a
+  cross, as the create-user form does. Editing a user's email address also
+  checks a new address before saving it
+  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
 
 ## [0.14.2] - 2026-12-16
 

@@ -220,9 +220,9 @@ function ChatThread({ sessionId, navigate, onOpenSessions }) {
         </div>
       </div>
 
-      <div className="border-t border-line bg-panel/70 backdrop-blur-sm px-2 sm:px-5 py-2.5 sm:py-3.5">
+      <div className="border-t border-line bg-panel px-2 sm:px-5 py-2.5 sm:py-3.5">
         <div className="max-w-[760px] mx-auto">
-          <div className="flex items-end gap-2 rounded-2xl border border-line2 bg-app px-3 py-2 focus-within:border-brand focus-within:ring-2 focus-within:ring-brand/25 transition">
+          <div className="flex items-end gap-2 rounded-2xl border border-line2 bg-app px-3 py-2 focus-within:border-transparent focus-within:ring-2 focus-within:ring-run/70 transition">
             <textarea value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} rows={1} placeholder={t('chat.placeholder')} className="flex-1 bg-transparent resize-none outline-hidden text-[13.5px] text-ink placeholder:text-faint py-1.5 max-h-32 chat-input" />
             <Button variant="primary" size="icon" onClick={() => send()} disabled={!input.trim() || working}><Icon name="send" size={16} /></Button>
           </div>
@@ -300,7 +300,7 @@ function ExportDownload({ path }) {
   return (
     <div className="mt-2">
       <button onClick={save} disabled={busy}
-        className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-card hover:border-line2 hover:bg-elevated/60 transition px-2.5 py-1.5 text-[12px] text-muted hover:text-ink disabled:opacity-50">
+        className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-card hover:border-line2 hover:bg-elevated [.light_&]:hover:bg-elevated/60 transition px-2.5 py-1.5 text-[12px] text-muted hover:text-ink disabled:opacity-50">
         <Icon name="download" size={13} className="text-brandhi" />
         {busy ? t('chat.downloading') : t('chat.downloadCsv')}
       </button>
@@ -315,7 +315,7 @@ function ToolStep({ m }) {
     <div className="flex items-start gap-3 animate-fade-in">
       <div className="h-7 w-7 rounded-lg bg-raised border border-line flex items-center justify-center text-faint shrink-0 mt-0.5"><Icon name="wrench" size={13} /></div>
       <div className="min-w-0 flex-1">
-        <button onClick={() => setOpen((o) => !o)} className="inline-flex items-center gap-2 rounded-lg border border-line bg-card hover:border-line2 hover:bg-elevated/50 transition px-2.5 py-1.5 text-[12px] text-muted">
+        <button onClick={() => setOpen((o) => !o)} className="inline-flex items-center gap-2 rounded-lg border border-line bg-card hover:border-line2 hover:bg-elevated [.light_&]:hover:bg-elevated/50 transition px-2.5 py-1.5 text-[12px] text-muted">
           <span className="text-faint mono text-[11px]">{m.name || 'tool'}</span>
           <span className="text-ink">{m.name && tEnum('chat.tool', m.name) !== m.name ? tEnum('chat.tool', m.name) : t('chat.toolStep')}</span>
           <Icon name={open ? 'chevdown' : 'chevright'} size={13} className="text-faint" />

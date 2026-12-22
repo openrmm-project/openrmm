@@ -66,10 +66,12 @@ tag.
 
 ### Fixed
 
-- **The Windows remote chat keeps trying until its window is on the screen.** It
-  checks that the window is really visible, opens another when one is lost, and
-  brings it over other always-on-top windows when a message arrives, without
-  taking the keyboard focus. The remote session log now says why when it cannot.
+- **The Windows remote chat opens after the user approves the session.** On some
+  sessions Windows refused to register its window, because it reused a brush
+  that already belonged to the approval window. The chat also opens again when
+  its window is lost, and a new message brings it over other always-on-top
+  windows, without taking the keyboard focus. The remote session log says why
+  when it cannot open.
 - **The Windows remote chat shows every message exactly as it was typed.** A
   message or a guest name written as RTF could show as formatted text.
 - **Notifications have a solid background.** They asked for a translucent fill

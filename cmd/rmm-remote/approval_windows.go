@@ -133,9 +133,6 @@ func showApprovalPrompt(req approvalRequest) string {
 		// otherwise Windows stretches it at 125% and up.
 		procSetDPIAware.Call()
 		hInst, _, _ := procGetModuleH.Call(0)
-		if chatBgBrush == 0 { // shared with the chat: one per process
-			chatBgBrush, _, _ = procCreateSolidBrush.Call(clrChatBg)
-		}
 		st.layout = newApprovalLayout(systemDPI())
 		L := &st.layout
 		st.fontBody = chatFont(L.dpi, 10, 400)
@@ -156,17 +153,8 @@ func showApprovalPrompt(req approvalRequest) string {
 			st.freeBrand()
 		}()
 
-		className := u16("RMMApprovalDialog")
-		wc := wndClassExW{
-			lpfnWndProc:   approvalWndProcP,
-			hInstance:     hInst,
-			hIcon:         appIcon(hInst, smCxIcon), // the class outlives the custom icon
-			hbrBackground: chatBgBrush,
-			lpszClassName: className,
-		}
-		wc.cbSize = uint32(unsafe.Sizeof(wc))
-		if atom, _, err := procRegisterClass.Call(uintptr(unsafe.Pointer(&wc))); atom == 0 && err != syscall.Errno(1410) {
-			log.Printf("approval: RegisterClassEx failed: %v", err)
+		if err := registerWindowClass("RMMApprovalDialog", approvalWndProcP, hInst); err != nil {
+			log.Printf("approval: %v", err)
 			return
 		}
 
@@ -184,7 +172,7 @@ func showApprovalPrompt(req approvalRequest) string {
 		y := int(my) + (int(sh)-outerH)/2
 
 		hwnd, _, _ := procCreateWindow.Call(
-			exStyle, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(u16(req.Title))),
+			exStyle, uintptr(unsafe.Pointer(u16("RMMApprovalDialog"))), uintptr(unsafe.Pointer(u16(req.Title))),
 			style, uintptr(x), uintptr(y), uintptr(outerW), uintptr(outerH), 0, 0, hInst, 0)
 		if hwnd == 0 {
 			log.Printf("approval: CreateWindowEx failed")
@@ -279,7 +267,7 @@ func approvalWndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 			}
 			procSetBkColor.Call(wparam, clrChatBg)
 			procSetTextColor.Call(wparam, color)
-			return chatBgBrush
+			return chatBackground()
 		}
 	case wmPaint:
 		var ps paintStruct

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"image"
 	"log"
 	"runtime"
@@ -45,6 +46,7 @@ var (
 	procMoveWindow       = user32.NewProc("MoveWindow")
 	procCreateFont       = gdi32.NewProc("CreateFontW")
 	procCreateSolidBrush = gdi32.NewProc("CreateSolidBrush")
+	procGetStockObject   = gdi32.NewProc("GetStockObject")
 	procSetBkColor       = gdi32.NewProc("SetBkColor")
 	procSetTextColor     = gdi32.NewProc("SetTextColor")
 	procSetWindowLongPtr = user32.NewProc("SetWindowLongPtrW")
@@ -113,7 +115,33 @@ const (
 	chatRadius    = 12 // RoundRect takes the corner's diameter: a 6 px radius
 )
 
-var chatBgBrush uintptr // the class background; one per process
+// chatBackground is the brush the chat and the approval window paint their
+// controls' background with. A stock object: nobody owns it, nobody deletes it.
+var chatBackground = sync.OnceValue(func() uintptr {
+	const whiteBrush = 0 // clrChatBg
+	brush, _, _ := procGetStockObject.Call(whiteBrush)
+	return brush
+})
+
+// registerWindowClass registers the class of a window that sets its own icon
+// and paints itself. No brush or icon goes in the class. Windows owns a class's
+// brush once it is registered, so one brush must not serve two classes: the
+// approval window and the chat shared theirs, and after an approval Windows
+// sometimes refused the chat's class ("The parameter is incorrect").
+func registerWindowClass(name string, wndProc, hInst uintptr) error {
+	const colorWindow = 5
+	wc := wndClassExW{
+		lpfnWndProc:   wndProc,
+		hInstance:     hInst,
+		hbrBackground: colorWindow + 1, // a system color, not a brush handle
+		lpszClassName: u16(name),
+	}
+	wc.cbSize = uint32(unsafe.Sizeof(wc))
+	if atom, _, err := procRegisterClass.Call(uintptr(unsafe.Pointer(&wc))); atom == 0 && err != syscall.Errno(1410) { // already registered
+		return fmt.Errorf("RegisterClassEx %s: %w (%d)", name, err, err)
+	}
+	return nil
+}
 
 const (
 	wsOverlapped      = 0x00CF0000
@@ -532,9 +560,6 @@ func (cw *chatWindow) create(title string) bool {
 		log.Printf("chat: GetModuleHandleW failed: %v", err)
 		return false
 	}
-	if chatBgBrush == 0 { // one per process: the window class keeps using it
-		chatBgBrush, _, _ = procCreateSolidBrush.Call(clrChatBg)
-	}
 	cw.layout = newChatLayout(systemDPI())
 	L := &cw.layout
 	cw.fontBody = chatFont(L.dpi, 10, 400)
@@ -545,18 +570,8 @@ func (cw *chatWindow) create(title string) bool {
 	// The taskbar and Alt+Tab show the big icon; the title bar shows none
 	// (WS_EX_DLGMODALFRAME without a small icon).
 	hIcon := cw.loadBrand(hInst, L, cw.logoImg, cw.company)
-	className := u16("RMMChatWindow")
-	wc := wndClassExW{
-		style:         0,
-		lpfnWndProc:   chatWndProcCB,
-		hInstance:     hInst,
-		hIcon:         appIcon(hInst, smCxIcon), // the class outlives a failed attempt
-		hbrBackground: chatBgBrush,
-		lpszClassName: className,
-	}
-	wc.cbSize = uint32(unsafe.Sizeof(wc))
-	if atom, _, err := procRegisterClass.Call(uintptr(unsafe.Pointer(&wc))); atom == 0 && err != syscall.Errno(1410) {
-		log.Printf("chat: RegisterClassEx failed: %v", err)
+	if err := registerWindowClass("RMMChatWindow", chatWndProcCB, hInst); err != nil {
+		log.Printf("chat: %v", err)
 		return false
 	}
 
@@ -584,15 +599,14 @@ func (cw *chatWindow) create(title string) bool {
 		log.Printf("chat: SPI_GETWORKAREA failed, using default placement: %v", err)
 	}
 	hwnd, _, err := procCreateWindow.Call(
-		exStyle, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(u16(title))),
+		exStyle, uintptr(unsafe.Pointer(u16("RMMChatWindow"))), uintptr(unsafe.Pointer(u16(title))),
 		wsChatStyle, uintptr(x), uintptr(y), uintptr(outerW), uintptr(outerH), 0, 0, hInst, 0)
 	if hwnd == 0 {
 		log.Printf("chat: CreateWindowEx failed: %v", err)
 		return false
 	}
 	cw.hwnd = hwnd
-	// Ensure the icon applies even if the class was already registered. Only
-	// the big one: a small icon would put it back in the title bar.
+	// Only the big icon: a small one would put it back in the title bar.
 	if hIcon != 0 {
 		procSendMessage.Call(hwnd, 0x0080, 1, hIcon) // WM_SETICON, ICON_BIG
 	}
@@ -1048,7 +1062,7 @@ func wndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 		// The input box: white with dark text (wparam = HDC).
 		procSetBkColor.Call(wparam, clrChatBg)
 		procSetTextColor.Call(wparam, clrChatText)
-		return chatBgBrush
+		return chatBackground()
 	case wmDrawItem:
 		if cw != nil && wparam == idSend && lparam != 0 {
 			cw.drawSend(drawItemFromMessage(lparam))

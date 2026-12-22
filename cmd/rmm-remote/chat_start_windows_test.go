@@ -8,6 +8,7 @@ import (
 	"image"
 	"log"
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"testing"
@@ -74,6 +75,40 @@ func allowTestPrompt(t *testing.T, logo *image.NRGBA) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("approval did not finish")
 	}
+}
+
+// After an approval the chat failed to register its window class on about half
+// of the sessions, and then on every retry. A class lasts as long as its
+// process, so each round here is a new process, as each session is.
+func TestWindowsChatOpensAfterEveryApproval(t *testing.T) {
+	const child = "RMM_TEST_CHAT_AFTER_APPROVAL"
+	if mode := os.Getenv(child); mode != "" {
+		var logo *image.NRGBA
+		if mode == "logo" {
+			logo = image.NewNRGBA(image.Rect(0, 0, 400, 96))
+		}
+		allowTestPrompt(t, logo)
+		b := openSessionBanner(func() {})
+		defer procSendMessage.Call(b.hwnd, wmApp+1, 0, 0)
+		s := &session{inputCh: make(chan []byte), requireApproval: true}
+		s.openChat(sessionOptions{chat: true, requireApproval: true, chatLogoImg: logo})
+		defer stopTestChat(t, s.chat)
+		waitOpenChat(t, s.chat)
+		return
+	}
+	const rounds = 12
+	failed := 0
+	for i := range rounds {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestWindowsChatOpensAfterEveryApproval$", "-test.timeout=60s")
+		mode := []string{"logo", "default"}[i%2]
+		cmd.Env = append(os.Environ(), child+"="+mode)
+		out, err := cmd.CombinedOutput()
+		if err != nil || strings.Contains(string(out), "RegisterClassEx") {
+			failed++
+			t.Errorf("round %d (%s): %v\n%s", i+1, mode, err, out)
+		}
+	}
+	t.Logf("the chat opened after %d of %d approvals", rounds-failed, rounds)
 }
 
 func TestWindowsChatAtSessionStart(t *testing.T) {

@@ -340,3 +340,13 @@ test('ApprovalRequiredIcon renders shield icon with hover tooltip instead of tex
   assert.match(withoutIconDef, /<ApprovalRequiredIcon size=\{13\} \/>/);
   assert.match(withoutIconDef, /<ApprovalRequiredIcon size=\{14\} source=\{site\.remote_approval_required == null \? 'client' : null\} \/>/);
 });
+
+test('Clients & Sites marks only what requires approval, never what does not', () => {
+  const tree = rmm2Src.slice(rmm2Src.indexOf('function ClientNode('));
+  // "Not required" stays a choice in the menus, not a badge beside a name.
+  assert.doesNotMatch(tree, /<span[^>]*>\{t\('approval\.notRequired'\)\}<\/span>/);
+  assert.match(tree, /<option value="false">\{t\('approval\.notRequired'\)\}<\/option>/);
+  for (const shown of ['d.effective_remote_approval', 'siteEffectiveApproval', 'deptEffectiveApproval']) {
+    assert.ok(tree.includes(`{${shown} && <ApprovalRequiredIcon `), shown);
+  }
+});

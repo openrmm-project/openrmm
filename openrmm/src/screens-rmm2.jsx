@@ -1620,7 +1620,7 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
       {canBulk && <input type="checkbox" aria-label={t('site.selectDevice', { host: d.hostname })} className="h-4 w-4 accent-brand cursor-pointer"
         checked={activePicked.includes(d.id)} onClick={(e) => e.stopPropagation()} onChange={() => setPicked((cur) => window.DeviceBulk.toggle(window.DeviceBulk.prune(cur, orderedIds), d.id))} />}
       <span className={cx('h-2 w-2 rounded-full', d.status === 'online' ? 'bg-ok' : 'bg-bad')} />
-      <div className="min-w-0 flex items-center gap-2"><OsIcon os={d.os} size={14} className="text-muted shrink-0" /><span className="text-[12.5px] text-ink truncate">{d.hostname}</span>{d.effective_remote_approval && <ApprovalRequiredIcon size={12} source={d.remote_approval_source && d.remote_approval_source !== 'agent' && d.remote_approval_source !== 'default' ? d.remote_approval_source : null} />}{!d.effective_remote_approval && d.remote_approval_required === false && <span className="text-[10px] px-1.5 py-0.5 rounded-sm bg-elevated text-muted shrink-0">{t('approval.notRequired')}</span>}</div>
+      <div className="min-w-0 flex items-center gap-2"><OsIcon os={d.os} size={14} className="text-muted shrink-0" /><span className="text-[12.5px] text-ink truncate">{d.hostname}</span>{d.effective_remote_approval && <ApprovalRequiredIcon size={12} source={d.remote_approval_source && d.remote_approval_source !== 'agent' && d.remote_approval_source !== 'default' ? d.remote_approval_source : null} />}</div>
       <div className="text-[12px] text-muted truncate">{d.description || <span className="text-faint">{t('site.noDescription')}</span>}</div>
       <span className="text-[11px] text-faint whitespace-nowrap">{timeAgo(d.last_seen)}</span>
     </div>
@@ -1638,7 +1638,7 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
         <div className="flex-1 min-w-0">
           {renaming
             ? <div className="flex items-center gap-2"><Input value={rename} onChange={(e) => setRename(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') saveRename(); if (e.key === 'Escape') setRenaming(false); }} className="h-8" autoFocus /><Button size="sm" variant="primary" onClick={saveRename}>{t('action.save')}</Button><Button size="sm" variant="ghost" onClick={() => setRenaming(false)}>{t('action.cancel')}</Button></div>
-            : <div className="flex items-center gap-2 min-w-0 flex-wrap"><h2 className="text-[16px] font-semibold text-ink truncate">{site.name}</h2>{siteEffectiveApproval && <ApprovalRequiredIcon size={14} source={site.remote_approval_required == null ? 'client' : null} />}{!siteEffectiveApproval && site.remote_approval_required === false && client?.remote_approval_required === true && <span className="text-[10px] px-1.5 py-0.5 rounded-sm bg-elevated text-muted font-medium shrink-0">{t('approval.notRequired')}</span>}</div>}
+            : <div className="flex items-center gap-2 min-w-0 flex-wrap"><h2 className="text-[16px] font-semibold text-ink truncate">{site.name}</h2>{siteEffectiveApproval && <ApprovalRequiredIcon size={14} source={site.remote_approval_required == null ? 'client' : null} />}</div>}
           <div className="text-[12px] text-muted">{t('site.summary', { client: client?.name || '—', n: devices.length })}</div>
         </div>
         {(can('clients.manage') || can('devices.remote.approval')) && !renaming && (
@@ -1706,7 +1706,6 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
                         <div className="flex items-center gap-2 flex-1 min-w-0">
                           <span className="text-[11px] uppercase tracking-wide text-faint font-semibold truncate">{g.name} <span className="font-normal text-faint/70">· {items.length}</span></span>
                           {deptEffectiveApproval && <ApprovalRequiredIcon size={12} source={g.remote_approval_required == null ? (site.remote_approval_required != null ? 'site' : 'client') : null} />}
-                          {!deptEffectiveApproval && g.remote_approval_required === false && siteEffectiveApproval && <span className="text-[10px] px-1.5 py-0.5 rounded-sm bg-elevated text-muted font-medium shrink-0">{t('approval.notRequired')}</span>}
                         </div>
                       )}
                       {/* Renaming used to mean deleting and rebuilding, which unfiles

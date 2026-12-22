@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -154,11 +155,49 @@ func prepareSandboxFolder(dir string, sd *windows.SECURITY_DESCRIPTOR, currentUs
 			return err
 		}
 		aside := fmt.Sprintf("%s.refused-%d-%d", dir, time.Now().UnixNano(), attempt)
-		if moveErr := os.Rename(dir, aside); moveErr != nil {
+		if moveErr := moveAside(dir, aside); moveErr != nil {
 			return fmt.Errorf("%w; it could not be moved aside: %v", err, moveErr)
 		}
 		log.Printf("security: %v; it was moved to %s", err, aside)
 	}
+}
+
+// moveAside renames a folder whose permissions may shut the agent out. The
+// restore privilege, which SYSTEM and administrators hold, passes over them. It
+// is turned on for this thread and this call alone. Without it the rename is
+// still tried.
+func moveAside(from, to string) error {
+	runtime.LockOSThread()
+	if err := windows.ImpersonateSelf(windows.SecurityImpersonation); err != nil {
+		runtime.UnlockOSThread()
+		return os.Rename(from, to)
+	}
+	enableThreadPrivilege("SeRestorePrivilege")
+	err := os.Rename(from, to)
+	if windows.RevertToSelf() == nil {
+		runtime.UnlockOSThread()
+	}
+	// Otherwise the thread stays locked, and ends with the goroutine, rather
+	// than serve another one with a privilege it did not ask for.
+	return err
+}
+
+func enableThreadPrivilege(name string) {
+	var token windows.Token
+	if err := windows.OpenThreadToken(windows.CurrentThread(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, true, &token); err != nil {
+		return
+	}
+	defer token.Close()
+	name16, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return
+	}
+	privileges := windows.Tokenprivileges{PrivilegeCount: 1}
+	if err := windows.LookupPrivilegeValue(nil, name16, &privileges.Privileges[0].Luid); err != nil {
+		return
+	}
+	privileges.Privileges[0].Attributes = windows.SE_PRIVILEGE_ENABLED
+	_ = windows.AdjustTokenPrivileges(token, false, &privileges, 0, nil, nil)
 }
 
 // claimSandboxFolder checks the folder and sets its permissions through one
@@ -189,13 +228,11 @@ func claimSandboxFolder(dir string, sd *windows.SECURITY_DESCRIPTOR, currentUser
 		return fmt.Errorf("%s is owned by %s: %w", dir, owner, errUntrustedFolder)
 	}
 	runtime.KeepAlive(current)
-	dacl, _, err := sd.DACL()
-	if err != nil {
-		return fmt.Errorf("read sandbox base DACL: %w", err)
-	}
-	if err := windows.SetSecurityInfo(h, windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-		nil, nil, dacl, nil); err != nil {
+	// This call changes the folder and nothing else. SetSecurityInfo would also
+	// rewrite what the folder already holds, other runs' directories and
+	// whatever a user may have put there, a link included.
+	if err := windows.SetKernelObjectSecurity(h,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, sd); err != nil {
 		return fmt.Errorf("apply sandbox base ACL to %s: %w", dir, err)
 	}
 	runtime.KeepAlive(sd)
@@ -240,7 +277,8 @@ func lockWindowsSandboxDir(dir, currentUserSID, jobSID string) error {
 }
 
 // createWindowsSandboxToken derives a restricted Low Integrity primary token
-// from the current process token (RFC #349 Phase 2):
+// from the agent's identity (RFC #349 Phase 2):
+//   - gives the run a logon session of its own (sandboxSessionToken);
 //   - strips all privileges (DISABLE_MAX_PRIVILEGE);
 //   - disables well-known administrative group SIDs;
 //   - attaches restricting SIDs (Everyone, BUILTIN\Users, Authenticated Users,
@@ -252,14 +290,65 @@ func lockWindowsSandboxDir(dir, currentUserSID, jobSID string) error {
 //   - sets TokenDefaultDacl so the child can open what it creates, its own
 //     process included, and another sandboxed run cannot.
 func createWindowsSandboxToken(jobSID *windows.SID) (windows.Token, string, error) {
-	var cur windows.Token
-	if err := windows.OpenProcessToken(windows.CurrentProcess(),
-		windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY|windows.TOKEN_ASSIGN_PRIMARY|windows.TOKEN_ADJUST_DEFAULT,
-		&cur); err != nil {
-		return 0, "", fmt.Errorf("OpenProcessToken: %w", err)
+	base, err := sandboxSessionToken()
+	if err != nil {
+		return 0, "", err
 	}
-	defer cur.Close()
-	return restrictSandboxToken(cur, jobSID)
+	defer base.Close()
+	return restrictSandboxToken(base, jobSID)
+}
+
+const (
+	logonNewCredentials  = 9 // LOGON32_LOGON_NEW_CREDENTIALS
+	logonProviderWinNT50 = 3 // LOGON32_PROVIDER_WINNT50
+)
+
+var procLogonUserW = sandboxAdvapi32.NewProc("LogonUserW")
+
+// sandboxSessionToken returns the token a sandbox token is derived from.
+//
+// Restricting a token limits what it opens on this computer. It does not change
+// its logon session, and that is what Windows signs in with on the network: for
+// the installed agent, the session of SYSTEM, which is the computer's own
+// account in its domain. The session also keeps the network connections made in
+// it, so one run could use a share another had connected to with a password.
+//
+// So each run gets a logon session of its own. This kind of logon keeps the
+// identity on this computer and only replaces the credentials used elsewhere,
+// here with a name and a random password that exist nowhere. A script that
+// needs a share has to name an account for it. The session ends with the last
+// process that uses it.
+//
+// Only SYSTEM may start a program in another logon session. An agent somebody
+// runs by hand keeps theirs.
+func sandboxSessionToken() (windows.Token, error) {
+	var token windows.Token
+	if !runningAsLocalSystem() {
+		if err := windows.OpenProcessToken(windows.CurrentProcess(),
+			windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY|windows.TOKEN_ASSIGN_PRIMARY|windows.TOKEN_ADJUST_DEFAULT,
+			&token); err != nil {
+			return 0, fmt.Errorf("OpenProcessToken: %w", err)
+		}
+		return token, nil
+	}
+	var secret [24]byte
+	if _, err := rand.Read(secret[:]); err != nil {
+		return 0, err
+	}
+	var text [3]*uint16
+	for i, s := range []string{"openrmm-sandbox", ".", hex.EncodeToString(secret[:])} {
+		p, err := windows.UTF16PtrFromString(s)
+		if err != nil {
+			return 0, err
+		}
+		text[i] = p
+	}
+	r, _, err := procLogonUserW.Call(uintptr(unsafe.Pointer(text[0])), uintptr(unsafe.Pointer(text[1])),
+		uintptr(unsafe.Pointer(text[2])), logonNewCredentials, logonProviderWinNT50, uintptr(unsafe.Pointer(&token)))
+	if r == 0 {
+		return 0, fmt.Errorf("cannot create a logon session for the run: %w", err)
+	}
+	return token, nil
 }
 
 // restrictSandboxToken derives the sandbox token from cur.

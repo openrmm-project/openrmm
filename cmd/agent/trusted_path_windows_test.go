@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,11 +26,12 @@ func setTestSecurity(t *testing.T, path, sddl string) {
 		t.Fatal(err)
 	}
 	if owner != nil {
-		enableTestPrivilege(t, "SeRestorePrivilege")
+		// Off again afterwards, so the code under test does not get by on it.
+		defer enableTestPrivilege(t, "SeRestorePrivilege")()
 		info |= windows.OWNER_SECURITY_INFORMATION
 	}
 	dacl, _, err := sd.DACL()
-	if err != nil {
+	if err != nil && !errors.Is(err, windows.ERROR_OBJECT_NOT_FOUND) {
 		t.Fatal(err)
 	}
 	if dacl != nil {
@@ -40,13 +42,12 @@ func setTestSecurity(t *testing.T, path, sddl string) {
 	}
 }
 
-func enableTestPrivilege(t *testing.T, name string) {
+func enableTestPrivilege(t *testing.T, name string) (disable func()) {
 	t.Helper()
 	var token windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, &token); err != nil {
 		t.Fatal(err)
 	}
-	defer token.Close()
 	name16, err := windows.UTF16PtrFromString(name)
 	if err != nil {
 		t.Fatal(err)
@@ -58,6 +59,11 @@ func enableTestPrivilege(t *testing.T, name string) {
 	privileges.Privileges[0].Attributes = windows.SE_PRIVILEGE_ENABLED
 	if err := windows.AdjustTokenPrivileges(token, false, &privileges, 0, nil, nil); err != nil {
 		t.Skipf("cannot enable %s: %v", name, err)
+	}
+	return func() {
+		privileges.Privileges[0].Attributes = 0
+		_ = windows.AdjustTokenPrivileges(token, false, &privileges, 0, nil, nil)
+		token.Close()
 	}
 }
 
@@ -136,6 +142,36 @@ func TestSandboxBaseReplacesAPlantedFolder(t *testing.T) {
 			t.Errorf("what the folder held was not kept: %v", kept)
 		}
 	})
+}
+
+// The owner of a planted folder can shut SYSTEM out of it. It is moved all the
+// same.
+func TestSandboxBaseReplacesAFolderClosedToTheAgent(t *testing.T) {
+	me, root := testUserSID(t), t.TempDir()
+	planted := filepath.Join(root, "OpenRMM")
+	if err := os.Mkdir(planted, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		// Taken back in two steps: the owner may then change the permissions.
+		defer enableTestPrivilege(t, "SeTakeOwnershipPrivilege")()
+		left, _ := filepath.Glob(filepath.Join(root, "OpenRMM*"))
+		for _, dir := range left {
+			setTestSecurity(t, dir, "O:BA")
+			setTestSecurity(t, dir, "D:P(A;OICI;FA;;;WD)")
+		}
+	})
+	setTestSecurity(t, planted, "O:S-1-5-32-546D:P(A;;FA;;;BG)")
+	base, err := sandboxBaseIn(root, me)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "probe"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if moved, _ := filepath.Glob(filepath.Join(root, "OpenRMM.refused-*")); len(moved) != 1 {
+		t.Errorf("moved = %v", moved)
+	}
 }
 
 // The legitimate case: the first run creates the folders, later runs keep them

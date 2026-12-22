@@ -225,6 +225,15 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
     The agent copies only a regular file with the header of a module cache. If
     the account has no cache yet, scripts start slowly in either mode until
     Windows PowerShell has written one.
+  - Gives each run a logon session of its own when the agent runs as
+    `LocalSystem`. The session is what Windows signs in with on the network: in
+    the agent's own, a script would be the computer's account in its domain, and
+    could use a share another script had connected to with a password. The run
+    keeps the network, but signs in nowhere by itself: a script that needs a
+    share or another service names an account for it (for example with script
+    variables), or runs `elevated`. The Security event log records each such run
+    as a logon of type 9 (new credentials) for `openrmm-sandbox`, a name that is
+    not an account.
   - Opens what a run creates, its own process included, to its per-job SID and
     not to `RESTRICTED`, which every sandboxed run carries. One run cannot open,
     read or end the process of another.

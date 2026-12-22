@@ -13,13 +13,15 @@ import (
 
 // historyCategoryPermission is what a person needs, besides seeing the device,
 // to see each part of its history: the permission that already guards the
-// record it comes from. A category they lack is left out, not refused.
+// record it comes from. A category they lack is left out, not refused. Remote
+// sessions are only in the audit log. Updates and Device also have entries from
+// it, which getDeviceHistory leaves out for whoever may not read that log.
 var historyCategoryPermission = map[string]string{
 	store.HistoryUpdates:    models.PermPatchesView,
 	store.HistoryScripts:    models.PermJobsView,
 	store.HistoryTasks:      models.PermJobsView,
 	store.HistoryAlerts:     models.PermAlertsView,
-	store.HistoryRemote:     models.PermDevicesView,
+	store.HistoryRemote:     models.PermAuditView,
 	store.HistoryDevice:     models.PermDevicesView,
 	store.HistoryConnection: models.PermDevicesView,
 }
@@ -49,7 +51,8 @@ func (s *Server) getDeviceHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	allowed := allowedHistoryCategories(r)
-	q := store.DeviceHistoryQuery{AgentID: id, Categories: map[string]bool{}, ProblemsOnly: r.URL.Query().Get("problems") == "1"}
+	q := store.DeviceHistoryQuery{AgentID: id, Categories: map[string]bool{}, ProblemsOnly: r.URL.Query().Get("problems") == "1",
+		Audit: hasPermission(r, models.PermAuditView)}
 	if raw := strings.TrimSpace(r.URL.Query().Get("categories")); raw != "" {
 		want := map[string]bool{}
 		for _, c := range strings.Split(raw, ",") {

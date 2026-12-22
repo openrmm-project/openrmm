@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/url"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -85,20 +87,43 @@ func TestDeviceHistoryE2EIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// OS patches: two results for patches the device has, one for a patch it
-	// does not, which is not recorded.
+	// OS patches: two results for installs the server asked for, one for a patch
+	// the device does not have and one nobody asked to install, which are not
+	// recorded.
 	if err := f.store.UpsertPatchReport(ctx, a.ID, &protocol.PatchReportMsg{OS: "windows", Patches: []protocol.PatchItem{
 		{Identifier: "KB5001", Title: "2026-12 Cumulative Update", Classification: "security", KB: "KB5001"},
 		{Identifier: "KB5002", Title: "", Classification: "critical", KB: "KB5002"},
+		{Identifier: "KB5003", Title: "Nobody approved this", Classification: "security", KB: "KB5003"},
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.store.ApplyPatchResult(ctx, a.ID, &protocol.PatchResultMsg{Results: []protocol.PatchResultItem{
+	patches, err := f.store.ListAgentPatches(ctx, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range patches {
+		if p.Identifier == "KB5003" {
+			continue
+		}
+		if _, err := f.store.SetApproval(ctx, p.PatchID, "agent", a.ID, "approve", "manual", "tester"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claimed, err := f.store.ClaimApprovedPatches(ctx, a.ID, nil)
+	if err != nil || len(claimed) != 2 {
+		t.Fatalf("claimed %v, %v; want KB5001 and KB5002", claimed, err)
+	}
+	result := &protocol.PatchResultMsg{Results: []protocol.PatchResultItem{
 		{Identifier: "KB5001", Success: true, RebootRequired: true},
 		{Identifier: "KB5002", Success: false, Error: "0x80240022 download failed"},
+		{Identifier: "KB5002", Success: false, Error: "the same one again"},
+		{Identifier: "KB5003", Success: true},
 		{Identifier: "KB-NOT-MINE", Success: false, Error: "forged"},
-	}}); err != nil {
-		t.Fatal(err)
+	}}
+	for range 3 { // an agent that repeats itself adds nothing
+		if err := f.store.ApplyPatchResult(ctx, a.ID, result); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// A failed script, an alert, and an audit entry about the device.
@@ -189,18 +214,35 @@ func TestDeviceHistoryE2EIntegration(t *testing.T) {
 	if len(seen) != len(p.Items) {
 		t.Errorf("paging found %d entries, one page of 50 found %d", len(seen), len(p.Items))
 	}
+	// A page that ends with the last entry says there is nothing after it.
+	if exact := f.history(t, a.ID, fmt.Sprintf("?limit=%d", len(p.Items))); exact.HasMore || exact.NextCursor != "" {
+		t.Errorf("a page of exactly %d entries offers another one", len(p.Items))
+	}
 
 	// Someone who may see the device but not its patches, jobs or alerts
 	// gets the rest of its history, and is told which categories they have.
-	restore := f.asUser(t, "", []string{models.PermDevicesView}, nil)
-	limited := f.history(t, a.ID, "?categories=updates,scripts,alerts,device")
-	restore()
-	lk := historyKinds(limited)
-	if lk["patch_failed"] != 0 || lk["job"] != 0 || lk["alert_opened"] != 0 || lk["restarted"] != 1 || lk["device.move"] != 1 {
-		t.Errorf("devices.view only = %v", lk)
+	// What comes from the audit log needs the permission that log needs.
+	if err := f.store.AddAudit(ctx, "alice", "remote.start", a.ID, nil); err != nil {
+		t.Fatal(err)
 	}
-	if len(limited.Categories) != 3 {
-		t.Errorf("devices.view only may read %v, want remote, device and connection", limited.Categories)
+	as := func(perms ...string) (historyPage, map[string]int) {
+		defer f.asUser(t, "", perms, nil)()
+		page := f.history(t, a.ID, "?categories=updates,scripts,alerts,remote,device")
+		return page, historyKinds(page)
+	}
+	limited, lk := as(models.PermDevicesView)
+	if len(lk) != 2 || lk["restarted"] != 1 || lk["agent_updated"] != 1 {
+		t.Errorf("devices.view only = %v, want the restart and the agent update", lk)
+	}
+	if !slices.Equal(limited.Categories, []string{"device", "connection"}) {
+		t.Errorf("devices.view only may read %v, want device and connection", limited.Categories)
+	}
+	auditor, ak := as(models.PermDevicesView, models.PermAuditView)
+	if ak["device.move"] != 1 || ak["remote.start"] != 1 || ak["restarted"] != 1 || ak["patch_failed"] != 0 {
+		t.Errorf("devices.view and audit.view = %v", ak)
+	}
+	if !slices.Equal(auditor.Categories, []string{"remote", "device", "connection"}) {
+		t.Errorf("devices.view and audit.view may read %v, want remote, device and connection", auditor.Categories)
 	}
 
 	if rec := f.do("GET", "/api/devices/"+a.ID+"/history?cursor=yesterday", ""); rec.Code != 400 {

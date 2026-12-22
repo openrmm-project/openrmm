@@ -65,6 +65,7 @@ type DeviceHistoryQuery struct {
 	Limit        int             // 1–200
 	Categories   map[string]bool // which categories to include
 	ProblemsOnly bool            // only failures and alerts raised
+	Audit        bool            // include what comes from the audit log
 }
 
 // historyAuditActions are the audit entries, about one device, that its
@@ -126,20 +127,18 @@ func (s *Store) DeviceHistory(ctx context.Context, q DeviceHistoryQuery) ([]Devi
 	if q.Before.IsZero() {
 		q.Before = time.Now().Add(time.Minute)
 	}
-	var (
-		all  []DeviceHistoryItem
-		more bool
-	)
+	var all []DeviceHistoryItem
 	add := func(items []DeviceHistoryItem, err error) error {
 		if err != nil {
 			return err
 		}
-		if len(items) >= q.Limit {
-			more = true
-		}
 		all = append(all, items...)
 		return nil
 	}
+	// Each source is read one entry past the page, which is how the page knows
+	// whether anything follows it.
+	limit := q.Limit
+	q.Limit++
 	if err := add(s.historyDeviceEvents(ctx, q)); err != nil {
 		return nil, false, err
 	}
@@ -153,7 +152,7 @@ func (s *Store) DeviceHistory(ctx context.Context, q DeviceHistoryQuery) ([]Devi
 			return nil, false, err
 		}
 	}
-	if !q.ProblemsOnly {
+	if q.Audit && !q.ProblemsOnly {
 		if err := add(s.historyAudit(ctx, q)); err != nil {
 			return nil, false, err
 		}
@@ -164,10 +163,10 @@ func (s *Store) DeviceHistory(ctx context.Context, q DeviceHistoryQuery) ([]Devi
 		}
 		return all[i].At.After(all[j].At)
 	})
-	if len(all) > q.Limit {
-		all, more = all[:q.Limit], true
+	if len(all) > limit {
+		return all[:limit], true, nil
 	}
-	return all, more, nil
+	return all, false, nil
 }
 
 func deviceEventCategory(kind string) string {

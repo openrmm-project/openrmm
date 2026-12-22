@@ -303,7 +303,7 @@ test('RemoteViewer arms approvalPendingRef before WebSocket open and cleans up c
   assert.ok(closeHead.indexOf('stopChatPoll();') < closeHead.indexOf('if (identityRejected || approvalTerminalRef.current)'));
 });
 
-test('ApprovalRequiredIcon renders shield icon with hover tooltip instead of text badge', async () => {
+test('ApprovalRequiredIcon renders its own icon with hover tooltip instead of text badge', async () => {
   const code = rmm2Src.slice(
     rmm2Src.indexOf('function ApprovalRequiredIcon('),
     rmm2Src.indexOf('function RemoteApprovalProposalsPanel('),
@@ -327,7 +327,7 @@ test('ApprovalRequiredIcon renders shield icon with hover tooltip instead of tex
   assert.equal(direct.props.title, 'Approval required for remote sessions');
   assert.equal(direct.props['aria-label'], 'Approval required for remote sessions');
   assert.equal(direct.children[0].type, 'Icon');
-  assert.equal(direct.children[0].props.name, 'shield');
+  assert.equal(direct.children[0].props.name, 'consentAsk');
   assert.equal(direct.children[0].props.size, 13);
 
   const inherited = sandbox.ApprovalRequiredIcon({ size: 14, source: 'client' });
@@ -337,8 +337,21 @@ test('ApprovalRequiredIcon renders shield icon with hover tooltip instead of tex
   // Verify no inline text badge remains using t('approval.badgeRequired') directly in screens-rmm2.jsx.
   const withoutIconDef = rmm2Src.slice(rmm2Src.indexOf('function RemoteApprovalProposalsPanel('));
   assert.doesNotMatch(withoutIconDef, /approval\.badgeRequired/);
-  assert.match(withoutIconDef, /<ApprovalRequiredIcon size=\{13\} \/>/);
+  assert.match(withoutIconDef, /<ApprovalRequiredIcon size=\{14\} \/>/);
+  // Any smaller and the question mark loses its dot.
+  assert.doesNotMatch(withoutIconDef, /<ApprovalRequiredIcon size=\{1[0-3]\}/);
   assert.match(withoutIconDef, /<ApprovalRequiredIcon size=\{14\} source=\{site\.remote_approval_required == null \? 'client' : null\} \/>/);
+});
+
+test('remote approval never wears the shield of patches and security', async () => {
+  const icons = await readFile(new URL('../src/icons.jsx', import.meta.url), 'utf8');
+  assert.match(icons, /^  consentAsk: 'M/m); // an unknown name draws a dot
+  const devices = await readFile(new URL('../src/screens-devices.jsx', import.meta.url), 'utf8');
+  const uses = [...rmm2Src.split('\n'), ...devices.split('\n')].filter((l) => l.includes('"consentAsk"'));
+  assert.equal(uses.length, 9);
+  for (const line of rmm2Src.split('\n')) {
+    if (line.includes("t('approval.label')")) assert.doesNotMatch(line, /"shield"/, line.trim());
+  }
 });
 
 test('Clients & Sites marks only what requires approval, never what does not', () => {

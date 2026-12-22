@@ -2226,7 +2226,7 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
                   </>
                 ) : (
                   <>
-                    <Icon name="shield" size={22} className="mx-auto text-warn" />
+                    <Icon name="consentAsk" size={22} className="mx-auto text-warn" />
                     <div className="mt-2 text-[14px] font-semibold text-ink">
                       {t(approval.state === 'ended' ? 'viewer.approvalEndedTitle'
                         : approval.state === 'timeout' ? 'viewer.approvalTimeoutTitle'

@@ -224,9 +224,11 @@ type sessionOptions struct {
 type sessionParams = e2e.SessionParams
 
 // readSessionFile reads the one-time parameters from a single handle. Never
-// reopen the pathname for writing during cleanup: when os.Remove fails (e.g.,
-// macOS LaunchAgent inside a root-owned 0755 dir), truncate the already-open
-// descriptor to wipe ek_priv and relay tickets immediately.
+// reopen the pathname for writing during cleanup: truncating the already-open
+// descriptor before closing wipes ek_priv and relay tickets immediately even
+// when os.Remove later fails (e.g., macOS LaunchAgent inside a root-owned 0755
+// dir), and closing before os.Remove lets Windows unlink the file without a
+// sharing violation.
 func readSessionFile(path string) (sessionParams, error) {
 	var p sessionParams
 	f, writable, err := openSessionFileForConsume(path)
@@ -235,11 +237,12 @@ func readSessionFile(path string) (sessionParams, error) {
 	}
 	const maxSessionParams = 64 << 10
 	b, err := io.ReadAll(io.LimitReader(f, maxSessionParams+1))
-	if rmErr := os.Remove(path); rmErr != nil && writable {
+	if writable {
 		_ = f.Truncate(0)
 		_ = f.Sync()
 	}
 	_ = f.Close()
+	_ = os.Remove(path)
 	if err != nil {
 		return p, err
 	}

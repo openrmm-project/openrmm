@@ -40,11 +40,13 @@ Managed endpoints.
 | device_key_issue, pending_device_public_key | text | active key review state (`''` / `changed` / `missing` / `outdated` / `duplicate`) and the last conflicting key presented (migration 043) |
 | device_key_issue_since, device_key_issue_seen_at, device_key_issue_ip, device_key_issue_version, device_key_issue_count | timestamptz / text / int | timing, source address, agent version and observation count for the active key review (migration 043) |
 | device_key_changed_at, device_key_changed_by | timestamptz / text | last administrator-approved key change, shown by browsers that remembered the previous key (migration 043) |
+| remote_approval_required | boolean | the device's own remote access approval: `true`, `false`, or `NULL` to inherit from its department, site or client (migration 052) |
 
 ### `device_groups`
 **Departments**: a group bound to a site (`id`, `name`, `site_id` FK → sites
-cascade, `created_at`). Company > Site > Department — a group never spans
-companies/sites; optional. An agent's `group_id` must point at a department of
+cascade, `created_at`, and `remote_approval_required`, as on `agents`). Company >
+Site > Department — a group never spans companies/sites; optional. An agent's
+`group_id` must point at a department of
 the agent's own site.
 
 ### `enroll_tokens`
@@ -176,7 +178,9 @@ connect_url, created_by, expires_at). Native/files/terminal sessions additionall
 store independent `viewer_ticket_hash` and `agent_ticket_hash` values plus
 single-use timestamps, and `e2e` (migration 042, whether the session uses
 end-to-end encryption); raw tickets are returned only at session creation and are
-never persisted.
+never persisted. Migration 052 adds `require_approval` (the person at the device
+must allow the session) and `consent_decision` (`approved`, `denied`, `timeout`,
+`no_user` or `unsupported`, once the device reports it).
 
 ### `remote_shares`
 One-time guest invitations to a device's screen (migration 020,
@@ -230,6 +234,8 @@ The org hierarchy. `clients` (id, name, created_at) is a customer/organization;
 `sites` (id, `client_id` FK → clients, name, created_at) is a location under a
 client. An agent's `site_id` places it in this tree; deleting a client cascades
 to its sites, and a deleted site nulls the agents'/enroll-tokens' `site_id`.
+Both carry `remote_approval_required` (migration 052): `true`, `false` or `NULL`
+(inherit; on a client, off).
 
 ### `scripts`
 Reusable script library: `id`, `name`, `description`, `category`,
@@ -523,6 +529,17 @@ Moves and deletions of devices **proposed** by the AI or an MCP client. `kind`
 `rejected`; `proposed_by` and, once decided, `decided_by` (enforced by a check);
 `result` jsonb with per-device outcomes. Deleting the destination site or
 department deletes a pending move to it.
+
+### `remote_approval_proposals`
+
+Changes to remote access approval **proposed** by the AI or an MCP client
+(migration 053). `scope_type` is `client`, `site` or `group`, with `target_id`,
+or `agent`, with 1–500 `agent_ids`; `required` is the proposed value; `reason`
+(500 characters at most) is shown to the person deciding. `status`
+`awaiting_approval` → `completed` or `rejected`, in the same transaction as the
+change (`approved` and `failed` are reserved); `proposed_by` and, once decided,
+`decided_by` (enforced by a check); `result` jsonb. A proposal expires after
+seven days (`expires_at`), and deleting its target rejects it.
 
 ### Single sign-on tables
 

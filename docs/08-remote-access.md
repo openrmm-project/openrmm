@@ -2,7 +2,8 @@
 
 In **Users & Settings → Configuration → Remote access**, provider settings are
 organized into four tabs: **Default provider** (first, and the one that
-opens), **Native**, **MeshCentral** and **RustDesk**. Native contains the guest-access switch; MeshCentral
+opens), **Native**, **MeshCentral** and **RustDesk**. Native contains the guest-access switch and the
+[name and logo shown to the user](#technician-name-and-company-logo-in-remote-session-chat); MeshCentral
 contains its connection and account options; RustDesk contains its integration
 switch. The default-provider selector is separate from each integration's
 settings. Switching tabs preserves unsaved edits. Use **Save configuration**
@@ -1101,6 +1102,15 @@ screen capture, clipboard mirroring, file transfer, UAC switching, or input
 injection start.
 
 - **Off by default** on all devices.
+- **Where to set it:** **Require approval for remote access** is in the
+  three-dots menu of a client, site or department in **Clients & Sites**, and on
+  the device's own page. To change several devices at once, select them in a site
+  under **Clients & Sites**. A person with a question mark marks what requires
+  approval; places without the mark do not require it.
+- **Proposed by the assistant:** AI Chat and MCP can only propose a change. It
+  waits under **Pending remote approval proposals**, in Clients & Sites and in
+  Devices, until a person holding `devices.remote.approval` approves it
+  ([06-ai-chat](06-ai-chat.md#changing-remote-access-approval)).
 - **Tri-state inheritance (`agent → department → site → client → false`):**
   an operator holding `devices.remote.approval` (granted only to the built-in
   `admin` role by default, separate from `devices.remote`, `devices.manage`,
@@ -1184,6 +1194,15 @@ When the session required the user's approval, the pill also has an
   button was used on the device, not who used it.
 - **Lock input** is not available in these sessions, so the person can always
   press the button. The console hides it, and the device refuses the command.
+- **Ctrl+Alt+Delete** is not available in these sessions on Windows, because they
+  never show the security screen it opens.
+
+### Remote session chat window
+
+The chat opens at the bottom right of the user's screen when the session starts,
+without taking the focus from what they are doing. In a session that needs
+approval, it opens after the user allows it. Each message shows its sender and
+time, and it says when a guest joins.
 
 ### Technician name and company logo in remote session chat
 

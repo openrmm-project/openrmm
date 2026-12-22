@@ -172,6 +172,7 @@ topic. The site is built from the files below on every change to them.
 | [09-roadmap](docs/09-roadmap.md) | Phased plan toward a complete RMM |
 | [10-monitoring-policies](docs/10-monitoring-policies.md) | Org hierarchy, RBAC, scripts, checks, tasks, policies, alerts |
 | [24-alert-rules](docs/24-alert-rules.md) | Server alert rules, policy precedence, fleet defaults, per-rule email |
+| [29-device-history](docs/29-device-history.md) | A device's History tab: what it shows, who may see each part, what is recorded and for how long |
 | [11-mcp](docs/11-mcp.md) | MCP server — connect external AI (Claude, ChatGPT) securely |
 | [12-native-remote-fork](docs/12-native-remote-fork.md) | Historical: the abandoned RustDesk-fork plan (superseded by the homegrown engine in 08) |
 | [13-security-rollout](docs/13-security-rollout.md) | Release/signing gates, strict installers, TLS/secrets, enforcing CSP, remaining limits |

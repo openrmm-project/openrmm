@@ -454,6 +454,16 @@ raised, acknowledged, suppressed, resolved, reopened, and `task_run` when a task
 that runs on check failure started, failed to start or was over its limit for it. The alert row holds current
 state; this holds how it got there.
 
+### `device_events`
+What a device's [History tab](29-device-history.md) shows that no other table
+keeps: `kind` (`patch_installed`, `patch_failed`, `patch_scan_failed`,
+`restarted`, `agent_updated`, `online`, `offline`), `title` (the patch's),
+`detail` jsonb (identifier and error of a patch, error category of a scan, the
+versions of an agent update) and `created_at`, which for a restart is when the
+device booted. The trigger `agents_device_events` on `agents` writes the last
+four kinds and keeps the newest 1,000 of each per device. Rows go after
+`RMM_DEVICE_HISTORY_RETENTION_DAYS` (365), or with the device.
+
 ### `alert_suppressions`
 A silence or maintenance window (`kind` = `silence`/`maintenance`, `ends_at`,
 `reason`, author). Lets a known-noisy condition or a planned window stop mailing

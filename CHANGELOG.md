@@ -18,8 +18,11 @@ tag.
   jobs, and each result overwrote the last. Migration 052 adds
   `device_events` for what is otherwise overwritten; the rest is read from
   jobs, alert events and the audit log. `GET /api/devices/{id}/history`
-  serves it, each category behind the permission that guards its source.
-  See [docs/29-device-history.md](docs/29-device-history.md).
+  serves it, each entry behind the permission that guards its source: those
+  from the audit log, remote sessions included, need `audit.view`. What
+  `device_events` holds is kept for `RMM_DEVICE_HISTORY_RETENTION_DAYS` (365).
+  See [docs/29-device-history.md](docs/29-device-history.md)
+  ([#381](https://github.com/openrmm-project/openrmm/pull/381)).
 - **The macOS agents are signed as `io.openrmm.agent`, so an MDM can grant them
   Full Disk Access.** Go's linker left the Intel agent unsigned and signed the
   Apple Silicon one ad hoc as `a.out`, an identifier every Go binary shares.

@@ -373,14 +373,10 @@ func (s *Store) historyAudit(ctx context.Context, q DeviceHistoryQuery) ([]Devic
 	return out, rows.Err()
 }
 
-// deviceEventRetentionDays is how long a device's own events are kept. The
-// other records in its history follow their own retention.
-const deviceEventRetentionDays = 365
-
-// PurgeDeviceEvents deletes device events older than the retention period.
-func (s *Store) PurgeDeviceEvents(ctx context.Context, now time.Time) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM device_events WHERE created_at < $1`,
-		now.AddDate(0, 0, -deviceEventRetentionDays))
+// PurgeDeviceEvents deletes device events older than the given days. The other
+// records in a device's history follow their own retention.
+func (s *Store) PurgeDeviceEvents(ctx context.Context, now time.Time, days int) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM device_events WHERE created_at < $1`, now.AddDate(0, 0, -days))
 	if err != nil {
 		return 0, err
 	}

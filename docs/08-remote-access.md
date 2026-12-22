@@ -1126,7 +1126,15 @@ injection start.
     and roles without `devices.remote.approval` cannot disable required
     approval by moving/unfiling devices or deleting org containers. Background
     `files` and `terminal` sessions require separate `devices.files` /
-    `devices.terminal` permissions and are outside interactive desktop approval.
+    `devices.terminal` permissions and are outside interactive desktop approval,
+    as are scripts.
+  - A restricted user who holds `devices.remote.approval` can exempt what is in
+    their scope, but not from a requirement set above it. Setting a level of
+    their own first does not lift that limit, and neither does moving a device
+    to an exempt department or to another site.
+  - Requiring approval on a client, site, or department leaves devices with a
+    lower-level **Not required** exempt. The console says how many when you
+    save, and the API returns `lower_level_off`.
   - The native approval prompt (**Allow** / **Deny**, defaulting to **Deny** on
     `Escape` or window close) waits up to **10 minutes (600 seconds)** with a
     visible countdown and 20-second keepalive frames. If there is no response,

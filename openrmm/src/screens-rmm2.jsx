@@ -1234,12 +1234,12 @@ function RemoteApprovalSelect({ scopeType, scopeId, value, inheritedEffective, c
     const required = next === 'true' ? true : next === 'false' ? false : null;
     setBusy(true);
     try {
-      await api.setRemoteApproval(scopeType, scopeId, required);
+      const r = await api.setRemoteApproval(scopeType, scopeId, required);
       window.dataBus.emit('org');
       window.dataBus.emit('groups');
       window.dataBus.emit('devices');
       if (onUpdated) onUpdated();
-      toast.success(t('approval.saved'));
+      toast.success(t('approval.saved'), r?.lower_level_off > 0 ? t('approval.proposals.lowerOffNote', { n: r.lower_level_off }) : undefined);
     } catch (e) {
       toast.error(t('common.failed'), e.message);
     } finally {

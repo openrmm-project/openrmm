@@ -279,14 +279,14 @@ func (s *Server) setDeviceGroup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !hasPermission(r, models.PermDevicesRemoteApproval) {
-		lowers, err := s.store.WouldLowerRemoteApprovalOnGroupChange(r.Context(), agentID, in.GroupID)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if lowers {
-			writeErr(w, http.StatusForbidden, "changing a device's department in a way that disables required remote access approval requires "+models.PermDevicesRemoteApproval)
+	lowers, err := s.store.WouldLowerRemoteApprovalOnGroupChange(r.Context(), agentID, in.GroupID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if lowers {
+		if err := s.checkApprovalLowering(r, []string{agentID}, "changing a device's department in a way that disables required remote access approval"); err != nil {
+			writeBulkErr(w, err)
 			return
 		}
 	}

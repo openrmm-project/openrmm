@@ -196,16 +196,14 @@ func (s *Server) setDeviceSite(w http.ResponseWriter, r *http.Request) {
 	if in.SiteID != nil && *in.SiteID != "" && !s.requireScope(w, r, models.ScopeSite, *in.SiteID) {
 		return
 	}
-	if !hasPermission(r, models.PermDevicesRemoteApproval) {
-		lowers, err := s.store.WouldLowerRemoteApprovalOnMove(r.Context(), []string{agentID}, in.SiteID, nil)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if lowers {
-			writeErr(w, http.StatusForbidden, "moving or unfiling a device out of an approval-required scope requires "+models.PermDevicesRemoteApproval)
-			return
-		}
+	lowered, err := s.store.AgentsLosingRemoteApprovalOnMove(r.Context(), []string{agentID}, in.SiteID, nil)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := s.checkApprovalLowering(r, lowered, "moving or unfiling a device out of an approval-required scope"); err != nil {
+		writeBulkErr(w, err)
+		return
 	}
 	hostname := ""
 	if ag, err := s.store.GetAgent(r.Context(), agentID); err == nil && ag != nil {

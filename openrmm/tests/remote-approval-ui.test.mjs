@@ -85,6 +85,8 @@ test('RemoteApprovalSelect offers two options on client and three on site/depart
     rmm2Src.indexOf('function ClientNode('),
   );
   const calls = [];
+  const toasts = [];
+  let exempt = 0;
   const sandbox = {
     React: {
       createElement(type, props, ...children) {
@@ -92,14 +94,15 @@ test('RemoteApprovalSelect offers two options on client and three on site/depart
       },
     },
     useState: (v) => [v, () => {}],
-    useToast: () => ({ success() {}, error() {} }),
+    useToast: () => ({ success: (...a) => toasts.push(a), error() {} }),
     api: {
       async setRemoteApproval(scope, id, required) {
         calls.push({ scope, id, required });
+        return { status: 'ok', lower_level_off: exempt };
       },
     },
     window: { dataBus: { emit() {} } },
-    t: (k) => k,
+    t: (k, v) => (v ? `${k}:${v.n}` : k),
     cx: (...v) => v.filter(Boolean).join(' '),
     Select: 'Select',
   };
@@ -127,6 +130,12 @@ test('RemoteApprovalSelect offers two options on client and three on site/depart
 
   await find(siteTree, (n) => n.type === 'Select')[0].props.onChange({ target: { value: 'true' } });
   assert.deepEqual(calls, [{ scope: 'site', id: 'site-1', required: true }]);
+  assert.deepEqual(toasts.pop(), ['approval.saved', undefined]);
+
+  // Devices a lower level exempts stay exempt, and the administrator is told.
+  exempt = 2;
+  await find(siteTree, (n) => n.type === 'Select')[0].props.onChange({ target: { value: 'true' } });
+  assert.deepEqual(toasts.pop(), ['approval.saved', 'approval.proposals.lowerOffNote:2']);
 });
 
 test('RemoteViewer wires consent_pending, consent_result, consent_cancel, and agent update errors', () => {

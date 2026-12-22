@@ -759,13 +759,13 @@ func TestRemoteApprovalAndBrandingE2EPostgres(t *testing.T) {
 	}
 	_ = doJSON(http.MethodPost, "/api/remote-approval-proposals/"+weakenPropOut.ProposalID+"/reject", adminTok, nil)
 
-	// Hardening regression 4: WouldLowerRemoteApprovalOnMove does not false-positive
+	// Hardening regression 4: AgentsLosingRemoteApprovalOnMove does not false-positive
 	// on same-site move when destGroupID is nil and department requires approval.
 	_ = st.SetRemoteApproval(ctx, models.ScopeClient, client.ID, nil)
 	_ = st.SetRemoteApproval(ctx, models.ScopeSite, site.ID, nil)
 	_ = st.SetRemoteApproval(ctx, models.ScopeGroup, group.ID, boolPtr(true))
-	if lowers, err := st.WouldLowerRemoteApprovalOnMove(ctx, []string{ag.ID}, &site.ID, nil); err != nil || lowers {
-		t.Fatalf("same-site move with nil destGroupID lowered=%v err=%v, want false/nil", lowers, err)
+	if lowered, err := st.AgentsLosingRemoteApprovalOnMove(ctx, []string{ag.ID}, &site.ID, nil); err != nil || len(lowered) != 0 {
+		t.Fatalf("same-site move with nil destGroupID lowered=%v err=%v, want none/nil", lowered, err)
 	}
 	_ = st.SetRemoteApproval(ctx, models.ScopeGroup, group.ID, nil)
 
@@ -923,3 +923,155 @@ func TestRemoteApprovalAndBrandingE2EPostgres(t *testing.T) {
 }
 
 func boolPtr(v bool) *bool { return &v }
+
+// A restricted user holding devices.remote.approval may exempt what they
+// control, but not from a requirement set above their scope: neither by first
+// setting a level of their own, nor by moving devices to an exempt place.
+func TestRestrictedUserCannotDropAncestorApprovalPostgres(t *testing.T) {
+	dbURL := os.Getenv("RMM_TEST_DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("RMM_TEST_DATABASE_URL is not set")
+	}
+	ctx := context.Background()
+	st := newTestStore(t, dbURL)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(st.Migrate(ctx))
+	h := hub.New()
+	cfg := &config.Config{APIRateLimit: 100000, RemoteE2EPolicy: "preferred"}
+	router := New(cfg, st, h, jobs.New(st, h), remote.NewManager(st, h, "", "", "", false, false), remote.NewRelay(),
+		ai.NewEngine(ai.NewClient("", "", ""), st, nil, nil, cfg), nil, nil).Router()
+
+	suffix := uuid.NewString()[:8]
+	client, err := st.CreateClient(ctx, "Requires "+suffix)
+	must(err)
+	site, err := st.CreateSite(ctx, client.ID, "Main")
+	must(err)
+	dept, err := st.CreateGroup(ctx, "Finance", &site.ID)
+	must(err)
+	exempt, err := st.CreateGroup(ctx, "Kiosks", &site.ID)
+	must(err)
+	otherClient, err := st.CreateClient(ctx, "Open "+suffix)
+	must(err)
+	otherSite, err := st.CreateSite(ctx, otherClient.ID, "Open site")
+	must(err)
+	ag, err := st.CreateAgent(ctx, "PC-"+suffix, "windows", "amd64", "0.15.0", "tok-"+suffix, &site.ID, &dept.ID)
+	must(err)
+	_, err = st.CreateAgent(ctx, "KIOSK-"+suffix, "windows", "amd64", "0.15.0", "tok-k-"+suffix, &site.ID, &exempt.ID)
+	must(err)
+
+	login := func(scopes ...models.UserScope) string {
+		t.Helper()
+		u, err := st.CreateUserWithScopes(ctx, "anc-"+uuid.NewString()[:8], "hash", models.RoleAdmin, scopes)
+		must(err)
+		tok := auth.NewToken()
+		must(st.CreateSession(ctx, u.ID, auth.Hash(tok), time.Now().Add(time.Hour)))
+		return tok
+	}
+	admin := login()
+	siteUser := login(models.UserScope{ScopeType: models.ScopeSite, ScopeID: site.ID}, models.UserScope{ScopeType: models.ScopeSite, ScopeID: otherSite.ID})
+	clientUser := login(models.UserScope{ScopeType: models.ScopeClient, ScopeID: client.ID}, models.UserScope{ScopeType: models.ScopeClient, ScopeID: otherClient.ID})
+
+	call := func(want int, method, path, tok string, payload any) string {
+		t.Helper()
+		b, err := json.Marshal(payload)
+		must(err)
+		req := httptest.NewRequest(method, path, bytes.NewReader(b))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s %s %v = %d %s, want %d", method, path, payload, rec.Code, rec.Body.String(), want)
+		}
+		return rec.Body.String()
+	}
+	set := func(want int, tok, level, id string, required any) string {
+		t.Helper()
+		return call(want, http.MethodPut, "/api/"+level+"/"+id+"/remote-approval", tok, map[string]any{"required": required})
+	}
+	bulkOff := func(want int, tok string) {
+		t.Helper()
+		call(want, http.MethodPost, "/api/devices/bulk/remote-approval", tok, map[string]any{"agent_ids": []string{ag.ID}, "required": false})
+	}
+	// Three ways out of the requirement by re-filing the device.
+	refile := func(want int, tok string) {
+		t.Helper()
+		call(want, http.MethodPatch, "/api/devices/"+ag.ID+"/group", tok, map[string]any{"group_id": exempt.ID})
+		must(st.SetAgentGroup(ctx, ag.ID, &dept.ID))
+		for _, move := range []func(){
+			func() {
+				call(want, http.MethodPatch, "/api/devices/"+ag.ID+"/site", tok, map[string]any{"site_id": otherSite.ID})
+			},
+			func() {
+				call(want, http.MethodPost, "/api/devices/bulk/move", tok, map[string]any{"agent_ids": []string{ag.ID}, "site_id": otherSite.ID})
+			},
+		} {
+			move()
+			must(st.SetAgentSite(ctx, ag.ID, &site.ID))
+			must(st.SetAgentGroup(ctx, ag.ID, &dept.ID))
+		}
+	}
+	on, off := true, false
+	reset := func(clientValue, siteValue *bool) {
+		t.Helper()
+		must(st.SetRemoteApproval(ctx, models.ScopeClient, client.ID, clientValue))
+		must(st.SetRemoteApproval(ctx, models.ScopeSite, site.ID, siteValue))
+		must(st.SetRemoteApproval(ctx, models.ScopeGroup, dept.ID, nil))
+		must(st.SetRemoteApproval(ctx, models.ScopeGroup, exempt.ID, &off))
+		must(st.SetRemoteApproval(ctx, models.ScopeAgent, ag.ID, nil))
+	}
+	requires := func(want bool) {
+		t.Helper()
+		got, err := st.GetAgent(ctx, ag.ID)
+		must(err)
+		if got.EffectiveRemoteApproval != want {
+			t.Fatalf("effective approval = %v (from %s), want %v", got.EffectiveRemoteApproval, got.RemoteApprovalSource, want)
+		}
+	}
+
+	// The client requires approval and is outside siteUser's scope.
+	reset(&on, nil)
+	set(http.StatusOK, siteUser, "sites", site.ID, true)
+	set(http.StatusForbidden, siteUser, "groups", dept.ID, false)
+	set(http.StatusForbidden, siteUser, "devices", ag.ID, false)
+	bulkOff(http.StatusForbidden, siteUser)
+	set(http.StatusOK, siteUser, "groups", dept.ID, true)
+	set(http.StatusForbidden, siteUser, "devices", ag.ID, false)
+	refile(http.StatusForbidden, siteUser)
+	requires(true)
+
+	// Someone above already exempted the site: what is below it may follow.
+	reset(&on, &off)
+	set(http.StatusOK, siteUser, "groups", dept.ID, false)
+	bulkOff(http.StatusOK, siteUser)
+	requires(false)
+
+	// The requirement is siteUser's own.
+	reset(nil, &on)
+	refile(http.StatusOK, siteUser)
+	set(http.StatusOK, siteUser, "groups", dept.ID, false)
+	requires(false)
+
+	// clientUser controls the client that requires it.
+	reset(&on, &on)
+	refile(http.StatusOK, clientUser)
+	set(http.StatusOK, clientUser, "devices", ag.ID, false)
+	requires(false)
+
+	// Requiring approval on the client says how many devices stay exempt. A
+	// device that requires it by itself inside an exempt department does not.
+	reset(nil, nil)
+	if body := set(http.StatusOK, admin, "clients", client.ID, true); !strings.Contains(body, `"lower_level_off":1`) {
+		t.Fatalf("client required = %s, want one exempt device", body)
+	}
+	must(st.SetAgentGroup(ctx, ag.ID, &exempt.ID))
+	must(st.SetRemoteApproval(ctx, models.ScopeAgent, ag.ID, &on))
+	if body := set(http.StatusOK, admin, "sites", site.ID, true); !strings.Contains(body, `"lower_level_off":1`) {
+		t.Fatalf("site required = %s, want one exempt device", body)
+	}
+}

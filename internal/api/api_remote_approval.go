@@ -100,11 +100,43 @@ func (s *Server) setScopeRemoteApproval(scopeType string) http.HandlerFunc {
 			"previous":   prev,
 			"required":   val,
 		})
-		writeJSON(w, http.StatusOK, map[string]any{
+		out := map[string]any{
 			"status":                   "ok",
 			"remote_approval_required": val,
-		})
+		}
+		// Requiring approval here leaves devices with a lower-level "not
+		// required" exempt, so the console can say how many.
+		if val != nil && *val {
+			if _, _, _, lowerOff, err := s.store.ScopeRemoteApprovalImpact(r.Context(), scopeType, id); err != nil {
+				log.Printf("remote approval impact %s/%s: %v", scopeType, id, err)
+			} else {
+				out["lower_level_off"] = lowerOff
+			}
+		}
+		writeJSON(w, http.StatusOK, out)
 	}
+}
+
+// checkApprovalLowering refuses an action that makes the lowered devices stop
+// requiring approval. It takes devices.remote.approval and, for a restricted
+// caller, control of whatever requires it: the same rule as switching approval
+// off on the device itself.
+func (s *Server) checkApprovalLowering(r *http.Request, lowered []string, action string) error {
+	if len(lowered) == 0 {
+		return nil
+	}
+	if !hasPermission(r, models.PermDevicesRemoteApproval) {
+		return bulkErr(http.StatusForbidden, "%s requires %s", action, models.PermDevicesRemoteApproval)
+	}
+	off := false
+	weakens, err := s.store.WouldWeakenAncestorApproval(r.Context(), s.scopeUserID(r), models.ScopeAgent, "", lowered, &off)
+	if err != nil {
+		return err
+	}
+	if weakens {
+		return bulkErr(http.StatusForbidden, "%s", store.ErrAncestorApprovalRequired.Error())
+	}
+	return nil
 }
 
 // getRemoteLogo serves the normalized custom company PNG logo for remote

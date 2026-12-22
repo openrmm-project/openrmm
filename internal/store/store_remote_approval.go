@@ -89,10 +89,13 @@ func scopeAllowedForUserTx(ctx context.Context, q rowQuerier, userID, scopeType,
 }
 
 // wouldWeakenAncestorApprovalTx reports whether a restricted user setting
-// required=false on a lower scope would disable an effective approval
-// requirement inherited from an ancestor outside that user's access scope.
-// Unrestricted principals and users who control the requiring ancestor are
+// required=false on a lower scope would disable an approval requirement set by
+// an ancestor outside that user's access scope. Unrestricted principals are
 // always allowed to set lower-level false overrides.
+//
+// It walks up from the target and stops only at a FALSE, which already exempts
+// what is below it. A TRUE the user controls does not end the walk: they could
+// set it themselves, so it must not hide the requirement of an ancestor above.
 func wouldWeakenAncestorApprovalTx(ctx context.Context, q rowQuerier, scopeUserID, scopeType, targetID string, agentIDs []string, required *bool) (bool, error) {
 	if scopeUserID == "" || required == nil || *required {
 		return false, nil
@@ -131,7 +134,7 @@ func wouldWeakenAncestorApprovalTx(ctx context.Context, q rowQuerier, scopeUserI
 			              OR (us.scope_type = 'client' AND us.scope_id = c.id)
 			          )
 			      ))
-			      OR (s.remote_approval_required IS NULL AND c.remote_approval_required = TRUE AND NOT EXISTS (
+			      OR (s.remote_approval_required IS DISTINCT FROM FALSE AND c.remote_approval_required = TRUE AND NOT EXISTS (
 			          SELECT 1 FROM user_scopes us
 			          WHERE us.user_id = $1::uuid AND us.scope_type = 'client' AND us.scope_id = c.id
 			      ))
@@ -163,14 +166,14 @@ func wouldWeakenAncestorApprovalTx(ctx context.Context, q rowQuerier, scopeUserI
 			              OR (us.scope_type = 'client' AND us.scope_id = c.id)
 			          )
 			      ))
-			      OR (g.remote_approval_required IS NULL AND s.remote_approval_required = TRUE AND NOT EXISTS (
+			      OR (g.remote_approval_required IS DISTINCT FROM FALSE AND s.remote_approval_required = TRUE AND NOT EXISTS (
 			          SELECT 1 FROM user_scopes us
 			          WHERE us.user_id = $1::uuid AND (
 			              (us.scope_type = 'site' AND us.scope_id = s.id)
 			              OR (us.scope_type = 'client' AND us.scope_id = c.id)
 			          )
 			      ))
-			      OR (g.remote_approval_required IS NULL AND s.remote_approval_required IS NULL AND c.remote_approval_required = TRUE AND NOT EXISTS (
+			      OR (g.remote_approval_required IS DISTINCT FROM FALSE AND s.remote_approval_required IS DISTINCT FROM FALSE AND c.remote_approval_required = TRUE AND NOT EXISTS (
 			          SELECT 1 FROM user_scopes us
 			          WHERE us.user_id = $1::uuid AND us.scope_type = 'client' AND us.scope_id = c.id
 			      ))
@@ -375,16 +378,16 @@ func (s *Store) GetScopeRemoteApproval(ctx context.Context, scopeType, id string
 }
 
 // ScopeRemoteApprovalImpact returns the container's display name, raw tri-state
-// setting, total device count under it, and how many of those devices currently
-// have a lower-level explicit FALSE override (which a parent=TRUE change would
-// not override).
+// setting, total device count under it, and how many of those devices are exempt
+// by a lower-level explicit FALSE (which a parent=TRUE change would not
+// override).
 func (s *Store) ScopeRemoteApprovalImpact(ctx context.Context, scopeType, scopeID string) (name string, current *bool, affected int, lowerOff int, err error) {
 	var q string
 	switch scopeType {
 	case models.ScopeClient:
 		q = `SELECT c.name, c.remote_approval_required,
 			COUNT(a.id),
-			COUNT(a.id) FILTER (WHERE a.remote_approval_required = FALSE OR g.remote_approval_required = FALSE OR s.remote_approval_required = FALSE)
+			COUNT(a.id) FILTER (WHERE COALESCE(a.remote_approval_required, g.remote_approval_required, s.remote_approval_required) = FALSE)
 			FROM clients c
 			LEFT JOIN sites s ON s.client_id = c.id
 			LEFT JOIN agents a ON a.site_id = s.id
@@ -394,7 +397,7 @@ func (s *Store) ScopeRemoteApprovalImpact(ctx context.Context, scopeType, scopeI
 	case models.ScopeSite:
 		q = `SELECT s.name, s.remote_approval_required,
 			COUNT(a.id),
-			COUNT(a.id) FILTER (WHERE a.remote_approval_required = FALSE OR g.remote_approval_required = FALSE)
+			COUNT(a.id) FILTER (WHERE COALESCE(a.remote_approval_required, g.remote_approval_required) = FALSE)
 			FROM sites s
 			LEFT JOIN agents a ON a.site_id = s.id
 			LEFT JOIN device_groups g ON g.id = a.group_id
@@ -496,18 +499,17 @@ func (s *Store) RecordRemoteConsent(ctx context.Context, sessionID, agentID, dec
 	return createdBy, true, nil
 }
 
-// WouldLowerRemoteApprovalOnMove reports whether moving the given agents to
-// (destSiteID, destGroupID) would transition any agent's effective remote
-// approval requirement from TRUE to FALSE. Used to prevent roles holding
-// clients.manage (without devices.remote.approval) from bypassing approval by
-// re-filing devices out of an approval-required hierarchy.
+// AgentsLosingRemoteApprovalOnMove returns which of the given agents would go
+// from requiring approval to not requiring it when moved to (destSiteID,
+// destGroupID). Used to prevent roles holding clients.manage from bypassing
+// approval by re-filing devices out of an approval-required hierarchy.
 //
 // When destGroupID is nil, MoveAgents preserves an agent's current department
 // only if that department already belongs to destSiteID; the kg join models
 // that exact rule so same-site moves without a group do not false-positive.
-func (s *Store) WouldLowerRemoteApprovalOnMove(ctx context.Context, agentIDs []string, destSiteID, destGroupID *string) (bool, error) {
+func (s *Store) AgentsLosingRemoteApprovalOnMove(ctx context.Context, agentIDs []string, destSiteID, destGroupID *string) ([]string, error) {
 	if len(agentIDs) == 0 {
-		return false, nil
+		return nil, nil
 	}
 	var dstSite, dstGroup *string
 	if destSiteID != nil && *destSiteID != "" {
@@ -516,9 +518,7 @@ func (s *Store) WouldLowerRemoteApprovalOnMove(ctx context.Context, agentIDs []s
 	if destGroupID != nil && *destGroupID != "" {
 		dstGroup = destGroupID
 	}
-	var lowers bool
-	err := s.pool.QueryRow(ctx, `SELECT EXISTS (
-		SELECT 1
+	rows, err := s.pool.Query(ctx, `SELECT a.id::text
 		FROM agents a
 		LEFT JOIN device_groups cg ON cg.id = a.group_id
 		LEFT JOIN sites cs ON cs.id = a.site_id
@@ -535,9 +535,11 @@ func (s *Store) WouldLowerRemoteApprovalOnMove(ctx context.Context, agentIDs []s
 		      ds.remote_approval_required,
 		      dc.remote_approval_required,
 		      FALSE
-		  ) = FALSE
-	)`, agentIDs, dstGroup, dstSite).Scan(&lowers)
-	return lowers, err
+		  ) = FALSE`, agentIDs, dstGroup, dstSite)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // WouldLowerRemoteApprovalOnGroupChange reports whether reassigning agentID's

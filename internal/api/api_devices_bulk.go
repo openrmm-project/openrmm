@@ -148,14 +148,12 @@ func (s *Server) validateMove(r *http.Request, rawIDs []string, siteID string, g
 			return nil, nil, err
 		}
 	}
-	if !hasPermission(r, models.PermDevicesRemoteApproval) {
-		lowers, err := s.store.WouldLowerRemoteApprovalOnMove(r.Context(), ids, &siteID, groupID)
-		if err != nil {
-			return nil, nil, err
-		}
-		if lowers {
-			return nil, nil, bulkErr(http.StatusForbidden, "moving devices out of an approval-required scope requires %s", models.PermDevicesRemoteApproval)
-		}
+	lowered, err := s.store.AgentsLosingRemoteApprovalOnMove(r.Context(), ids, &siteID, groupID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := s.checkApprovalLowering(r, lowered, "moving devices out of an approval-required scope"); err != nil {
+		return nil, nil, err
 	}
 	return ids, hosts, nil
 }

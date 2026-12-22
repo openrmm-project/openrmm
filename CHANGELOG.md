@@ -108,6 +108,14 @@ tag.
   scheduled tasks using it will have nothing to run, and a delete the server
   refuses shows why instead of doing nothing
   ([#416](https://github.com/openrmm-project/openrmm/pull/416)).
+- **A Mac is asked to restart only when an update needs it.** Installing any
+  update on macOS marked the Mac as waiting for a restart, even one such as
+  Safari, so a patch policy could restart it in the maintenance window for
+  nothing and compliance showed it at risk until then. The agent now asks for a
+  restart only when an installed update is one macOS marks as needing it. Those
+  updates are installed after the others, in a call of their own, so a macOS
+  update that fails no longer fails the rest
+  ([#401](https://github.com/openrmm-project/openrmm/issues/401)).
 
 ## [0.14.2] - 2026-12-16
 

@@ -237,8 +237,14 @@ func classifyDnf(typ string) string {
 	}
 }
 
+// softwareUpdate runs macOS's softwareupdate and returns what it printed. It is
+// a variable so the tests can stand in for it.
+var softwareUpdate = func(ctx context.Context, args ...string) ([]byte, error) {
+	return exec.CommandContext(ctx, "softwareupdate", args...).CombinedOutput()
+}
+
 func scanDarwinPatches(ctx context.Context) ([]protocol.PatchItem, error) {
-	out, err := exec.CommandContext(ctx, "softwareupdate", "-l").CombinedOutput()
+	out, err := softwareUpdate(ctx, "-l")
 	if err != nil {
 		return nil, fmt.Errorf("macOS softwareupdate scan: %w", err)
 	}
@@ -347,11 +353,12 @@ func splitPatchIdentifiers(goos string, identifiers []string) ([]string, []proto
 }
 
 // uniformResult marks every requested identifier success/failure (used by the
-// package managers, which report a single overall exit code).
+// package managers, which report a single overall exit code). A failed install
+// never asks for a restart.
 func uniformResult(ids []string, ok bool, reboot bool, errMsg string) ([]protocol.PatchResultItem, bool) {
 	var res []protocol.PatchResultItem
 	for _, id := range ids {
-		item := protocol.PatchResultItem{Identifier: id, Success: ok, RebootRequired: reboot}
+		item := protocol.PatchResultItem{Identifier: id, Success: ok, RebootRequired: ok && reboot}
 		if !ok {
 			item.Error = errMsg
 		}
@@ -441,15 +448,56 @@ func installLinuxPatches(ctx context.Context, ids []string) ([]protocol.PatchRes
 	return uniformResult(ids, false, false, "no supported package manager")
 }
 
+// darwinListTimeout bounds the list read before an install, so that a stuck
+// softwareupdate does not use up the time the install has.
+const darwinListTimeout = 5 * time.Minute
+
+// installDarwinPatches installs the given labels and asks for a restart only
+// when an update that needs one was installed. The install itself does not say,
+// so the answer comes from the list, where such an update carries
+// "Action: restart". The list is read again here because the approval can be
+// much older than the last scan. When it cannot be read, every label counts as
+// needing a restart: a macOS update that waits for one with nobody knowing is
+// worse than a restart inside the maintenance window.
+//
+// Updates that need a restart go in a call of their own, after the others. On
+// Apple silicon a macOS update stops at a password the agent does not have, and
+// in a shared call that failure would be reported for every label.
 func installDarwinPatches(ctx context.Context, ids []string) ([]protocol.PatchResultItem, bool) {
-	args := []string{"-i"}
-	if len(ids) == 0 {
-		args = append(args, "-a")
-	} else {
-		args = append(args, ids...)
+	listCtx, cancel := context.WithTimeout(ctx, darwinListTimeout)
+	listed, listErr := scanDarwinPatches(listCtx)
+	cancel()
+	if listErr != nil {
+		log.Printf("patch install: %v; assuming the updates need a restart", listErr)
 	}
-	out, err := exec.CommandContext(ctx, "softwareupdate", args...).CombinedOutput()
-	return uniformResult(ids, err == nil, true, errOut(err, out))
+	needsRestart := map[string]bool{}
+	for _, p := range listed {
+		needsRestart[p.Identifier] = p.RebootRequired
+	}
+	var others, restarting []string
+	for _, id := range ids {
+		if listErr != nil || needsRestart[id] {
+			restarting = append(restarting, id)
+		} else {
+			others = append(others, id)
+		}
+	}
+	var results []protocol.PatchResultItem
+	reboot := false
+	for _, group := range []struct {
+		labels  []string
+		restart bool
+	}{{others, false}, {restarting, true}} {
+		// Without a label, softwareupdate would choose what to install itself.
+		if len(group.labels) == 0 {
+			continue
+		}
+		out, err := softwareUpdate(ctx, append([]string{"-i"}, group.labels...)...)
+		res, restart := uniformResult(group.labels, err == nil, group.restart, errOut(err, out))
+		results = append(results, res...)
+		reboot = reboot || restart
+	}
+	return results, reboot
 }
 
 func errOut(err error, out []byte) string {

@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -91,6 +94,106 @@ Software Update found the following new or updated software:
 	}
 }
 
+const (
+	testMacOSLabel  = "macOS Sonoma 14.7.1-23H222"
+	testSafariLabel = "Safari18.1SonomaAuto-18.1"
+	testCLTLabel    = "Command Line Tools for Xcode-16.1"
+	testMacUpdates  = `Software Update found the following new or updated software:
+* Label: macOS Sonoma 14.7.1-23H222
+	Title: macOS Sonoma 14.7.1, Version: 14.7.1, Size: 1612000KiB, Recommended: YES, Action: restart,
+* Label: Safari18.1SonomaAuto-18.1
+	Title: Safari, Version: 18.1, Size: 160000KiB, Recommended: YES,
+* Label: Command Line Tools for Xcode-16.1
+	Title: Command Line Tools for Xcode, Version: 16.1, Size: 700000KiB, Recommended: YES,`
+)
+
+// A Mac restarts in the maintenance window when an install asks for it, so only
+// an installed update that needs the restart may ask. A macOS update that fails
+// must not fail the updates approved with it.
+func TestInstallDarwinPatchesAsksForARestartOnlyWhenNeeded(t *testing.T) {
+	failed := errors.New("exit status 1")
+	cases := []struct {
+		name        string
+		ids         []string
+		list        string
+		listErr     error
+		fails       string // the call that carries this label fails
+		wantCalls   [][]string
+		wantOK      map[string]bool
+		wantRestart map[string]bool
+		reboot      bool
+	}{
+		{
+			name: "an update that needs no restart", ids: []string{testSafariLabel}, list: testMacUpdates,
+			wantCalls: [][]string{{"-i", testSafariLabel}},
+			wantOK:    map[string]bool{testSafariLabel: true},
+		},
+		{
+			name: "a macOS update goes after the others, in its own call",
+			ids:  []string{testMacOSLabel, testSafariLabel, testCLTLabel}, list: testMacUpdates,
+			wantCalls:   [][]string{{"-i", testSafariLabel, testCLTLabel}, {"-i", testMacOSLabel}},
+			wantOK:      map[string]bool{testSafariLabel: true, testCLTLabel: true, testMacOSLabel: true},
+			wantRestart: map[string]bool{testMacOSLabel: true}, reboot: true,
+		},
+		{
+			name: "a macOS update that fails", ids: []string{testMacOSLabel, testCLTLabel}, list: testMacUpdates,
+			fails:     testMacOSLabel,
+			wantCalls: [][]string{{"-i", testCLTLabel}, {"-i", testMacOSLabel}},
+			wantOK:    map[string]bool{testCLTLabel: true},
+		},
+		{
+			name: "another update fails and the macOS one does not", ids: []string{testMacOSLabel, testCLTLabel}, list: testMacUpdates,
+			fails:       testCLTLabel,
+			wantCalls:   [][]string{{"-i", testCLTLabel}, {"-i", testMacOSLabel}},
+			wantOK:      map[string]bool{testMacOSLabel: true},
+			wantRestart: map[string]bool{testMacOSLabel: true}, reboot: true,
+		},
+		{
+			name: "a label the list no longer has", ids: []string{"Safari17.0-17.0"}, list: testMacUpdates,
+			wantCalls: [][]string{{"-i", "Safari17.0-17.0"}},
+			wantOK:    map[string]bool{"Safari17.0-17.0": true},
+		},
+		{
+			name: "the list cannot be read", ids: []string{testMacOSLabel, testSafariLabel}, listErr: failed,
+			wantCalls:   [][]string{{"-i", testMacOSLabel, testSafariLabel}},
+			wantOK:      map[string]bool{testMacOSLabel: true, testSafariLabel: true},
+			wantRestart: map[string]bool{testMacOSLabel: true, testSafariLabel: true}, reboot: true,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			original := softwareUpdate
+			t.Cleanup(func() { softwareUpdate = original })
+			var calls [][]string
+			softwareUpdate = func(_ context.Context, args ...string) ([]byte, error) {
+				if reflect.DeepEqual(args, []string{"-l"}) {
+					return []byte(c.list), c.listErr
+				}
+				calls = append(calls, args)
+				if c.fails != "" && slices.Contains(args, c.fails) {
+					return []byte("Password:"), failed
+				}
+				return nil, nil
+			}
+			results, reboot := installDarwinPatches(context.Background(), c.ids)
+			if !reflect.DeepEqual(calls, c.wantCalls) {
+				t.Errorf("installs = %q, want %q", calls, c.wantCalls)
+			}
+			if reboot != c.reboot {
+				t.Errorf("reboot = %v, want %v", reboot, c.reboot)
+			}
+			if len(results) != len(c.ids) {
+				t.Fatalf("results = %+v, want one for each of %q", results, c.ids)
+			}
+			for _, r := range results {
+				if r.Success != c.wantOK[r.Identifier] || r.RebootRequired != c.wantRestart[r.Identifier] || (r.Error == "") != r.Success {
+					t.Errorf("result = %+v, want success %v, restart %v", r, c.wantOK[r.Identifier], c.wantRestart[r.Identifier])
+				}
+			}
+		})
+	}
+}
+
 // The identifiers reach apt-get, dnf and softwareupdate as arguments, and a
 // PowerShell script on Windows: none may become an option or a fragment.
 func TestValidPatchIdentifier(t *testing.T) {
@@ -153,7 +256,7 @@ func TestUniformResultAndErrOut(t *testing.T) {
 		t.Fatalf("success = %+v %v", res, reboot)
 	}
 	res, reboot = uniformResult([]string{"a"}, false, true, "boom")
-	if res[0].Success || res[0].Error != "boom" || reboot {
+	if res[0].Success || res[0].Error != "boom" || res[0].RebootRequired || reboot {
 		t.Fatalf("failure = %+v %v", res, reboot)
 	}
 	if errOut(nil, []byte("ignored")) != "" {

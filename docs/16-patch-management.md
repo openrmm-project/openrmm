@@ -144,7 +144,17 @@ The agent remains CGO-free and invokes native tools:
 - Windows: PowerShell/WUA;
 - Debian/Ubuntu: apt tooling;
 - Fedora/RHEL family: dnf update metadata;
-- macOS: `softwareupdate`.
+- macOS: `softwareupdate`. An install reads the list of updates again and asks
+  for a restart only when an update marked `Action: restart` was installed; if
+  the list cannot be read, it asks for one. Those updates are installed in a
+  call of their own, after the others, so that one failing does not fail the
+  rest.
+
+On a Mac with Apple silicon, `softwareupdate` installs a macOS update only with
+the password of a user who owns the volume (its `--user` and `--stdinpass`
+options). The agent has no such password, so that install fails and the update
+shows as failed: install it on the Mac, or through an MDM. The other updates
+approved with it are still installed.
 
 Metadata quality differs by OS: CVEs and classification are as complete as
 what each update mechanism reports.

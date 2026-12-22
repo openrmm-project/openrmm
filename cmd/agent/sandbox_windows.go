@@ -349,6 +349,7 @@ func sandboxWindowsEnv(jobDir string, spec scriptSpec) []string {
 		"USERPROFILE="+jobDir,
 		"LOCALAPPDATA="+jobDir,
 		"APPDATA="+jobDir,
+		moduleCacheVariable+"="+moduleCacheIn(jobDir),
 	)
 	if vol := filepath.VolumeName(jobDir); vol != "" {
 		env = append(env, "HOMEDRIVE="+vol, "HOMEPATH="+strings.TrimPrefix(jobDir, vol))
@@ -401,6 +402,7 @@ func prepareSandboxedRun(ctx context.Context, spec scriptSpec) (*preparedScript,
 		cleanupAll()
 		return nil, -1, fmt.Errorf("sandboxed execution unavailable: %w", err)
 	}
+	giveModuleCache(jobDir)
 	script := spec.Script
 	if spec.Shell == "powershell" && spec.ConstrainedLanguage {
 		script = constrainedLanguagePrefix + script

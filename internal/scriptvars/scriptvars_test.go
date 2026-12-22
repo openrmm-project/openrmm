@@ -117,7 +117,7 @@ func TestEncryptedRedactionsRejectPlaintextAndCorruption(t *testing.T) {
 // case; ordinary names that merely look alike stay available.
 func TestNamesThatControlProgramLoadingAreReserved(t *testing.T) {
 	for _, name := range []string{
-		"PSModulePath", "psmodulepath", "PSExecutionPolicyPreference", "COR_PROFILER", "COR_ENABLE_PROFILING",
+		"PSModulePath", "psmodulepath", "PSModuleAnalysisCachePath", "PSExecutionPolicyPreference", "COR_PROFILER", "COR_ENABLE_PROFILING",
 		"cor_profiler_path", "CORECLR_PROFILER", "ComPlus_ETWEnabled", "DOTNET_STARTUP_HOOKS", "APPDOMAIN_MANAGER_ASM",
 		"LD_AUDIT", "DYLD_LIBRARY_PATH", "PYTHONWARNINGS", "PythonHome", "PERL5LIB", "PERLLIB", "RUBYOPT",
 		"NODE_EXTRA_CA_CERTS", "GLIBC_TUNABLES", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "GIT_CONFIG_GLOBAL",

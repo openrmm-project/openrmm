@@ -199,6 +199,13 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
     without it from `C:\Windows\SystemTemp`, which the run cannot open. Windows
     PowerShell then could not write the test script it uses to look for a script
     policy, and stayed in `ConstrainedLanguage` whether asked to or not.
+  - Gives each run its own copy of the agent account's PowerShell module cache,
+    in the job directory, and points `PSModuleAnalysisCachePath` at it. The run
+    cannot open the original, and without a cache PowerShell reads the installed
+    modules to find the first command a script uses, which takes many seconds.
+    The agent copies only a regular file with the header of a module cache. If
+    the account has no cache yet, scripts start slowly in either mode until
+    Windows PowerShell has written one.
   - Opens what a run creates, its own process included, to its per-job SID and
     not to `RESTRICTED`, which every sandboxed run carries. One run cannot open,
     read or end the process of another.

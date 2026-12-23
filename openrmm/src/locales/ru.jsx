@@ -2420,6 +2420,7 @@
   'history.kind.patch_installed': "Установлено: {name}",
   'history.kind.patch_failed': "Не удалось установить {name}",
   'history.kind.patch_scan_failed': "Проверка исправлений не удалась",
+  'history.kind.restartEstimated': "Предполагаемая перезагрузка",
   'history.kind.restarted': "Перезагружено",
   'history.kind.agent_updated': "Агент обновлён с {from} до {to}",
   'history.kind.online': "Появилось в сети",

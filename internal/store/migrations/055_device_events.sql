@@ -50,10 +50,15 @@ BEGIN
         INSERT INTO device_events (agent_id, kind, detail)
         VALUES (NEW.id, 'agent_updated', jsonb_build_object('from', left(OLD.version, 100), 'to', left(NEW.version, 100)));
     END IF;
-    -- last_boot_at moves only past the inventory's jitter allowance, so a
-    -- later boot time is a restart. It is dated when the device booted.
-    IF OLD.last_boot_at IS NOT NULL AND NEW.last_boot_at > OLD.last_boot_at THEN
-        INSERT INTO device_events (agent_id, kind, created_at) VALUES (NEW.id, 'restarted', NEW.last_boot_at);
+    -- A delayed inventory can move last_boot_at even on the same boot.
+    -- With a boot ID, only a change from a known ID confirms a restart.
+    IF OLD.reboot_boot_id <> '' AND NEW.reboot_boot_id <> ''
+       AND NEW.reboot_boot_id <> OLD.reboot_boot_id THEN
+        INSERT INTO device_events (agent_id, kind) VALUES (NEW.id, 'restarted');
+    ELSIF OLD.reboot_boot_id = '' AND NEW.reboot_boot_id = ''
+          AND OLD.last_boot_at IS NOT NULL AND NEW.last_boot_at > OLD.last_boot_at THEN
+        INSERT INTO device_events (agent_id, kind, detail, created_at)
+        VALUES (NEW.id, 'restarted', '{"estimated": true}', NEW.last_boot_at);
     END IF;
     -- A device causes these by itself, for as long as it keeps reconnecting, so
     -- only the newest 1,000 of each kind are kept. Counting each kind on its own
@@ -71,9 +76,10 @@ $$;
 DROP TRIGGER IF EXISTS agents_device_events ON agents;
 -- Heartbeats write these columns without changing them; those are left alone.
 CREATE TRIGGER agents_device_events
-    AFTER UPDATE OF status, version, last_boot_at ON agents
+    AFTER UPDATE OF status, version, reboot_boot_id, last_boot_at ON agents
     FOR EACH ROW
     WHEN (OLD.status IS DISTINCT FROM NEW.status
           OR OLD.version IS DISTINCT FROM NEW.version
-          OR OLD.last_boot_at IS DISTINCT FROM NEW.last_boot_at)
+          OR OLD.reboot_boot_id IS DISTINCT FROM NEW.reboot_boot_id
+          OR (NEW.reboot_boot_id = '' AND OLD.last_boot_at IS DISTINCT FROM NEW.last_boot_at))
     EXECUTE FUNCTION record_device_event();

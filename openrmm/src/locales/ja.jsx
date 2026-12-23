@@ -2449,6 +2449,7 @@
   'history.kind.patch_installed': "{name} をインストールしました",
   'history.kind.patch_failed': "{name} のインストールに失敗しました",
   'history.kind.patch_scan_failed': "パッチスキャンに失敗しました",
+  'history.kind.restartEstimated': "再起動（推定）",
   'history.kind.restarted': "再起動しました",
   'history.kind.agent_updated': "エージェントを {from} から {to} に更新しました",
   'history.kind.online': "オンラインになりました",

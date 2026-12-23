@@ -2394,6 +2394,7 @@
   'history.kind.patch_installed': "{name} 설치됨",
   'history.kind.patch_failed': "{name} 설치 실패",
   'history.kind.patch_scan_failed': "패치 검사 실패",
+  'history.kind.restartEstimated': "재시작 추정",
   'history.kind.restarted': "재시작됨",
   'history.kind.agent_updated': "에이전트가 {from}에서 {to}(으)로 업데이트됨",
   'history.kind.online': "온라인 상태가 됨",

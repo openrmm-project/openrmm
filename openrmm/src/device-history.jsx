@@ -21,8 +21,9 @@ function historyTitle(it) {
     case 'patch_installed':
     case 'patch_failed':
       return t('history.kind.' + it.kind, { name: it.title || d.identifier || '' });
-    case 'patch_scan_failed':
     case 'restarted':
+      return t(d.estimated ? 'history.kind.restartEstimated' : 'history.kind.restarted');
+    case 'patch_scan_failed':
     case 'online':
     case 'offline':
       return t('history.kind.' + it.kind);

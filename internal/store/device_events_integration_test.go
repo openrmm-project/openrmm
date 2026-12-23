@@ -32,6 +32,52 @@ func (f scanFixture) events(t *testing.T, kind string) []string {
 	return out
 }
 
+func TestHistoryRestartTracksBootIdentity(t *testing.T) {
+	f := newScanFixture(t)
+	observe := func(id string) {
+		t.Helper()
+		if err := f.st.ObserveReboot(f.ctx, f.agent, &protocol.RebootStatus{Status: protocol.RebootUnknown, BootID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observe("boot-one")
+	// An inventory collected at 65 minutes of uptime arrives three minutes late.
+	f.sql(t, `UPDATE agents SET last_boot_at=now()-interval '68 minutes' WHERE id=$1`, f.agent)
+	if err := f.st.UpsertInventory(f.ctx, f.agent, []byte(`{"uptime_sec":3900}`)); err != nil {
+		t.Fatal(err)
+	}
+	observe("")
+	observe("boot-one")
+	if got := f.events(t, "restarted"); len(got) != 0 {
+		t.Fatalf("first boot ID, delayed inventory or repeated ID caused a restart: %v", got)
+	}
+
+	// The next heartbeat confirms a restart even before inventory catches up.
+	observe("boot-two")
+	if got := f.events(t, "restarted"); len(got) != 1 || got[0] != "{}" {
+		t.Fatalf("changed boot ID: got %v, want one confirmed restart", got)
+	}
+	observe("boot-two")
+	if err := f.st.UpsertInventory(f.ctx, f.agent, []byte(`{"uptime_sec":30}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.events(t, "restarted"); len(got) != 1 {
+		t.Fatalf("a repeated heartbeat or inventory duplicated the restart: %v", got)
+	}
+}
+
+func TestHistoryRestartWithoutBootIdentityIsEstimated(t *testing.T) {
+	f := newScanFixture(t)
+	for _, up := range []int{7200, 7199, 60} {
+		if err := f.st.UpsertInventory(f.ctx, f.agent, []byte(fmt.Sprintf(`{"uptime_sec":%d}`, up))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.events(t, "restarted"); len(got) != 1 || got[0] != `{"estimated": true}` {
+		t.Fatalf("inventory alone: got %v, want one estimated restart", got)
+	}
+}
+
 // A scan fails in three places: the request cannot be sent, the agent answers
 // with an error, or no answer comes in time. The history keeps each one, once.
 func TestEveryFailedScanTheServerAskedForIsKept(t *testing.T) {

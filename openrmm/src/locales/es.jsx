@@ -2449,6 +2449,7 @@
   'history.kind.patch_installed': "{name} instalado",
   'history.kind.patch_failed': "No se pudo instalar {name}",
   'history.kind.patch_scan_failed': "El análisis de parches falló",
+  'history.kind.restartEstimated': "Reinicio estimado",
   'history.kind.restarted': "Reiniciado",
   'history.kind.agent_updated': "Agente actualizado de {from} a {to}",
   'history.kind.online': "Se conectó",

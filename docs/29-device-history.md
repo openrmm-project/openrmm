@@ -17,7 +17,7 @@ was stored but not shown, and the next attempt erased it.
 | Scheduled tasks | Task runs | `jobs` with a `task_id` | `jobs.view` |
 | Alerts | Alerts raised, reopened and resolved | `alert_events` | `alerts.view` |
 | Remote | Remote sessions started | `audit_log` | `audit.view` |
-| Device | Restarts (dated when the device booted), agent updates (from → to), restart requests, enrolment, edits, moves, role changes, revocation, credential rotation | `device_events`, `audit_log` | `devices.view` for restarts and agent updates; `audit.view` for the rest |
+| Device | Restarts (observed or estimated), agent updates (from → to), restart requests, enrolment, edits, moves, role changes, revocation, credential rotation | `device_events`, `audit_log` | `devices.view` for restarts and agent updates; `audit.view` for the rest |
 | Online/offline | Connection changes. Off by default because they are frequent | `device_events` | `devices.view` |
 
 The tab needs `devices.view`, and the device must be in the person's access
@@ -46,11 +46,18 @@ Most of the timeline is read from records that already keep their past. The
   (`ExpirePatchScans`). A scan cut short because the device went offline is not
   recorded, since the timeline already shows the device going offline.
 - **Online/offline, agent version changes and restarts.** A trigger on `agents`
-  (`AFTER UPDATE OF status, version, last_boot_at`) records them, so every code
+  (`AFTER UPDATE OF status, version, reboot_boot_id, last_boot_at`) records them, so every code
   path that changes those columns is covered: the socket attach and detach, the
   offline sweep, heartbeats, re-registration and the inventory's boot time. A
   revoked device records nothing. A device causes these by itself, so only the
   newest 1,000 of each kind are kept for it, and 100 characters of a version.
+
+A restart appears when the server observes a change between two known boot
+IDs. The timestamp is when the server observed the change. The first ID sets
+the baseline. Once a device reports an ID, a delayed inventory cannot add a
+restart. On devices without a boot ID, a later boot time calculated from
+uptime appears as **Estimated restart**. Inventory delays longer than two
+minutes can affect that estimate.
 
 Events are kept for 365 days (`RMM_DEVICE_HISTORY_RETENTION_DAYS`) and removed
 by the daily retention sweep, or with the device. The other sources follow their

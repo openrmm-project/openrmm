@@ -2449,6 +2449,7 @@
   'history.kind.patch_installed': "已安装 {name}",
   'history.kind.patch_failed': "安装 {name} 失败",
   'history.kind.patch_scan_failed': "补丁扫描失败",
+  'history.kind.restartEstimated': "推测发生了重启",
   'history.kind.restarted': "已重启",
   'history.kind.agent_updated': "代理已从 {from} 更新到 {to}",
   'history.kind.online': "已上线",

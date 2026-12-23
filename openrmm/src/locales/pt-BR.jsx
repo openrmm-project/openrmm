@@ -2455,6 +2455,7 @@
   'history.kind.patch_installed': "{name} instalado",
   'history.kind.patch_failed': "Falha ao instalar {name}",
   'history.kind.patch_scan_failed': "A verificação de patches falhou",
+  'history.kind.restartEstimated': "Reinício estimado",
   'history.kind.restarted': "Reiniciado",
   'history.kind.agent_updated': "Agente atualizado de {from} para {to}",
   'history.kind.online': "Ficou on-line",

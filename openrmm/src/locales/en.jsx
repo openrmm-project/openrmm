@@ -2462,6 +2462,7 @@
   'history.kind.patch_installed': "Installed {name}",
   'history.kind.patch_failed': "Failed to install {name}",
   'history.kind.patch_scan_failed': "Patch scan failed",
+  'history.kind.restartEstimated': "Estimated restart",
   'history.kind.restarted': "Restarted",
   'history.kind.agent_updated': "Agent updated from {from} to {to}",
   'history.kind.online': "Came online",

@@ -2449,6 +2449,7 @@
   'history.kind.patch_installed': "{name} installiert",
   'history.kind.patch_failed': "{name} konnte nicht installiert werden",
   'history.kind.patch_scan_failed': "Patch-Scan fehlgeschlagen",
+  'history.kind.restartEstimated': "Vermuteter Neustart",
   'history.kind.restarted': "Neu gestartet",
   'history.kind.agent_updated': "Agent von {from} auf {to} aktualisiert",
   'history.kind.online': "Ging online",

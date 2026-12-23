@@ -2394,6 +2394,7 @@
   'history.kind.patch_installed': "{name} dipasang",
   'history.kind.patch_failed': "Gagal memasang {name}",
   'history.kind.patch_scan_failed': "Imbasan tampalan gagal",
+  'history.kind.restartEstimated': "Anggaran mula semula",
   'history.kind.restarted': "Dimulakan semula",
   'history.kind.agent_updated': "Ejen dikemas kini daripada {from} kepada {to}",
   'history.kind.online': "Masuk dalam talian",

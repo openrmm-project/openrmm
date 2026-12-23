@@ -107,6 +107,16 @@ test('the filters are what the server is asked for', async () => {
   ]);
 });
 
+test('history distinguishes an estimated restart from a confirmed boot change', () => {
+  const restart = { at, category: 'device', kind: 'restarted', outcome: 'info', actor: 'system' };
+  const ui = harness({ has_more: false, categories: ALL, items: [
+    { ...restart, id: 'event:1', detail: { estimated: true } },
+    { ...restart, id: 'event:2' },
+  ] });
+  assert.ok(ui.text(ui.rows()[0]).includes('history.kind.restartEstimated'));
+  assert.ok(ui.text(ui.rows()[1]).includes('history.kind.restarted'));
+});
+
 test('a failed entry opens to its error, and a job links to Jobs only for who may see it', () => {
   const page = { has_more: false, categories: ALL, items: [
     { id: 'event:1', at, category: 'updates', kind: 'patch_failed', outcome: 'failed', title: 'KB5002', actor: 'system', detail: { kb: 'KB5002', error: '0x80240022' } },

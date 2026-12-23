@@ -468,8 +468,10 @@ What a device's [History tab](29-device-history.md) shows that no other table
 keeps: `kind` (`patch_installed`, `patch_failed`, `patch_scan_failed`,
 `restarted`, `agent_updated`, `online`, `offline`), `title` (the patch's),
 `detail` jsonb (identifier and error of a patch, error category of a scan, the
-versions of an agent update) and `created_at`, which for a restart is when the
-device booted. The trigger `agents_device_events` on `agents` writes the last
+versions of an agent update or an estimated restart flag) and `created_at`.
+For restarts, the timestamp records when the server observed a changed boot ID.
+Without a boot ID, it records the estimated boot time and `detail.estimated` is
+true. The trigger `agents_device_events` on `agents` writes the last
 four kinds and keeps the newest 1,000 of each per device. Rows go after
 `RMM_DEVICE_HISTORY_RETENTION_DAYS` (365), or with the device.
 

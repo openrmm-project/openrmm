@@ -43,6 +43,13 @@ tag.
   has no `codesign`, publishes the `.adhoc` name as a copy, so a build without a
   Mac still serves every Mac its update
   ([#402](https://github.com/openrmm-project/openrmm/pull/402)).
+- **Pin, rename or delete assistant conversations from the ⋮ menu.**
+  Chat opens the most recently pinned conversation, or the newest one if
+  none are pinned. A renamed conversation keeps its title. Creating and
+  renaming both accept titles of up to 120 characters. Owners can also
+  rename and pin conversations with `PATCH /api/chat/sessions/{id}`.
+  Migration 054 adds `chat_sessions.pinned_at` and `chat_sessions.title_custom`
+  ([#408](https://github.com/openrmm-project/openrmm/pull/408)).
 
 ### Changed
 

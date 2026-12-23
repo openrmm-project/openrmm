@@ -278,8 +278,9 @@ apostrophe.
 
 | Method | Path | Permission | Description |
 |--------|------|------------|-------------|
-| GET | `/api/chat/sessions` | `ai_chat.use` | List conversations |
-| POST | `/api/chat/sessions` | `ai_chat.use` | Create a conversation `{ "title": "..." }` |
+| GET | `/api/chat/sessions` | `ai_chat.use` | List conversations, most recently pinned first, then newest unpinned |
+| POST | `/api/chat/sessions` | `ai_chat.use` | Create a conversation `{ "title"?: "..." }`. An omitted or blank title lets the first message name it. Titles allow up to 120 Unicode code points after trimming. |
+| PATCH | `/api/chat/sessions/{id}` | `ai_chat.use` | Rename or pin/unpin a conversation owned by the caller `{ "title"?: "...", "pinned"?: bool }`. A new title must contain 1 to 120 Unicode code points after trimming. |
 | GET | `/api/chat/sessions/{id}/messages` | `ai_chat.use` | Full message history |
 | DELETE | `/api/chat/sessions/{id}` | `ai_chat.use` | Delete a conversation owned by the caller |
 | POST | `/api/chat/sessions/{id}/messages` | `ai_chat.use` | Send a user message; runs the tool-calling loop |

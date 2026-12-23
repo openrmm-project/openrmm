@@ -225,9 +225,12 @@ offset drifts while entries arrive at the top. See
 
 ### `chat_sessions` / `chat_messages`
 Conversations with the AI. `chat_sessions.created_by` owns the session (private
-to its creator). `chat_messages` stores `role`, `content`, `tool_calls` (jsonb),
-`tool_call_id`, `name` — mirroring the OpenAI-compatible schema so history can be
-replayed to the model verbatim.
+to its creator). Migration 054 adds `pinned_at` (nullable timestamp), which pins a
+conversation to the top of its owner's sidebar, and `title_custom` (boolean), set
+when the owner renames it so that messages no longer name it automatically.
+`chat_messages` stores `role`, `content`, `tool_calls` (jsonb), `tool_call_id`,
+`name` — mirroring the OpenAI-compatible schema so history can be replayed to the
+model verbatim.
 
 ### `clients` / `sites`
 The org hierarchy. `clients` (id, name, created_at) is a customer/organization;

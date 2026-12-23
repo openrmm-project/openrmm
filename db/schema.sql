@@ -1717,3 +1717,10 @@ BEGIN
         GRANT SELECT, INSERT, UPDATE ON remote_approval_proposals TO openrmm_app;
     END IF;
 END $$;
+
+-- Migration 054: pin AI chat conversations to the top of the sidebar, and mark
+-- the titles their owner typed so automatic naming leaves them alone.
+ALTER TABLE chat_sessions
+    ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
+ALTER TABLE chat_sessions
+    ADD COLUMN IF NOT EXISTS title_custom BOOLEAN NOT NULL DEFAULT false;

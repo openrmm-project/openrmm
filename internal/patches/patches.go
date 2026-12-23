@@ -85,7 +85,14 @@ func (s *Service) DispatchInstall(ctx context.Context, agentID string, identifie
 		}
 	}
 	if len(featureUpdates) > 0 {
-		return s.sendInstall(ctx, agentID, featureUpdates, true)
+		if err := s.sendInstall(ctx, agentID, featureUpdates, true); err != nil {
+			if len(patches) == 0 {
+				return err
+			}
+			// The other patches are on their way. The feature updates went back
+			// to approved, for the next install.
+			log.Printf("patches: feature updates for %s not sent: %v", agentID, err)
+		}
 	}
 	return nil
 }

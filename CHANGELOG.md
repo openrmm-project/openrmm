@@ -65,8 +65,10 @@ tag.
   approval. Feature updates a policy had already approved go back to pending.
   An approved feature update is sent to the agent in a request of its own,
   which the agent allows 6 hours instead of 45 minutes: the download of
-  several gigabytes plus an install that Windows Update runs at low priority. The console shows the new classification, and the auto-approve
-  hint says feature updates are never approved automatically.
+  several gigabytes plus an install that Windows Update runs at low priority.
+  The agent checks the category again and refuses a feature update in any
+  other request. The console shows the new classification, and the
+  auto-approve hint says feature updates are never approved automatically.
 - **Windows security updates are classified `security` on any display
   language.** The agent matched the English category name "Security Updates",
   which a Windows in another language reports translated, so its security
@@ -76,6 +78,12 @@ tag.
 - **An install that reaches its time limit says so.** The agent stops the
   package manager at the limit, and the result read only "exit status 1"; it
   now says the install did not finish within the limit.
+- **A running patch install holds back the agent's own update and the policy's
+  restart.** An agent that updated itself during an install lost its result. A
+  policy restart sent meanwhile waited on the device and could happen hours
+  later, outside the maintenance window. The result of an install that ends
+  while the connection is down is also no longer lost, and a program that a
+  package started no longer keeps an install from ending.
 
 ## [0.14.2] - 2026-12-16
 

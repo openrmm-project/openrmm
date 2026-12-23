@@ -3,9 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 
 	"github.com/p1ngu/rmm/internal/protocol"
 )
@@ -49,8 +53,77 @@ func TestWindowsScanReportsCategoryIDs(t *testing.T) {
 	}
 }
 
-// A request of feature updates only gets the longer limit; everything else,
-// and an older server that never sets the field, keeps 45 minutes.
+// Only a Windows report says that its agent tells feature updates apart.
+func TestOnlyWindowsReportsClassifyUpgrades(t *testing.T) {
+	for goos, want := range map[string]bool{"windows": true, "linux": false, "darwin": false} {
+		rep := newPatchReport(goos, "scan-one")
+		if rep.ClassifiesUpgrades != want || rep.OS != goos || rep.RequestID != "scan-one" || rep.ScanMode != protocol.PatchScanNative {
+			t.Errorf("%s: report = %+v", goos, rep)
+		}
+	}
+}
+
+// A program that outlives the package manager and keeps its output open does
+// not hold the install: the result is the package manager's own.
+func TestInstallOutputDoesNotWaitForWhatItStarted(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs sh")
+	}
+	t.Parallel()
+	start := time.Now()
+	out, err := installOutput(exec.Command("sh", "-c", "sleep 60 & echo installed"))
+	if err != nil || strings.TrimSpace(string(out)) != "installed" {
+		t.Fatalf("output = %q, %v", out, err)
+	}
+	if took := time.Since(start); took > 30*time.Second {
+		t.Fatalf("waited %s", took)
+	}
+	if _, err := installOutput(exec.Command("sh", "-c", "exit 3")); err == nil {
+		t.Fatal("a failed install must stay a failure")
+	}
+}
+
+// The result of an install that ends while the connection is down goes out on
+// the next connection.
+func TestPatchResultWaitsForTheConnection(t *testing.T) {
+	poll := connectedPoll
+	connectedPoll = time.Millisecond
+	t.Cleanup(func() { connectedPoll = poll })
+	a := &agent{running: map[string]context.CancelFunc{}, quit: make(chan struct{}), send: make(chan []byte, 1)}
+	lost := a.send
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// Refused before any package manager runs, on every OS.
+		a.handlePatchInstall(protocol.PatchInstallMsg{RequestID: "install-one", Identifiers: []string{"--bad"}})
+	}()
+	time.Sleep(20 * time.Millisecond)
+	next := make(chan []byte, 1)
+	a.connMu.Lock()
+	a.send, a.conn = next, &websocket.Conn{}
+	a.connMu.Unlock()
+	select {
+	case frame := <-next:
+		if !strings.Contains(string(frame), "install-one") {
+			t.Fatalf("frame = %s", frame)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no result on the new connection")
+	}
+	<-done
+	if len(lost) != 0 {
+		t.Fatal("the result went to the closed connection")
+	}
+
+	stopped := &agent{quit: make(chan struct{})}
+	close(stopped.quit)
+	if stopped.waitConnected() {
+		t.Fatal("an agent that is stopping must not wait for a connection")
+	}
+}
+
+// A request of feature updates only gets the longer limit; everything else
+// keeps 45 minutes.
 func TestInstallTimeout(t *testing.T) {
 	if got := installTimeout(protocol.PatchInstallMsg{Identifiers: []string{"KB1"}}); got != 45*time.Minute {
 		t.Fatalf("patches: %v", got)

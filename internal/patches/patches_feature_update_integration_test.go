@@ -10,17 +10,19 @@ import (
 	"github.com/p1ngu/rmm/internal/hub"
 	"github.com/p1ngu/rmm/internal/models"
 	"github.com/p1ngu/rmm/internal/protocol"
+	"github.com/p1ngu/rmm/internal/store"
 )
 
-// An approved Windows feature update goes in an install request of its own,
-// after the other patches and marked, so the agent allows it longer.
-func TestDispatchInstallSendsFeatureUpdatesApart(t *testing.T) {
+// approvedWindowsPatches is a Windows agent with a cumulative update
+// (KB5050001) and a feature update (KB5050002), both approved by a person.
+func approvedWindowsPatches(t *testing.T) (context.Context, *store.Store, *models.Agent) {
+	t.Helper()
 	databaseURL := os.Getenv("RMM_TEST_DATABASE_URL")
 	if databaseURL == "" {
 		t.Skip("RMM_TEST_DATABASE_URL is not set")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	st := newPatchTestStore(t, databaseURL)
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
@@ -47,7 +49,13 @@ func TestDispatchInstallSendsFeatureUpdatesApart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	return ctx, st, agent
+}
 
+// An approved Windows feature update goes in an install request of its own,
+// after the other patches and marked, so the agent allows it longer.
+func TestDispatchInstallSendsFeatureUpdatesApart(t *testing.T) {
+	ctx, st, agent := approvedWindowsPatches(t)
 	liveHub := hub.New()
 	svc := New(st, liveHub)
 	outbound := liveHub.Add(agent.ID, nil)
@@ -85,4 +93,22 @@ func TestDispatchInstallSendsFeatureUpdatesApart(t *testing.T) {
 	}
 	assertPatchStatus(t, st, ctx, agent.ID, "KB5050001", models.PatchStatusInstalling)
 	assertPatchStatus(t, st, ctx, agent.ID, "KB5050002", models.PatchStatusInstalling)
+}
+
+// When only the feature updates cannot be queued, the other patches are on
+// their way: the dispatch succeeds and the feature updates stay approved.
+func TestDispatchInstallKeepsUnsentFeatureUpdatesApprovedIntegration(t *testing.T) {
+	ctx, st, agent := approvedWindowsPatches(t)
+	liveHub := hub.New()
+	outbound := liveHub.Add(agent.ID, nil)
+	for len(outbound) < cap(outbound)-1 { // room for one more frame
+		if err := liveHub.Enqueue(agent.ID, []byte("{}")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := New(st, liveHub).DispatchInstall(ctx, agent.ID, nil); err != nil {
+		t.Fatalf("DispatchInstall: %v", err)
+	}
+	assertPatchStatus(t, st, ctx, agent.ID, "KB5050001", models.PatchStatusInstalling)
+	assertPatchStatus(t, st, ctx, agent.ID, "KB5050002", models.PatchStatusApproved)
 }

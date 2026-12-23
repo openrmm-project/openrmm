@@ -1,6 +1,8 @@
 package store
 
 import (
+	"errors"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -9,14 +11,20 @@ import (
 	"github.com/p1ngu/rmm/internal/protocol"
 )
 
-// reportWindows is one native Windows scan from an agent.
+// reportWindows is one native Windows scan from an agent that tells feature
+// updates apart.
 func (f patchApprovalFixture) reportWindows(t *testing.T, agentID string, items ...protocol.PatchItem) {
+	t.Helper()
+	f.reportWindowsAs(t, agentID, true, items...)
+}
+
+func (f patchApprovalFixture) reportWindowsAs(t *testing.T, agentID string, classifiesUpgrades bool, items ...protocol.PatchItem) {
 	t.Helper()
 	requestID := uuid.NewString()
 	if err := f.st.ReservePatchScan(f.ctx, agentID, requestID, false); err != nil {
 		t.Fatal(err)
 	}
-	rep := &protocol.PatchReportMsg{OS: "windows", RequestID: requestID, ScanMode: protocol.PatchScanNative, Patches: items}
+	rep := &protocol.PatchReportMsg{OS: "windows", RequestID: requestID, ScanMode: protocol.PatchScanNative, Patches: items, ClassifiesUpgrades: classifiesUpgrades}
 	if err := f.st.UpsertPatchReport(f.ctx, agentID, rep); err != nil {
 		t.Fatal(err)
 	}
@@ -63,14 +71,14 @@ func TestFeatureUpdatesInstallOnlyWithARecordedApprovalIntegration(t *testing.T)
 		t.Fatalf("claim = %v / %v, %v; want the cumulative update only", patches, featureUpdates, err)
 	}
 	wantStatus(t, f, a1, "KB5050002", models.PatchStatusApproved)
-	if n, err := f.st.ResetAutomaticFeatureUpdateApprovals(f.ctx, a1); err != nil || n != 1 {
+	if n, err := f.st.ResetAutomaticFeatureUpdateApprovals(f.ctx); err != nil || n != 1 {
 		t.Fatalf("reset = %d, %v; want 1", n, err)
 	}
 	wantStatus(t, f, a1, "KB5050002", models.PatchStatusMissing)
 
 	// A person's approval, here for the site, is kept and installs it alone.
 	f.decide(t, "KB5050002", "site", f.siteA, "approve")
-	if n, err := f.st.ResetAutomaticFeatureUpdateApprovals(f.ctx, a1); err != nil || n != 0 {
+	if n, err := f.st.ResetAutomaticFeatureUpdateApprovals(f.ctx); err != nil || n != 0 {
 		t.Fatalf("reset after a recorded approval = %d, %v; want 0", n, err)
 	}
 	patches, featureUpdates, err = f.st.ClaimApprovedPatchSets(f.ctx, a1, nil)
@@ -96,30 +104,107 @@ func TestFeatureUpdateDeclinedForTheDeviceIsNotClaimedIntegration(t *testing.T) 
 	}
 }
 
-// Once an agent reports an update as a feature update, an older agent that
-// reports it as "other" does not change the catalog back. Only "other" is held
-// off: a report with a severity or the security category still replaces it, so
-// one agent cannot keep a security update out of every policy for good.
+// Once an agent reports an update as a feature update, an older agent, which
+// reports every feature update as "other", does not change the catalog back.
+// Any other report still replaces it, so a wrong classification does not last.
 func TestFeatureUpdateClassificationSticksIntegration(t *testing.T) {
 	f := newPatchApprovalFixture(t)
 	current := f.agent(t, "current", f.siteA)
 	older := f.agent(t, "older", f.siteA)
+	item := func(id, class string) protocol.PatchItem {
+		return protocol.PatchItem{Identifier: id, Title: id, Classification: class}
+	}
 
-	f.reportWindows(t, current, protocol.PatchItem{Identifier: "KB5050002", Title: "Windows 11, version 25H2", Classification: protocol.PatchUpgrade})
-	f.reportWindows(t, older, protocol.PatchItem{Identifier: "KB5050002", Title: "Windows 11, version 25H2", Classification: protocol.PatchOther})
+	f.reportWindows(t, current, item("KB5050002", protocol.PatchUpgrade))
+	f.reportWindowsAs(t, older, false, item("KB5050002", protocol.PatchOther))
 	if got := f.classification(t, "KB5050002"); got != models.PatchClassUpgrade {
 		t.Fatalf("after an older agent's report: %q, want upgrade", got)
 	}
 
-	f.reportWindows(t, older, protocol.PatchItem{Identifier: "KB5050003", Title: "Windows 11, version 26H1", Classification: protocol.PatchOther})
-	f.reportWindows(t, current, protocol.PatchItem{Identifier: "KB5050003", Title: "Windows 11, version 26H1", Classification: protocol.PatchUpgrade})
+	f.reportWindowsAs(t, older, false, item("KB5050003", protocol.PatchOther))
+	f.reportWindows(t, current, item("KB5050003", protocol.PatchUpgrade))
 	if got := f.classification(t, "KB5050003"); got != models.PatchClassUpgrade {
 		t.Fatalf("a row an older agent created: %q, want upgrade", got)
 	}
 
-	f.reportWindows(t, current, protocol.PatchItem{Identifier: "KB5050004", Title: "Cumulative update", Classification: protocol.PatchUpgrade})
-	f.reportWindows(t, older, protocol.PatchItem{Identifier: "KB5050004", Title: "Cumulative update", Classification: protocol.PatchSecurity})
+	f.reportWindows(t, current, item("KB5050004", protocol.PatchUpgrade))
+	f.reportWindowsAs(t, older, false, item("KB5050004", protocol.PatchSecurity))
 	if got := f.classification(t, "KB5050004"); got != models.PatchClassSecurity {
 		t.Fatalf("a security report after an upgrade one: %q, want security", got)
+	}
+
+	// Only Windows has feature updates.
+	if err := f.st.UpsertPatchReport(f.ctx, older, &protocol.PatchReportMsg{OS: "linux", Patches: []protocol.PatchItem{item("openssl", protocol.PatchUpgrade)}}); err != nil {
+		t.Fatal(err)
+	}
+	var class string
+	if err := f.st.pool.QueryRow(f.ctx, `SELECT classification FROM patches WHERE os='linux' AND identifier='openssl'`).Scan(&class); err != nil || class != models.PatchClassOther {
+		t.Fatalf("a Linux package reported as a feature update: %q, %v; want other", class, err)
+	}
+
+	// An agent that tells them apart and still says "other" is right.
+	f.reportWindows(t, older, item("KB2267602", protocol.PatchUpgrade))
+	f.reportWindows(t, current, item("KB2267602", protocol.PatchOther))
+	if got := f.classification(t, "KB2267602"); got != models.PatchClassOther {
+		t.Fatalf("a wrong upgrade report was not corrected: %q, want other", got)
+	}
+}
+
+// An automatic restart waits for the install that is running: the agent would
+// hold it for hours and restart outside the maintenance window.
+func TestAutomaticRebootWaitsForARunningInstallIntegration(t *testing.T) {
+	f := newPatchApprovalFixture(t)
+	a1 := f.agent(t, "w1", f.siteA)
+	f.reportWindows(t, a1, protocol.PatchItem{Identifier: "KB5050002", Title: "Windows 11, version 25H2", Classification: protocol.PatchUpgrade})
+	f.decide(t, "KB5050002", "agent", a1, "approve")
+	if err := f.st.ObserveReboot(f.ctx, a1, &protocol.RebootStatus{Status: "required", BootID: "boot-one"}); err != nil {
+		t.Fatal(err)
+	}
+	eligible := func() bool {
+		t.Helper()
+		ids, err := f.st.RebootEligibleAgents(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.Contains(ids, a1)
+	}
+	if !eligible() {
+		t.Fatal("a pending restart with no install running is not eligible")
+	}
+	if _, featureUpdates, err := f.st.ClaimApprovedPatchSets(f.ctx, a1, nil); err != nil || len(featureUpdates) != 1 {
+		t.Fatalf("claim = %v, %v", featureUpdates, err)
+	}
+	if err := f.st.RecordPatchInstallRequest(f.ctx, a1, "install-one"); err != nil {
+		t.Fatal(err)
+	}
+	if eligible() {
+		t.Fatal("eligible while an install is running")
+	}
+	if _, err := f.st.ClaimAutomaticRebootRequest(f.ctx, a1); !errors.Is(err, ErrConflict) {
+		t.Fatalf("automatic restart claimed during an install: %v", err)
+	}
+	// The result ends the install, even one that leaves an update out.
+	if err := f.st.ApplyPatchResult(f.ctx, a1, &protocol.PatchResultMsg{RequestID: "install-one"}); err != nil {
+		t.Fatal(err)
+	}
+	wantStatus(t, f, a1, "KB5050002", models.PatchStatusInstalling)
+	if !eligible() {
+		t.Fatal("not eligible after the result arrived")
+	}
+	// An agent that never answered does not hold the restart for good.
+	if err := f.st.RecordPatchInstallRequest(f.ctx, a1, "install-two"); err != nil {
+		t.Fatal(err)
+	}
+	if eligible() {
+		t.Fatal("eligible while a second install is running")
+	}
+	if _, err := f.st.pool.Exec(f.ctx, `UPDATE agent_patches SET install_claimed_at=now()-interval '8 hours' WHERE agent_id=$1`, a1); err != nil {
+		t.Fatal(err)
+	}
+	if !eligible() {
+		t.Fatal("an old claim still holds the restart")
+	}
+	if _, err := f.st.ClaimAutomaticRebootRequest(f.ctx, a1); err != nil {
+		t.Fatalf("claim after an old install: %v", err)
 	}
 }

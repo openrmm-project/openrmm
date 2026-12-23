@@ -283,6 +283,9 @@ func (s *Scheduler) patchTick(ctx context.Context, agents []models.Agent, now ti
 			_, _ = s.patches.DispatchScan(ctx, id, false)
 		}
 	}
+	if _, err := s.store.ResetAutomaticFeatureUpdateApprovals(ctx); err != nil {
+		log.Printf("patch feature update approvals: %v", err)
+	}
 	pendingReboot := map[string]bool{}
 	if ids, err := s.store.RebootEligibleAgents(ctx); err == nil {
 		for _, id := range ids {
@@ -297,9 +300,6 @@ func (s *Scheduler) patchTick(ctx context.Context, agents []models.Agent, now ti
 		pols, err := s.store.PatchPoliciesForAgent(ctx, a.ID)
 		if err != nil || len(pols) == 0 {
 			continue
-		}
-		if _, err := s.store.ResetAutomaticFeatureUpdateApprovals(ctx, a.ID); err != nil {
-			log.Printf("patch feature update approvals %s: %v", a.ID, err)
 		}
 		for j := range pols {
 			if _, err := s.store.AutoApproveForAgent(ctx, a.ID, &pols[j]); err != nil {

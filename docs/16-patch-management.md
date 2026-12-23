@@ -180,9 +180,14 @@ has a classification of its own, `upgrade`:
   pending at the scheduler's next pass (`ResetAutomaticFeatureUpdateApprovals`),
   so the maintenance window no longer waits on it.
 - Once one agent reports an update as `upgrade`, the catalog keeps that
-  classification against a report of `other`, which is what an older agent
-  sends for a feature update. A report with a severity or the security
-  category still replaces it.
+  classification against an older agent's `other`, which is what it sends for
+  a feature update. Any other report still replaces it, including `other`
+  from an agent that tells feature updates apart (`classifies_upgrades` in its
+  report).
+- The agent checks the category again before installing. It refuses a feature
+  update in a request that is not marked `feature_updates`, so a stale
+  classification in the catalog does not start one. The refusal is reported as
+  the update's error; scan the device again, then approve the feature update.
 - The server sends approved feature updates in a `patch_install` of their own,
   after the other patches and marked `feature_updates`. The agent runs one
   install request at a time and gives this one 6 hours instead of 45 minutes:
@@ -191,8 +196,12 @@ has a classification of its own, `upgrade`:
   for which Microsoft allows up to 4 hours. An agent from before the field
   applies 45 minutes. An install that reaches its limit is reported as failed,
   saying it did not finish in time; the next scan shows whether the update is
-  still missing. Scans requested meanwhile are declined as `busy`, and a
-  restart waits for the install to end.
+  still missing. Scans requested meanwhile are declined as `busy`, and the
+  agent does not update itself until the install ends. A result that is ready
+  while the connection is down is sent on the next connection.
+- An automatic restart is not sent while an install is running, so it does not
+  reach the device hours later, outside the maintenance window. A restart
+  requested by hand waits on the device for the install to end.
 - The restart that completes the upgrade follows the policy's reboot setting,
   or is requested by hand.
 
@@ -320,8 +329,8 @@ an empty exclusion.
 - An empty day list permits any day.
 - Exclusions match identifiers/classifications as implemented by the store.
 - Within an open assigned policy window, the scheduler installs approved patches
-  for online endpoints. It reboots only after no approved identifiers remain and
-  at least one open policy allows reboot.
+  for online endpoints. It reboots only after no approved identifiers remain, no
+  install is running, and at least one open policy allows reboot.
 - Scheduler/hub state is process-local. Patch automation supports the documented
   single server replica only; multiple schedulers would not be a supported HA
   deployment.

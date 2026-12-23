@@ -24,7 +24,7 @@ import (
 // scanner shells out to the native tool (WUA / apt / dnf / softwareupdate) — all
 // CGO-free. NOTE: validate the exact parsing on real endpoints per OS.
 func scanPatches(options protocol.PatchScanMsg) (protocol.PatchReportMsg, error) {
-	rep := protocol.PatchReportMsg{OS: runtime.GOOS, RequestID: options.RequestID, ScanMode: protocol.PatchScanNative}
+	rep := newPatchReport(runtime.GOOS, options.RequestID)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	switch runtime.GOOS {
@@ -46,6 +46,13 @@ func scanPatches(options protocol.PatchScanMsg) (protocol.PatchReportMsg, error)
 	default:
 		return rep, fmt.Errorf("patch scanning is unsupported on %s", runtime.GOOS)
 	}
+}
+
+// newPatchReport is an empty native report. Only the Windows scan tells feature
+// updates apart, so only its report says so.
+func newPatchReport(goos, requestID string) protocol.PatchReportMsg {
+	return protocol.PatchReportMsg{OS: goos, RequestID: requestID, ScanMode: protocol.PatchScanNative,
+		ClassifiesUpgrades: goos == "windows"}
 }
 
 // scanAptHost scans an APT host. The report echoes the request and claims a
@@ -318,11 +325,14 @@ func installTimeout(m protocol.PatchInstallMsg) time.Duration {
 // per-patch results plus whether a reboot is now required. Empty identifiers are
 // rejected so no OS package manager can interpret them as "install everything".
 func installPatches(identifiers []string) ([]protocol.PatchResultItem, bool) {
-	return installPatchesWithin(identifiers, patchInstallTimeout)
+	return installRequested(protocol.PatchInstallMsg{Identifiers: identifiers})
 }
 
-// installPatchesWithin is installPatches with the time the install may take.
-func installPatchesWithin(identifiers []string, timeout time.Duration) ([]protocol.PatchResultItem, bool) {
+// installRequested is installPatches for one server request: a request marked
+// as feature updates gets their time limit, and on Windows only such a request
+// may install one.
+func installRequested(m protocol.PatchInstallMsg) ([]protocol.PatchResultItem, bool) {
+	identifiers, timeout := m.Identifiers, installTimeout(m)
 	if len(identifiers) == 0 {
 		return nil, false
 	}
@@ -338,7 +348,7 @@ func installPatchesWithin(identifiers []string, timeout time.Duration) ([]protoc
 	var reboot bool
 	switch runtime.GOOS {
 	case "windows":
-		results, reboot = installWindowsPatches(ctx, ids)
+		results, reboot = installWindowsPatches(ctx, ids, m.FeatureUpdates)
 	case "linux":
 		results, reboot = installLinuxPatches(ctx, ids)
 	case "darwin":
@@ -430,17 +440,34 @@ func uniformResult(ids []string, ok bool, reboot bool, errMsg string) ([]protoco
 	return res, ok && reboot
 }
 
+// wuaInstallPS installs the requested updates. It checks each one's category
+// itself: a feature update (the Upgrades category) in a request not marked for
+// them is refused before its download. The server marks a request only for
+// updates a person approved, going by the classification in its catalog. The
+// device goes by the update it is about to install.
 const wuaInstallPS = `$ErrorActionPreference='Stop'
 $want = '__IDS__'.Split(',') | Where-Object { $_ }
+$featureUpdates = __FEATURE_UPDATES__
 $s = New-Object -ComObject Microsoft.Update.Session
 $r = $s.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0")
 $coll = New-Object -ComObject Microsoft.Update.UpdateColl
 $map = @{}
+$refused = @()
 foreach ($u in $r.Updates) {
   $id = if ($u.KBArticleIDs.Count) { "KB" + $u.KBArticleIDs.Item(0) } else { $u.Identity.UpdateID }
-  if ($want -contains $id) { [void]$coll.Add($u); $map[$u.Identity.UpdateID]=$id }
+  if ($want -contains $id) {
+    $upgrade = $false
+    foreach ($c in $u.Categories) { if ($c.CategoryID -eq '` + wuUpgradesID + `') { $upgrade = $true } }
+    if ($upgrade -and -not $featureUpdates) { $refused += $id; continue }
+    [void]$coll.Add($u); $map[$u.Identity.UpdateID]=$id
+  }
 }
 $results=@()
+foreach ($id in ($refused | Select-Object -Unique)) {
+  if (-not ($map.Values -contains $id)) {
+    $results += [pscustomobject]@{ identifier=$id; success=$false; reboot=$false; error='` + wuaUpgradeRefused + `' }
+  }
+}
 if ($coll.Count -gt 0) {
   $dl = $s.CreateUpdateDownloader(); $dl.Updates=$coll; [void]$dl.Download()
   $inst = $s.CreateUpdateInstaller(); $inst.Updates=$coll; $ir=$inst.Install()
@@ -452,12 +479,29 @@ if ($coll.Count -gt 0) {
 }
 $results | ConvertTo-Json -Compress`
 
-func installWindowsPatches(ctx context.Context, ids []string) ([]protocol.PatchResultItem, bool) {
-	ps := strings.Replace(wuaInstallPS, "__IDS__", strings.Join(ids, ","), 1)
-	out, err := agentPowerShell(ctx, ps)
+// wuaUpgradeRefused is the error of a feature update the agent refused.
+const wuaUpgradeRefused = "refused: a Windows feature update installs only once a person approves it. Scan the device again, then approve the feature update"
+
+// windowsInstallScript is wuaInstallPS for one request. The identifiers were
+// checked against windowsPatchID, so they cannot leave their quotes.
+func windowsInstallScript(ids []string, featureUpdates bool) string {
+	allowed := "$false"
+	if featureUpdates {
+		allowed = "$true"
+	}
+	return strings.NewReplacer("__IDS__", strings.Join(ids, ","), "__FEATURE_UPDATES__", allowed).Replace(wuaInstallPS)
+}
+
+func installWindowsPatches(ctx context.Context, ids []string, featureUpdates bool) ([]protocol.PatchResultItem, bool) {
+	out, err := agentPowerShell(ctx, windowsInstallScript(ids, featureUpdates))
 	if err != nil {
 		return uniformResult(ids, false, false, "wua install failed: "+err.Error())
 	}
+	return parseWUAInstall(out, ids)
+}
+
+// parseWUAInstall reads wuaInstallPS's output.
+func parseWUAInstall(out string, ids []string) ([]protocol.PatchResultItem, bool) {
 	trimmed := strings.TrimSpace(out)
 	if trimmed == "" {
 		return nil, false
@@ -469,6 +513,7 @@ func installWindowsPatches(ctx context.Context, ids []string) ([]protocol.PatchR
 		Identifier string
 		Success    bool
 		Reboot     bool
+		Error      string
 	}
 	if json.Unmarshal([]byte(trimmed), &arr) != nil {
 		return uniformResult(ids, false, false, "wua: bad result json")
@@ -481,11 +526,27 @@ func installWindowsPatches(ctx context.Context, ids []string) ([]protocol.PatchR
 		}
 		item := protocol.PatchResultItem{Identifier: r.Identifier, Success: r.Success, RebootRequired: r.Reboot}
 		if !r.Success {
-			item.Error = "install failed"
+			item.Error = strings.TrimSpace(r.Error)
+			if item.Error == "" {
+				item.Error = "install failed"
+			}
 		}
 		res = append(res, item)
 	}
 	return res, reboot
+}
+
+// installOutput runs a package manager and returns its output. A program it
+// started, such as a service a package restarted, may keep the output open
+// after it ends. Waiting for that one would hold the device's scans, installs
+// and restarts for good.
+func installOutput(cmd *exec.Cmd) ([]byte, error) {
+	cmd.WaitDelay = scriptOutputWait
+	out, err := cmd.CombinedOutput()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // it succeeded; only its output stayed open
+	}
+	return out, err
 }
 
 func installLinuxPatches(ctx context.Context, ids []string) ([]protocol.PatchResultItem, bool) {
@@ -499,12 +560,12 @@ func installLinuxPatches(ctx context.Context, ids []string) ([]protocol.PatchRes
 		}
 		cmd := exec.CommandContext(ctx, "apt-get", args...)
 		cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
-		out, err := cmd.CombinedOutput()
+		out, err := installOutput(cmd)
 		return uniformResult(ids, err == nil, fileExists("/var/run/reboot-required"), errOut(err, out))
 	}
 	if hasCmd("dnf") {
 		args := append([]string{"-y", "upgrade"}, ids...)
-		out, err := exec.CommandContext(ctx, "dnf", args...).CombinedOutput()
+		out, err := installOutput(exec.CommandContext(ctx, "dnf", args...))
 		reboot := exec.CommandContext(ctx, "dnf", "-q", "needs-restarting", "-r").Run() != nil
 		return uniformResult(ids, err == nil, reboot, errOut(err, out))
 	}
@@ -518,7 +579,7 @@ func installDarwinPatches(ctx context.Context, ids []string) ([]protocol.PatchRe
 	} else {
 		args = append(args, ids...)
 	}
-	out, err := exec.CommandContext(ctx, "softwareupdate", args...).CombinedOutput()
+	out, err := installOutput(exec.CommandContext(ctx, "softwareupdate", args...))
 	return uniformResult(ids, err == nil, true, errOut(err, out))
 }
 
@@ -541,15 +602,29 @@ func fileExists(p string) bool {
 	return err == nil
 }
 
+// countPatchInstall tracks the install requests that hold back a self-update.
+func (a *agent) countPatchInstall(delta int) {
+	a.mu.Lock()
+	a.patchInstalls += delta
+	a.mu.Unlock()
+}
+
 // handlePatchInstall runs an install request and reports the per-patch outcome.
 func (a *agent) handlePatchInstall(m protocol.PatchInstallMsg) {
+	a.countPatchInstall(1)
+	defer a.countPatchInstall(-1)
 	a.patchMu.Lock()
 	defer a.patchMu.Unlock()
 	if len(m.Identifiers) == 0 {
 		log.Printf("patch install %s rejected: explicit approved identifiers are required", m.RequestID)
 		return
 	}
-	results, reboot := installPatchesWithin(m.Identifiers, installTimeout(m))
+	results, reboot := installRequested(m)
+	// Patch results have no outbox: one queued while the connection is down
+	// would be lost, and an install of hours often outlives a connection.
+	if !a.waitConnected() {
+		return
+	}
 	a.queue(protocol.MsgPatchResult, protocol.PatchResultMsg{
 		RequestID: m.RequestID, Results: results, RebootRequired: reboot,
 	})

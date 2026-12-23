@@ -69,6 +69,7 @@ type agent struct {
 	connMu          sync.Mutex
 	conn            *websocket.Conn
 	running         map[string]context.CancelFunc // job_id -> cancel, for in-flight jobs
+	patchInstalls   int                           // patch install requests running or waiting for patchMu
 	// updateHeldSince is when running jobs first held back a self-update
 	// (zero while none is held). See updateHeldByJobs.
 	updateHeldSince time.Time
@@ -334,8 +335,9 @@ func (a *agent) runOnce() error {
 	if err := a.handshake(conn); err != nil {
 		return err
 	}
+	send := make(chan []byte, 64)
 	a.connMu.Lock()
-	a.conn = conn
+	a.send, a.conn = send, conn // together: see waitConnected
 	a.connMu.Unlock()
 	defer func() {
 		a.connMu.Lock()
@@ -352,9 +354,8 @@ func (a *agent) runOnce() error {
 		log.Printf("health: could not write marker: %v", err)
 	}
 
-	a.send = make(chan []byte, 64)
 	done := make(chan struct{})
-	go a.writePump(conn, done)
+	go a.writePump(conn, send, done)
 	go a.telemetryLoop(done)
 	go a.updateLoop(done)
 	go confirmHealthyUpdate(done)
@@ -703,13 +704,16 @@ const startedRetention = 7 * 24 * time.Hour
 // still updates once it has waited that long.
 const maxUpdateHold = 24 * time.Hour
 
-// updateHeldByJobs reports whether running jobs hold back a self-update now.
-// Reloading the agent mid-job would orphan the script and record the job as
-// failed, and a job may now run for hours.
+// updateHeldByJobs reports whether running jobs or patch installs hold back a
+// self-update now. Reloading the agent mid-job would orphan the script and
+// record the job as failed, and a job may now run for hours. A patch install
+// would be orphaned too: its result would be lost, and the new agent could
+// start the same install again beside it.
 func (a *agent) updateHeldByJobs(now time.Time) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if len(a.running) == 0 {
+	busy := len(a.running) + a.patchInstalls
+	if busy == 0 {
 		a.updateHeldSince = time.Time{}
 		return false
 	}
@@ -717,10 +721,10 @@ func (a *agent) updateHeldByJobs(now time.Time) bool {
 		a.updateHeldSince = now
 	}
 	if now.Sub(a.updateHeldSince) >= maxUpdateHold {
-		log.Printf("update: %d job(s) running, but the update has waited %s; updating", len(a.running), maxUpdateHold)
+		log.Printf("update: %d job(s) or patch install(s) running, but the update has waited %s; updating", busy, maxUpdateHold)
 		return false
 	}
-	log.Printf("update: deferring self-update while %d job(s) are running", len(a.running))
+	log.Printf("update: deferring self-update while %d job(s) or patch install(s) are running", busy)
 	return true
 }
 
@@ -911,12 +915,12 @@ func (a *agent) telemetryLoop(done <-chan struct{}) {
 	}
 }
 
-func (a *agent) writePump(conn *websocket.Conn, done <-chan struct{}) {
+func (a *agent) writePump(conn *websocket.Conn, send <-chan []byte, done <-chan struct{}) {
 	for {
 		select {
 		case <-done:
 			return
-		case msg := <-a.send:
+		case msg := <-send:
 			if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
 				return
 			}
@@ -937,8 +941,11 @@ func (a *agent) queue(typ string, payload any) bool {
 		log.Printf("cannot encode %s frame: %T", typ, err)
 		return false
 	}
+	a.connMu.Lock()
+	send := a.send
+	a.connMu.Unlock()
 	select {
-	case a.send <- frame:
+	case send <- frame:
 		return true
 	default:
 		log.Printf("send buffer full, dropping %s", typ)
@@ -1156,6 +1163,28 @@ func (a *agent) confirmCredentialRotation(rotationID string) {
 		return
 	}
 	a.reconnectControlAfter(rotationID, 5*time.Second)
+}
+
+// connectedPoll is how often waitConnected looks for the connection.
+var connectedPoll = 2 * time.Second
+
+// waitConnected waits for the server connection and reports false when the
+// agent stops first. The connection and its send queue are set together, so what
+// is queued next goes out on it.
+func (a *agent) waitConnected() bool {
+	for {
+		a.connMu.Lock()
+		connected := a.conn != nil
+		a.connMu.Unlock()
+		if connected {
+			return true
+		}
+		select {
+		case <-a.quit:
+			return false
+		case <-time.After(connectedPoll):
+		}
+	}
 }
 
 func (a *agent) reconnectControl() {

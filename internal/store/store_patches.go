@@ -159,6 +159,9 @@ func (s *Store) UpsertPatchReport(ctx context.Context, agentID string, rep *prot
 			}
 		}
 		class := normalizeClass(p.Classification)
+		if class == models.PatchClassUpgrade && rep.OS != "windows" {
+			class = models.PatchClassOther // only Windows has feature updates
+		}
 		var patchID string
 		err := tx.QueryRow(ctx, `
 			INSERT INTO patches (id, os, identifier, title, classification, kb, cves, reboot_required, first_seen, last_seen)
@@ -166,14 +169,14 @@ func (s *Store) UpsertPatchReport(ctx context.Context, agentID string, rep *prot
 			ON CONFLICT (os, identifier) DO UPDATE SET
 			    title=CASE WHEN $9 OR patches.title='' OR (patches.os='darwin' AND patches.title LIKE 'Title: %') THEN EXCLUDED.title ELSE patches.title END,
                 classification=CASE WHEN NOT $9 AND patches.classification IN ('security','critical') THEN patches.classification
-                                    WHEN patches.classification='upgrade' AND EXCLUDED.classification='other' THEN 'upgrade'
+                                    WHEN patches.classification='upgrade' AND EXCLUDED.classification='other' AND NOT $10 THEN 'upgrade'
                                     ELSE EXCLUDED.classification END,
                 kb=CASE WHEN $9 OR patches.kb='' THEN EXCLUDED.kb ELSE patches.kb END,
                 cves=CASE WHEN $9 OR cardinality(patches.cves)=0 THEN EXCLUDED.cves ELSE patches.cves END,
                 reboot_required=CASE WHEN $9 THEN EXCLUDED.reboot_required ELSE patches.reboot_required OR EXCLUDED.reboot_required END,
                 last_seen=now()
 			RETURNING id`,
-			newID(), rep.OS, p.Identifier, p.Title, class, p.KB, emptyToArr(p.CVEs), p.RebootRequired, authoritative).Scan(&patchID)
+			newID(), rep.OS, p.Identifier, p.Title, class, p.KB, emptyToArr(p.CVEs), p.RebootRequired, authoritative, rep.ClassifiesUpgrades).Scan(&patchID)
 		if err != nil {
 			return err
 		}
@@ -556,14 +559,13 @@ func (s *Store) ClaimApprovedPatchSets(ctx context.Context, agentID string, iden
 }
 
 // ResetAutomaticFeatureUpdateApprovals returns to missing the feature updates a
-// patch policy approved for an agent before they had a classification of their
-// own (they were "other"). Nothing installs them, and while they stayed
-// approved the maintenance window kept finding something to install and never
-// moved on to the pending restart. Approvals a person recorded are kept.
-func (s *Store) ResetAutomaticFeatureUpdateApprovals(ctx context.Context, agentID string) (int, error) {
+// patch policy approved, on any device, before they had a classification of
+// their own (they were "other"). Nothing installs them, so left approved they
+// would only look ready to install. Approvals a person recorded are kept.
+func (s *Store) ResetAutomaticFeatureUpdateApprovals(ctx context.Context) (int, error) {
 	tag, err := s.pool.Exec(ctx, `UPDATE agent_patches ap SET status='missing'
-		FROM patches p WHERE p.id=ap.patch_id AND ap.agent_id=$1 AND ap.status='approved'
-		AND p.classification = '`+models.PatchClassUpgrade+`' AND NOT `+explicitlyApprovedSQL, agentID)
+		FROM patches p WHERE p.id=ap.patch_id AND ap.status='approved'
+		AND p.classification = '`+models.PatchClassUpgrade+`' AND NOT `+explicitlyApprovedSQL)
 	if err != nil {
 		return 0, err
 	}

@@ -98,6 +98,10 @@ type PatchReportMsg struct {
 	OS        string      `json:"os"`
 	Patches   []PatchItem `json:"patches"`
 	Error     string      `json:"error,omitempty"`
+	// ClassifiesUpgrades says this agent tells Windows feature updates apart, so
+	// its "other" is a finding. An agent that predates the field reports a
+	// feature update as "other" because it does not know better.
+	ClassifiesUpgrades bool `json:"classifies_upgrades,omitempty"`
 }
 
 // PatchInstallMsg tells the agent to install explicitly approved patch

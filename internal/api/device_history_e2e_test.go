@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -110,12 +111,12 @@ func TestDeviceHistoryE2EIntegration(t *testing.T) {
 		}
 	}
 	claimed, err := f.store.ClaimApprovedPatches(ctx, a.ID, nil)
-	if err != nil || len(claimed) != 2 {
+	if err != nil || len(claimed.Identifiers) != 2 {
 		t.Fatalf("claimed %v, %v; want KB5001 and KB5002", claimed, err)
 	}
 	result := &protocol.PatchResultMsg{Results: []protocol.PatchResultItem{
-		{Identifier: "KB5001", Success: true, RebootRequired: true},
-		{Identifier: "KB5002", Success: false, Error: "0x80240022 download failed"},
+		{Identifier: "KB5001", Success: true, RebootRequired: true, Error: "stale error"},
+		{Identifier: "KB5002", Success: false, RebootRequired: true, Error: "0x80240022 download failed"},
 		{Identifier: "KB5002", Success: false, Error: "the same one again"},
 		{Identifier: "KB5003", Success: true},
 		{Identifier: "KB-NOT-MINE", Success: false, Error: "forged"},
@@ -164,11 +165,11 @@ func TestDeviceHistoryE2EIntegration(t *testing.T) {
 	for _, it := range p.Items {
 		switch it.Kind {
 		case "patch_failed":
-			if it.Outcome != "failed" || it.Title != "KB5002" || it.Detail["error"] != "0x80240022 download failed" {
+			if it.Outcome != "failed" || it.Title != "KB5002" || it.Detail["error"] != "0x80240022 download failed" || it.Detail["reboot_required"] != false {
 				t.Errorf("patch_failed entry = %+v", it)
 			}
 		case "patch_installed":
-			if it.Outcome != "ok" || it.Title != "2026-12 Cumulative Update" || it.Detail["reboot_required"] != true {
+			if it.Outcome != "ok" || it.Title != "2026-12 Cumulative Update" || it.Detail["reboot_required"] != true || it.Detail["error"] != "" {
 				t.Errorf("patch_installed entry = %+v", it)
 			}
 		case "agent_updated":
@@ -245,7 +246,106 @@ func TestDeviceHistoryE2EIntegration(t *testing.T) {
 		t.Errorf("devices.view and audit.view may read %v, want remote, device and connection", auditor.Categories)
 	}
 
-	if rec := f.do("GET", "/api/devices/"+a.ID+"/history?cursor=yesterday", ""); rec.Code != 400 {
-		t.Errorf("a bad cursor = %d, want 400", rec.Code)
+	for _, cursor := range []string{"yesterday", "2026-01-01T00:00:00Z%7C%00", "2026-01-01T00:00:00Z%7C%FF"} {
+		if rec := f.do("GET", "/api/devices/"+a.ID+"/history?cursor="+cursor, ""); rec.Code != 400 {
+			t.Errorf("a bad cursor = %d, want 400", rec.Code)
+		}
+	}
+}
+
+func TestHistoryRespectsSourceAccessIntegration(t *testing.T) {
+	f := newScriptFixture(t)
+	ctx := context.Background()
+	site := func() *models.Site {
+		t.Helper()
+		c, err := f.store.CreateClient(ctx, "client-"+uuid.NewString())
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := f.store.CreateSite(ctx, c.ID, "HQ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	src, dst := site(), site()
+	a, err := f.store.CreateAgent(ctx, "moved", "linux", "amd64", "1", "tok-"+uuid.NewString(), &src.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observe := func(text string) {
+		t.Helper()
+		if _, _, err := f.store.RaiseAlert(ctx, &a.ID, "agent", nil, "warning", text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observe("former client")
+	if err := f.store.SetAgentSite(ctx, a.ID, &dst.ID); err != nil {
+		t.Fatal(err)
+	}
+	observe("new opening")
+	observe("later observation")
+	for _, action := range []string{"device.move", "remote.start", "patch.install"} {
+		if err := f.store.AddAudit(ctx, "operator", action, a.ID, []byte(`{"site":"prior site"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	full := f.history(t, a.ID, "")
+	if kinds := historyKinds(full); kinds["alert_opened"] != 2 || kinds["remote.start"] != 1 {
+		t.Fatalf("unexpected unrestricted history: %v", kinds)
+	}
+	for _, it := range full.Items {
+		if strings.HasPrefix(it.ID, "audit:") && it.Detail != nil {
+			t.Errorf("unnecessary audit payload for %s", it.Kind)
+		}
+	}
+	perms := []string{models.PermDevicesView, models.PermAlertsView, models.PermAuditView, models.PermPatchesView}
+	restore := f.asUser(t, "", perms, []models.UserScope{{ScopeType: models.ScopeSite, ScopeID: src.ID}})
+	if got := f.do("GET", "/api/devices/"+a.ID+"/history", "").Code; got != 403 {
+		t.Errorf("former site returned %d", got)
+	}
+	restore()
+	defer f.asUser(t, "", perms, []models.UserScope{{ScopeType: models.ScopeSite, ScopeID: dst.ID}})()
+	for _, query := range []string{"", "?categories=alerts,device,remote,updates&limit=1", "?problems=1"} {
+		page := f.history(t, a.ID, query)
+		if slices.Contains(page.Categories, "remote") || page.HasMore || page.NextCursor != "" || len(page.Items) != 1 || page.Items[0].Title != "new opening" {
+			t.Errorf("restricted history %q: kinds %v, categories %v, more %v, want only the original opening in the new site", query, historyKinds(page), page.Categories, page.HasMore)
+		}
+	}
+}
+
+func TestHistoryJobAuthorsIntegration(t *testing.T) {
+	f := newScriptFixture(t)
+	ctx := context.Background()
+	user, err := f.store.CreateUser(ctx, "tech-"+uuid.NewString()[:8], "hash", models.RoleTech)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := f.store.CreateAgent(ctx, "authors", "linux", "amd64", "1", "tok-"+uuid.NewString(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{}
+	for _, prefix := range []string{"", "ai:", "mcp:"} {
+		job, err := f.store.CreateJob(ctx, &models.Job{AgentID: a.ID, Type: models.JobRunScript, Description: "check", Shell: "bash", Script: "x", Status: models.JobPending, CreatedBy: prefix + user.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want["job:"+job.ID] = prefix + user.ID
+		if err := f.store.SetJobResult(ctx, job.ID, models.JobFailed, 1, "", strings.Repeat("é", 600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page := f.history(t, a.ID, "?categories=scripts")
+	if len(page.Items) != len(want) {
+		t.Fatalf("got %d jobs, want %d", len(page.Items), len(want))
+	}
+	for _, item := range page.Items {
+		if item.Actor != want[item.ID] || item.ActorName != user.Username {
+			t.Errorf("job %s lost its actor or display name", item.ID)
+		}
+		if item.Detail["output_tail"] != "…"+strings.Repeat("é", 300) {
+			t.Error("wrong UTF-8 output tail")
+		}
 	}
 }

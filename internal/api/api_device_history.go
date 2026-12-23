@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/p1ngu/rmm/internal/models"
@@ -27,9 +28,12 @@ var historyCategoryPermission = map[string]string{
 }
 
 // allowedHistoryCategories are the categories this request may read.
-func allowedHistoryCategories(r *http.Request) []string {
+func allowedHistoryCategories(r *http.Request, audit bool) []string {
 	var out []string
 	for _, c := range store.HistoryCategories {
+		if c == store.HistoryRemote && !audit {
+			continue
+		}
 		if hasPermission(r, historyCategoryPermission[c]) {
 			out = append(out, c)
 		}
@@ -50,9 +54,12 @@ func (s *Server) getDeviceHistory(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAgent(w, r, id) {
 		return
 	}
-	allowed := allowedHistoryCategories(r)
+	scope := s.scopeUserID(r)
+	// As in listAudit, even an admin with user scopes cannot read the log.
+	audit := scope == "" && hasPermission(r, models.PermAuditView)
+	allowed := allowedHistoryCategories(r, audit)
 	q := store.DeviceHistoryQuery{AgentID: id, Categories: map[string]bool{}, ProblemsOnly: r.URL.Query().Get("problems") == "1",
-		Audit: hasPermission(r, models.PermAuditView)}
+		ScopeUserID: scope, Audit: audit}
 	if raw := strings.TrimSpace(r.URL.Query().Get("categories")); raw != "" {
 		want := map[string]bool{}
 		for _, c := range strings.Split(raw, ",") {
@@ -73,7 +80,7 @@ func (s *Server) getDeviceHistory(w http.ResponseWriter, r *http.Request) {
 	if raw := r.URL.Query().Get("cursor"); raw != "" {
 		at, entryID, ok := strings.Cut(raw, "|")
 		t, err := time.Parse(time.RFC3339Nano, at)
-		if !ok || err != nil || entryID == "" || len(entryID) > 64 {
+		if !ok || err != nil || entryID == "" || len(entryID) > 64 || !utf8.ValidString(entryID) || strings.ContainsRune(entryID, 0) {
 			writeErr(w, http.StatusBadRequest, "invalid cursor")
 			return
 		}

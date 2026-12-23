@@ -1800,3 +1800,7 @@ CREATE TRIGGER agents_device_events
           OR OLD.reboot_boot_id IS DISTINCT FROM NEW.reboot_boot_id
           OR (NEW.reboot_boot_id = '' AND OLD.last_boot_at IS DISTINCT FROM NEW.last_boot_at))
     EXECUTE FUNCTION record_device_event();
+
+-- Associate each approved patch with its outstanding install attempt.
+-- Older claims have no request ID and can still receive a legacy reply.
+ALTER TABLE agent_patches ADD COLUMN install_request_id TEXT;

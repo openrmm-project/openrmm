@@ -134,7 +134,7 @@ func TestAnInstallResultAfterAScanIsKept(t *testing.T) {
 	install := func() {
 		t.Helper()
 		f.sql(t, `UPDATE agent_patches SET status='approved' WHERE agent_id=$1`, f.agent)
-		if claimed, err := f.st.ClaimApprovedPatches(f.ctx, f.agent, nil); err != nil || len(claimed) != 1 {
+		if claimed, err := f.st.ClaimApprovedPatches(f.ctx, f.agent, nil); err != nil || len(claimed.Identifiers) != 1 {
 			t.Fatalf("claimed %v, %v", claimed, err)
 		}
 	}
@@ -203,7 +203,12 @@ func TestADeviceCannotFillItsHistory(t *testing.T) {
 		t.Errorf("a 5,000 character version left %d events, the first %d bytes long", len(updated), len(strings.Join(updated, "")))
 	}
 
-	// Retention goes by the days it is given.
+	// An invalid retention interval never authorizes a purge.
+	for _, days := range []int{0, -1} {
+		if n, err := f.st.PurgeDeviceEvents(f.ctx, time.Now(), days); err != nil || n != 0 {
+			t.Fatalf("retention %d removed %d events: %v", days, n, err)
+		}
+	}
 	if _, err := f.st.PurgeDeviceEvents(f.ctx, time.Now(), 31); err != nil {
 		t.Fatal(err)
 	}

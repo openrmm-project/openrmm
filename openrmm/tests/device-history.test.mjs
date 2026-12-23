@@ -68,7 +68,7 @@ function harness(page, { can = () => true, more = {} } = {}) {
   };
   vm.createContext(sandbox); vm.runInContext(code, sandbox);
   const navigated = []; let closed = 0;
-  const render = () => { cursor = 0; tree = sandbox.DeviceHistory({ device: { id: 'd1' }, navigate: (...a) => navigated.push(a), onClose: () => { closed++; } }); return tree; };
+  const render = (id = 'd1') => { cursor = 0; tree = sandbox.DeviceHistory({ device: { id }, navigate: (...a) => navigated.push(a), onClose: () => { closed++; } }); return tree; };
   const walk = (pred, node, out) => { if (!node || typeof node !== 'object') return out; if (pred(node)) out.push(node); (node.children || []).flat(Infinity).forEach((c) => walk(pred, c, out)); return out; };
   render();
   const find = (pred, node = tree) => walk(pred, node, []);
@@ -170,4 +170,26 @@ test('every category has an icon the console can draw', async () => {
     const { name } = ui.find((n) => n.type === 'Icon', b)[0].props;
     assert.match(icons, new RegExp(`^  ['"]?${name}['"]?:`, 'm'), `${name} is not in the icon set`);
   }
+});
+
+test('job actor names preserve who acted for the user', () => {
+  const items = ['uid', 'ai:uid', 'mcp:uid'].map((actor, i) => ({
+    id: 'job:' + i, at, category: 'scripts', kind: 'job', outcome: 'ok', actor, actor_name: 'dana',
+  }));
+  const ui = harness({ items, categories: ALL });
+  const [human, assistant, mcp] = ui.rows().map((row) => ui.text(row));
+  assert.match(human, /dana/);
+  assert.doesNotMatch(human, /audit.aiAs|MCP/);
+  assert.match(assistant, /audit.aiAs.*dana/);
+  assert.match(mcp, /MCP.*dana/);
+});
+
+test('a late history page stays on the device it came from', async () => {
+  const first = { items: [{ id: 'event:new', at, category: 'device', kind: 'restarted', outcome: 'info' }], has_more: true, next_cursor: 'c1', categories: ALL };
+  const ui = harness(first, { more: { items: [{ id: 'event:old', at, category: 'device', kind: 'restarted', outcome: 'info' }] } });
+  const pending = ui.button('history.loadMore').props.onClick();
+  ui.render('d2');
+  await pending;
+  ui.render('d2');
+  assert.equal(ui.rows().length, 1);
 });

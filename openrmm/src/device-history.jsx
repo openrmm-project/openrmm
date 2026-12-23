@@ -45,8 +45,9 @@ function historyTitle(it) {
 function historyActor(it) {
   if (!it.actor || it.actor === 'system') return t('history.system');
   if (it.actor === 'agent') return t('history.agent');
-  if (it.actor.startsWith('ai:')) return t('history.ai');
-  return it.actor;
+  if (it.actor.startsWith('ai:')) return it.actor_name ? t('audit.aiAs', { user: it.actor_name }) : t('history.ai');
+  if (it.actor.startsWith('mcp:')) return it.actor_name ? 'MCP · ' + it.actor_name : 'MCP';
+  return it.actor_name || it.actor;
 }
 
 // The day an entry belongs to, as a heading.
@@ -133,7 +134,7 @@ function DeviceHistory({ device, navigate, onClose }) {
   const toggleRow = (rowId) => setExpanded((cur) => { const next = new Set(cur); if (next.has(rowId)) next.delete(rowId); else next.add(rowId); return next; });
   const [paged, setPaged] = useState(null);
   const [loadingMore, setLoadingMore] = useState(false);
-  const key = cats.join(',') + '|' + (problems ? 1 : 0);
+  const key = id + '|' + cats.join(',') + '|' + (problems ? 1 : 0);
   // An empty selection still asks the server for none, not for its default.
   const params = { categories: cats.join(',') || 'none', problems: problems ? 1 : undefined };
   const q = useQuery([id, 'history', key], () => api.deviceHistory(id, params), { invalidateOn: ['jobs', 'patches', 'alerts', 'devices'], poll: 30000 });

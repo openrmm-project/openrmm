@@ -21,9 +21,11 @@ was stored but not shown, and the next attempt erased it.
 | Online/offline | Connection changes. Off by default because they are frequent | `device_events` | `devices.view` |
 
 The tab needs `devices.view`, and the device must be in the person's access
-scope. What they lack the permission for is left out, not refused. Entries read
-from the audit log need `audit.view`, as the log itself does; of the built-in
-roles only Admin has it.
+scope. The server omits categories the reader cannot access. Alerts also
+require access to the scope recorded when the incident opened. Moving a
+device does not grant the destination access to the previous site's alerts.
+Audit entries require both `audit.view` and unrestricted access. They show
+the time, actor and action. The full details stay in the audit log.
 
 Category buttons choose what is shown, and **Problems only** narrows it to
 failed patches, scans and jobs, and alerts raised. Entries are grouped by day.
@@ -38,8 +40,10 @@ Most of the timeline is read from records that already keep their past. The
 - **Patch results.** `ApplyPatchResult` writes one event per result in the
   same transaction that updates `agent_patches`, and only for an install the
   server asked for and has no result for yet, so an agent cannot fill its own
-  history by repeating results or inventing them. The error text is limited to
-  4,000 bytes.
+  history by repeating results. The request ID must match the patch's current
+  claim (migration 056). Older agents without an ID can answer an outstanding
+  claim once. Duplicate identifiers share one outcome, with failure taking
+  precedence. Error text is limited to 4,000 bytes.
 - **Failed patch scans.** The error category of each scan the server asked for
   that failed: the request could not be sent (`FailPatchScan`), the agent
   answered with an error (`UpsertPatchReport`) or no answer came in time
@@ -79,7 +83,7 @@ and audit entries from before then appear straight away.
 
 The response carries `items` (each with `id`, `at`, `category`, `kind`,
 `outcome` of `ok`/`failed`/`warning`/`pending`/`info`, `title`, `actor` and a
-`detail` object), `has_more`, `next_cursor` and `categories`, the categories
+`detail` object where applicable, plus `actor_name` for known job authors), `has_more`, `next_cursor` and `categories`, the categories
 this caller may read. Entries are ordered by time and then id, so entries
 written in one transaction, which share a timestamp, page without loss or
 repetition.

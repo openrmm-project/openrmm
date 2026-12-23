@@ -47,19 +47,21 @@ const (
 
 // DeviceHistoryItem is one entry of a device's timeline.
 type DeviceHistoryItem struct {
-	ID       string         `json:"id"`
-	At       time.Time      `json:"at"`
-	Category string         `json:"category"`
-	Kind     string         `json:"kind"`    // patch_failed, job, alert_opened, audit action (patch.install) …
-	Outcome  string         `json:"outcome"` // ok | failed | warning | pending | info
-	Title    string         `json:"title,omitempty"`
-	Actor    string         `json:"actor,omitempty"`
-	Detail   map[string]any `json:"detail,omitempty"`
+	ID        string         `json:"id"`
+	At        time.Time      `json:"at"`
+	Category  string         `json:"category"`
+	Kind      string         `json:"kind"`    // patch_failed, job, alert_opened, audit action (patch.install) …
+	Outcome   string         `json:"outcome"` // ok | failed | warning | pending | info
+	Title     string         `json:"title,omitempty"`
+	Actor     string         `json:"actor,omitempty"`
+	ActorName string         `json:"actor_name,omitempty"`
+	Detail    map[string]any `json:"detail,omitempty"`
 }
 
 // DeviceHistoryQuery selects a page of a device's history.
 type DeviceHistoryQuery struct {
 	AgentID      string
+	ScopeUserID  string          // Empty for unrestricted readers.
 	Before       time.Time       // with BeforeID, the last entry of the previous page; zero means now
 	BeforeID     string          // that entry's id: entries at Before sort after it by id
 	Limit        int             // 1–200
@@ -152,7 +154,7 @@ func (s *Store) DeviceHistory(ctx context.Context, q DeviceHistoryQuery) ([]Devi
 			return nil, false, err
 		}
 	}
-	if q.Audit && !q.ProblemsOnly {
+	if q.Audit && q.ScopeUserID == "" && !q.ProblemsOnly {
 		if err := add(s.historyAudit(ctx, q)); err != nil {
 			return nil, false, err
 		}
@@ -236,7 +238,7 @@ func (s *Store) historyJobs(ctx context.Context, q DeviceHistoryQuery) ([]Device
 			COALESCE((SELECT u.username FROM users u WHERE u.id::text =
 				COALESCE(substring(j.created_by from '^(?:ai|mcp):([0-9a-f-]{36})$'), j.created_by)), ''),
 			CASE WHEN j.status = 'failed' OR (j.exit_code IS NOT NULL AND j.exit_code <> 0)
-				THEN CASE WHEN j.stderr <> '' THEN j.stderr ELSE j.stdout END ELSE '' END,
+				THEN right(CASE WHEN j.stderr <> '' THEN j.stderr ELSE j.stdout END, $8) ELSE '' END,
 			j.created_at, j.updated_at
 		FROM jobs j
 		WHERE j.agent_id = $1 AND (j.created_at < $2 OR (j.created_at = $2 AND 'job:' || j.id::text < $7))
@@ -244,7 +246,7 @@ func (s *Store) historyJobs(ctx context.Context, q DeviceHistoryQuery) ([]Device
 		  AND (NOT $5 OR j.status = 'failed' OR (j.exit_code IS NOT NULL AND j.exit_code <> 0))
 		ORDER BY j.created_at DESC, j.id::text DESC LIMIT $6`,
 		q.AgentID, q.Before, q.Categories[HistoryScripts], q.Categories[HistoryTasks],
-		q.ProblemsOnly, q.Limit, q.BeforeID)
+		q.ProblemsOnly, q.Limit, q.BeforeID, historyOutputTail+1)
 	if err != nil {
 		return nil, err
 	}
@@ -261,10 +263,7 @@ func (s *Store) historyJobs(ctx context.Context, q DeviceHistoryQuery) ([]Device
 			&createdBy, &createdByName, &output, &createdAt, &updatedAt); err != nil {
 			return nil, err
 		}
-		it := DeviceHistoryItem{ID: "job:" + id, At: createdAt, Kind: "job", Title: desc, Actor: createdBy}
-		if createdByName != "" {
-			it.Actor = createdByName
-		}
+		it := DeviceHistoryItem{ID: "job:" + id, At: createdAt, Kind: "job", Title: desc, Actor: createdBy, ActorName: createdByName}
 		detail := map[string]any{"job_id": id, "status": status, "type": typ, "finished_at": updatedAt}
 		if taskID != nil {
 			it.Category = HistoryTasks
@@ -295,13 +294,17 @@ func (s *Store) historyJobs(ctx context.Context, q DeviceHistoryQuery) ([]Device
 }
 
 func (s *Store) historyAlerts(ctx context.Context, q DeviceHistoryQuery) ([]DeviceHistoryItem, error) {
+	args := []any{q.AgentID, q.Before, q.ProblemsOnly, q.Limit, q.BeforeID}
+	scope := alertScopeSQL(&args, q.ScopeUserID, q.ScopeUserID != "")
 	rows, err := s.pool.Query(ctx, `SELECT e.id::text, e.event_type, e.actor,
-			COALESCE(e.severity, a.severity), a.message, a.source_type, a.id::text, a.status, e.created_at
-		FROM alert_events e JOIN alerts a ON a.id = e.alert_id
-		WHERE a.agent_id = $1 AND (e.created_at < $2 OR (e.created_at = $2 AND 'alert:' || e.id::text < $5))
+			COALESCE(e.severity, al.severity),
+			CASE WHEN e.event_type = 'resolved' THEN al.message ELSE e.message END,
+			al.source_type, al.id::text, al.status, e.created_at
+		FROM alert_events e JOIN alerts al ON al.id = e.alert_id
+		WHERE al.agent_id = $1 AND (e.created_at < $2 OR (e.created_at = $2 AND 'alert:' || e.id::text < $5))
 		  AND e.event_type IN ('opened', 'reopened', 'resolved')
-		  AND (NOT $3 OR e.event_type IN ('opened', 'reopened'))
-		ORDER BY e.created_at DESC, e.id::text DESC LIMIT $4`, q.AgentID, q.Before, q.ProblemsOnly, q.Limit, q.BeforeID)
+		  AND (NOT $3 OR e.event_type IN ('opened', 'reopened'))`+scope+`
+		ORDER BY e.created_at DESC, e.id::text DESC LIMIT $4`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -342,7 +345,7 @@ func (s *Store) historyAudit(ctx context.Context, q DeviceHistoryQuery) ([]Devic
 		return nil, nil
 	}
 	sort.Strings(actions)
-	rows, err := s.pool.Query(ctx, `SELECT id::text, actor, action, detail, created_at FROM audit_log
+	rows, err := s.pool.Query(ctx, `SELECT id::text, actor, action, created_at FROM audit_log
 		WHERE target = $1 AND (created_at < $2 OR (created_at = $2 AND 'audit:' || id::text < $5)) AND action = ANY($3)
 		ORDER BY created_at DESC, id::text DESC LIMIT $4`, q.AgentID, q.Before, actions, q.Limit, q.BeforeID)
 	if err != nil {
@@ -351,22 +354,13 @@ func (s *Store) historyAudit(ctx context.Context, q DeviceHistoryQuery) ([]Devic
 	defer rows.Close()
 	var out []DeviceHistoryItem
 	for rows.Next() {
-		var (
-			it     DeviceHistoryItem
-			detail []byte
-		)
-		if err := rows.Scan(&it.ID, &it.Actor, &it.Kind, &detail, &it.At); err != nil {
+		var it DeviceHistoryItem
+		if err := rows.Scan(&it.ID, &it.Actor, &it.Kind, &it.At); err != nil {
 			return nil, err
 		}
 		it.ID = "audit:" + it.ID
 		it.Category = historyAuditActions[it.Kind]
 		it.Outcome = OutcomeInfo
-		if len(detail) <= historyTextLimit {
-			_ = json.Unmarshal(detail, &it.Detail)
-		}
-		if len(it.Detail) == 0 {
-			it.Detail = nil
-		}
 		out = append(out, it)
 	}
 	return out, rows.Err()
@@ -375,6 +369,9 @@ func (s *Store) historyAudit(ctx context.Context, q DeviceHistoryQuery) ([]Devic
 // PurgeDeviceEvents deletes device events older than the given days. The other
 // records in a device's history follow their own retention.
 func (s *Store) PurgeDeviceEvents(ctx context.Context, now time.Time, days int) (int64, error) {
+	if days <= 0 {
+		return 0, nil
+	}
 	tag, err := s.pool.Exec(ctx, `DELETE FROM device_events WHERE created_at < $1`, now.AddDate(0, 0, -days))
 	if err != nil {
 		return 0, err

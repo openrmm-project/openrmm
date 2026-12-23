@@ -37,7 +37,8 @@ OpenRMM is an open-source, self-hosted RMM built around three choices:
 - **Pluggable remote access** — `native` (built-in relay + media sidecar,
   tile-delta codec; Windows and Linux/Xorg including the login screen, and
   macOS; file transfer, chat with the user, clipboard both ways, display
-  selection, Ctrl+Alt+Del on Windows, and a notice of who else is connected),
+  selection, Ctrl+Alt+Del on Windows, a notice of who else is connected, and an
+  optional approval by the user before a session starts),
   `terminal` (an **elevated** PTY/ConPTY shell in the browser, gated by
   `devices.terminal`), `meshcentral`, and `rustdesk` (opens your own RustDesk
   client on the device's id, read on demand; off by default) — all behind one

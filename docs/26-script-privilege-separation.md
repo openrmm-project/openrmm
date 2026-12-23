@@ -26,7 +26,7 @@ three layers (RFC #349):
 
 ### Key invariants
 
-- **No silent privilege elevation on upgrade or omission:** migration `052`
+- **No silent privilege elevation on upgrade or omission:** migration `054`
   preserves pre-0.15 scripts, tasks, script checks, and script jobs as
   `elevated` so existing automation does not break. New creations omit or set
   `execution_mode: "sandboxed"` by default; running `elevated` is always an

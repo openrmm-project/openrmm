@@ -7,7 +7,7 @@
 -- This migration moves what already exists there. Every task and every script
 -- check that holds script text becomes a library script, and the task or check
 -- points at it. Nothing about what runs changes: the new script has the shell,
--- the code and the execution mode the task or check had (migration 052 left
+-- the code and the execution mode the task or check had (migration 054 left
 -- them `elevated`, and they stay so), and the review state travels with it. A
 -- task or check an AI proposed and nobody approved becomes a script that is
 -- still a proposal; one a person wrote, or approved, becomes a script that
@@ -43,7 +43,7 @@ SELECT md5('openrmm:converted-task:' || t.id::text)::uuid,
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO audit_log (id, actor, action, target, detail)
-SELECT gen_random_uuid(), 'system:migration-054', 'script.convert',
+SELECT gen_random_uuid(), 'system:migration-056', 'script.convert',
        md5('openrmm:converted-task:' || t.id::text)::uuid::text,
        jsonb_build_object('from', 'task', 'task_id', t.id, 'name', t.name,
                           'execution_mode', t.execution_mode, 'pending', (t.proposed_by <> '' AND t.approved_by = ''))
@@ -75,7 +75,7 @@ SELECT md5('openrmm:converted-check:' || c.id::text)::uuid,
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO audit_log (id, actor, action, target, detail)
-SELECT gen_random_uuid(), 'system:migration-054', 'script.convert',
+SELECT gen_random_uuid(), 'system:migration-056', 'script.convert',
        md5('openrmm:converted-check:' || c.id::text)::uuid::text,
        jsonb_build_object('from', 'check', 'check_id', c.id, 'name', c.name,
                           'execution_mode', c.execution_mode, 'pending', (c.proposed_by <> '' AND c.approved_by = ''))

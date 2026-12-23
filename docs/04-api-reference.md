@@ -145,7 +145,11 @@ disabled unless the caller also has `devices.files`. Also supports `files`
 `device_public_key`; external providers return their `connect_url`. Once a device
 pins its identity key, `viewer_key` (ephemeral P-256 public key) is required
 (**400** `remote_e2e_required` without it). Under `e2e_policy: "required"`, an
-older unpinned agent is refused with **409** `remote_agent_update_required`. A
+older unpinned agent is refused with **409** `remote_agent_update_required`. On a
+device that requires the user's approval, `meshcentral` and `rustdesk` are refused
+with **409** `remote_approval_native_only`, and an agent older than 0.15.0 with
+**409** `remote_approval_agent_update_required` (see
+[Remote access approval](#remote-access-approval)). A
 device whose key is under review is refused with **409** `remote_device_key_issue`
 (also on `POST /api/devices/{id}/remote-shares`) — see
 [08-remote-access](08-remote-access.md#end-to-end-encryption-for-native-sessions).
@@ -361,12 +365,46 @@ Present only when SSO is configured (`RMM_OIDC_*`); see
 | POST | `/api/auth/oidc/exchange` | the binding cookie + console `Origin` | `{code}` — trade the single-use, 60-second code from the callback for a session `{token, user, role, permissions}` |
 | GET | `/api/auth/oidc/begin?state=` | none | Used by the MCP consent page, which runs on another origin: sets the binding cookie on the console origin, then redirects to the provider |
 
+## Remote access approval
+
+Who must ask the person at the device before a remote desktop session starts:
+see [08-remote-access](08-remote-access.md#hierarchical-remote-access-approval).
+Every route here checks the caller's access scope.
+
+| Method | Path | Permission | Description |
+|--------|------|------------|-------------|
+| PUT | `/api/clients/{id}/remote-approval` | `devices.remote.approval` | `{"required": true \| false \| null}` on a client. Nothing is above a client, so `false` is stored as `null` (off) |
+| PUT | `/api/sites/{id}/remote-approval` | `devices.remote.approval` | The same on a site: `true` (required), `false` (not required) or `null` (inherit) |
+| PUT | `/api/groups/{id}/remote-approval` | `devices.remote.approval` | The same on a department |
+| PUT | `/api/devices/{id}/remote-approval` | `devices.remote.approval` | The same on a device. Returns the device |
+| POST | `/api/devices/bulk/remote-approval` | `devices.remote.approval` | `{agent_ids, required}` for 1–500 devices, all or none. Returns `{updated, remote_approval_required}` |
+| GET | `/api/remote-approval-proposals?status=` | `devices.view`, `clients.view` or `devices.remote.approval` | Changes proposed by AI Chat or MCP, the ones awaiting a decision first (at most 100). `status`: `awaiting_approval`, `approved`, `completed`, `failed`, `rejected`. A caller sees only what is fully in their scope |
+| POST | `/api/remote-approval-proposals/{id}/approve` | `devices.remote.approval` | Apply it with the approver's permissions and scope, checked again now. **403** for an API token: a signed-in person decides. **409** once decided or expired (7 days) |
+| POST | `/api/remote-approval-proposals/{id}/reject` | `devices.remote.approval` | Discard it; nothing changes. The same **403** and **409** |
+
+On a client, site or department, the response is `{status,
+remote_approval_required}`, plus `lower_level_off` when the change leaves
+devices exempt: how many have **Not required** set at a lower level. A
+restricted caller gets **403** when the change would lift a requirement set
+above their scope.
+
+Clients, sites and departments carry `remote_approval_required` (`true`,
+`false` or `null`). Devices also carry `effective_remote_approval`, the value in
+effect, and `remote_approval_source`, the level it comes from (`agent`, `group`,
+`site`, `client` or `default`).
+
+Moving a device, or deleting a client or department, in a way that stops
+requiring approval also needs `devices.remote.approval` (**403** without it).
+
 ## Runtime configuration
 
 | Method | Path | Permission | Description |
 |--------|------|------------|-------------|
 | GET | `/api/config` | any | Effective non-secret config for UI display; `server.version` is the release the binary was built from (`dev` when unstamped) |
-| PUT | `/api/config` | `settings.manage` | Update editable runtime settings |
+| PUT | `/api/config` | `settings.manage` | Update editable runtime settings (including `remote.show_technician_name` and `remote.company_name`; an omitted `company_name` is kept, an empty one clears it) |
+| GET | `/api/config/remote-logo` | any | Fetch the normalized custom PNG logo for remote session chat (`404` when using the OpenRMM default) |
+| PUT | `/api/config/remote-logo` | `settings.manage` | Upload a PNG or JPEG company logo (≤ 512 KB; resized to fit 400×96, smaller only when the PNG would exceed 32 KB, and re-encoded as pure PNG) |
+| DELETE | `/api/config/remote-logo` | `settings.manage` | Reset the remote session chat logo to the default OpenRMM icon |
 
 `PUT /api/config` body:
 
@@ -388,7 +426,9 @@ Present only when SSO is configured (`RMM_OIDC_*`); see
     "meshcentral_enabled": true,
     "meshcentral_match_hostname": false,
     "meshcentral_shared_account": true,
-    "rustdesk_enabled": false
+    "rustdesk_enabled": false,
+    "show_technician_name": false,
+    "company_name": ""
   },
   "jobs": {
     "allow_unapproved": false

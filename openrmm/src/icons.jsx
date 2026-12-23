@@ -42,6 +42,8 @@ const ICON_PATHS = {
   network: 'M5 12.5a7 7 0 0 1 14 0M8.5 15.5a3.5 3.5 0 0 1 7 0M2 9a11 11 0 0 1 20 0M12 19h.01',
   sparkle: 'M12 3l1.9 5.2L19 10l-5.1 1.8L12 17l-1.9-5.2L5 10l5.1-1.8zM19 3l.7 1.8L21 5.5l-1.3.7L19 8l-.7-1.8L17 5.5l1.3-.7zM6 16l.6 1.6L8 18l-1.4.7L6 20l-.6-1.6L4 18l1.4-.4z',
   shield: 'M12 2 4 5v6c0 5 3.5 8.5 8 10 4.5-1.5 8-5 8-10V5z',
+  // The user is asked first: remote sessions that need approval. The shield is for patches and security.
+  consentAsk: 'M8 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21a6 6 0 0 1 12 0M16 7a3 3 0 1 1 4 2.83Q19 10.3 19 13M19 18h.01',
   logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9',
   filter: 'M22 3H2l8 9.5V19l4 2v-8.5z',
   dot: 'M12 12m-3 0a3 3 0 1 0 6 0 3 3 0 1 0-6 0',

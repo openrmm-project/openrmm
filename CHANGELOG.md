@@ -13,7 +13,7 @@ tag.
   [#349](https://github.com/openrmm-project/openrmm/issues/349)).**
   - **Execution modes (`sandboxed` vs. `elevated`) and resource containment:**
     library scripts, scheduled tasks, script checks, and jobs carry an explicit
-    `execution_mode` (migrations `052_execution_mode.sql`). Newly created items
+    `execution_mode` (migrations `054_execution_mode.sql`). Newly created items
     default to `sandboxed`, while pre-0.15 rows stay `elevated` on upgrade so
     existing automation does not break. Tasks referencing a library script run
     at the least-privileged mode of the two, and AI edit proposals may only
@@ -62,7 +62,7 @@ tag.
     variable names, which the agent enforces locally). Added
     `GET /api/scripts/{id}/signing-payload`, `PUT /api/scripts/{id}/signature`,
     and `DELETE /api/scripts/{id}/signature` (migration
-    `053_script_signatures.sql`), console UI for execution modes, check sandbox
+    `055_script_signatures.sql`), console UI for execution modes, check sandbox
     options, and offline script signing across all 9 locales, and documentation
     in [`docs/26-script-privilege-separation.md`](docs/26-script-privilege-separation.md).
   - **The endpoint policy also covers file transfer and, in `read_only`, patch
@@ -94,6 +94,16 @@ tag.
     installers carry `-policy-file` and `-script-signing-public-key` over from the
     existing service.
 
+- **End-user remote access approval, active session indicator, and chat branding.**
+  - Added a dedicated `devices.remote.approval` permission (granted only to the built-in `admin` role by default) and hierarchical tri-state remote desktop approval (`agent → department → site → client → false`, off by default), configurable from Clients & Sites (Client, Site, and Department 3-dots menus, plus bulk checkbox selection via `POST /api/devices/bulk/remote-approval`) and Device Detail (`PUT /api/{clients|sites|groups|devices}/{id}/remote-approval`). Setting a lower level (`site`, `department`, or `device`) to **Not required** explicitly disables approval for it even when a parent requires it. A restricted user cannot lift a requirement set above their scope, directly or by moving devices, and the console says how many devices stay exempt when a higher level is set to **Required**.
+  - Added human-reviewed AI/MCP proposals (`propose_remote_approval`, migration `053_remote_approval_proposals.sql`) that store pending changes (`GET/POST /api/remote-approval-proposals/{id}/{approve|reject}`) reviewed in **Clients & Sites** and **Devices** — never auto-approved and never covered by AI/MCP autonomy.
+  - Approval-gated native desktop sessions fail closed when no interactive user is signed in (`no_user`) or when the endpoint runs an agent `< 0.15.0` or sidecar `< 0.20.0`, block all capture/clipboard/file/input traffic until the local user clicks **Allow** (10-minute countdown with automatic denial and English timeout message when unanswered), prevent guests from joining while approval is pending, and record tamper-proof `remote.consent` entries from `/ws/agent` (migration `052_remote_approval_and_branding.sql`).
+  - Added a subtle, click-through top-center dark pill (`Remote session active`) on Windows, macOS, and Linux during active native technician desktop sessions, visible both locally and in the technician's stream.
+  - An approval lasts while the person who gave it has the screen. On Windows, macOS, and Linux, the session ends when they sign out, lock the screen, or another user takes it, and the next person is asked for their own approval.
+  - In sessions that required approval, the pill has an **End session** button. It ends the technician's session and those of the guests they let in, the console says the user ended it and does not reconnect by itself, and the audit log records `remote.ended_by_user`. **Lock input** is not available in these sessions, so the technician cannot keep the person from pressing it. **Ctrl+Alt+Delete** is not available in them on Windows.
+  - Added global Admin settings under **Configuration → Remote access → Native** to display the technician's account username in the remote session chat (`remote.show_technician_name`) and upload a custom company PNG/JPEG logo (`PUT/GET/DELETE /api/config/remote-logo`, normalized to a PNG up to 400×96, twice the 200×48 it is shown at, so it stays sharp on high-DPI screens, and cached by SHA-256 outside the macOS `.app` bundle, falling back to OpenRMM default). An optional company name (`remote.company_name`) appears next to the logo.
+  - The chat and approval windows on Windows, macOS, and Linux show the company logo, and the company name when set, on a light background. When neither is configured, both show the OpenRMM mark and name. The approval window shows the request, a countdown, and **Allow** and **Deny** buttons. Escape denies the request. Enter never approves it.
+  - Chat opens at the bottom right without taking focus. Messages show the sender and time, and session notices appear separately. The chat says when a guest joins the session, once the server reports the guest connected. Windows follows display scaling. Linux uses anti-aliased text on TrueColor displays and wraps messages to fit the window.
 - **The macOS agents are signed as `io.openrmm.agent`, so an MDM can grant them
   Full Disk Access.** Go's linker left the Intel agent unsigned and signed the
   Apple Silicon one ad hoc as `a.out`, an identifier every Go binary shares.
@@ -148,7 +158,7 @@ tag.
   it is approved; and a script a task or check still runs cannot be deleted
   (409, naming them). A script check cannot use a script that declares script
   variables, since a check sends none to the device. **On upgrade, migration
-  `054` turns every task and script check that carried code of its own into a
+  `056` turns every task and script check that carried code of its own into a
   library script** (categories *Converted from tasks* and *Converted from
   checks*): same shell, code, execution mode and review state, nothing released
   for the AI, one audit entry each, so existing automation keeps running. The
@@ -178,6 +188,14 @@ tag.
 
 ### Fixed
 
+- **The Windows remote chat opens after the user approves the session.** On some
+  sessions Windows refused to register its window, because it reused a brush
+  that Windows had deleted along with the approval window. The chat also opens
+  again when its window is lost, and a new message brings it over other
+  always-on-top windows, without taking the keyboard focus. The remote session
+  log says why when it cannot open.
+- **The Windows remote chat shows every message exactly as it was typed.** A
+  message or a guest name written as RTF could show as formatted text.
 - **Notifications have a solid background.** They asked for a translucent fill
   that the build leaves out, so a notification was see-through over the page
   behind it. They now use the solid fill of menus and tooltips
@@ -233,11 +251,11 @@ tag.
 
 ### Upgrade notes
 
-- Runs migrations `052_execution_mode`, `053_script_signatures` and
-  `054_library_only_scripts`. Existing scripts, tasks, and script checks remain
+- Runs migrations `054_execution_mode`, `055_script_signatures` and
+  `056_library_only_scripts`. Existing scripts, tasks, and script checks remain
   `elevated`.
 - Tasks and script checks that carried their own code now run a library script
-  made from it (migration `054`), so nothing stops. Find them in the categories
+  made from it (migration `056`), so nothing stops. Find them in the categories
   *Converted from tasks* and *Converted from checks*. They are hidden from users
   restricted to a scope of clients until you show them (script editor, *Who sees
   this script*); read each one for passwords or keys before you do. API clients

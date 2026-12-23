@@ -14,6 +14,17 @@ const AUTH_KEY = 'rmm-ai-auth';
 const AuthCtx = cCtx(null);
 function useAuth() { return uC(AuthCtx); }
 
+const { SIGNED_OUT_KEY } = window.SessionShare;
+// An invitation link (/join#<token>) is opened by a guest, who has no account.
+const GUEST_PAGE = /\/join\/?$/.test(location.pathname);
+// Lets a new tab use the sign-in of one already open. The guest page neither
+// asks for a session nor hands one out.
+const sessionShare = GUEST_PAGE ? null : window.SessionShare.create({
+  scope: api.API_BASE,
+  current: () => api.currentSession(),
+  onSignOut: (token) => { if (api.dropSession(token)) sessionStorage.setItem(SIGNED_OUT_KEY, '1'); },
+});
+
 /* -------------------------------- Login ----------------------------------- */
 // People sign in as themselves: a password (with its second factor) or SSO.
 // There is no "paste a token" mode. It used to take RMM_ADMIN_TOKEN or any API
@@ -532,9 +543,10 @@ function Shell() {
 }
 
 /* --------------------------------- Root ----------------------------------- */
-// Restore a tab's own session, or redeem a handoff bound by the server to
-// this browser. A token received from a URL is never a login credential.
-async function restoreConsoleAuth(transport, browser, authKey) {
+// Restore a tab's own session, redeem a handoff bound by the server to this
+// browser, or take over the sign-in of another tab. A token received from a URL
+// is never a login credential.
+async function restoreConsoleAuth(transport, browser, authKey, share) {
   const { location, history, sessionStorage } = browser;
   const hash = new URLSearchParams((location.hash || '').replace(/^#/, ''));
   const code = hash.get('sso_code');
@@ -550,8 +562,18 @@ async function restoreConsoleAuth(transport, browser, authKey) {
   }
   try {
     const a = JSON.parse(sessionStorage.getItem(authKey) || 'null');
-    return a?.token ? await transport.loginWithToken(a.token) : null;
-  } catch (e) { return null; }
+    if (a?.token) return await transport.loginWithToken(a.token);
+  } catch (e) { /* No longer valid: another tab may hold one that is. */ }
+  // Signing in is up to the person here: a refused single sign-on has its
+  // reason to show, a password reset or e-mail link is not a sign-in, and a tab
+  // that was signed out stays that way until someone signs in on it.
+  const params = new URLSearchParams(location.search);
+  if (!share || hash.has('sso_error') || params.has('reset') || params.has('verify-email') || sessionStorage.getItem(SIGNED_OUT_KEY)) return null;
+  for (const token of await share.ask()) {
+    // The server decides: it is asked who this is before anything opens.
+    try { return await transport.loginWithToken(token); } catch (e) { /* Try the next one. */ }
+  }
+  return null;
 }
 
 function App() {
@@ -562,9 +584,8 @@ function App() {
   // Standalone native-remote tab: ?dev=<id>&host=<name>&os=<os> renders just the
   // viewer, which brokers its own session and auto-reconnects (auth via sessionStorage).
   const params = new URLSearchParams(location.search);
-  // An invitation link (/join#<token>) is opened by someone with no account:
-  // no sign-in and no console, only the guest page (screens-devices.jsx).
-  if (/\/join\/?$/.test(location.pathname)) {
+  // No sign-in and no console for a guest, only their page (screens-devices.jsx).
+  if (GUEST_PAGE) {
     const GJ = window.GuestJoinScreen;
     const guestCtx = { user: null, role: null, permissions: [], logout: () => {}, can: () => false };
     return <AuthCtx.Provider value={guestCtx}><ToastProvider><GJ /></ToastProvider></AuthCtx.Provider>;
@@ -604,10 +625,19 @@ function App() {
   }, []);
 
   uE(() => {
-    restoreConsoleAuth(api, window, AUTH_KEY).then(setAuth);
+    restoreConsoleAuth(api, window, AUTH_KEY, sessionShare).then(setAuth);
   }, []);
 
-  const logout = async () => { setAuth(undefined); await api.logout(); setAuth(null); };
+  uE(() => { if (auth) sessionStorage.removeItem(SIGNED_OUT_KEY); }, [!!auth]);
+
+  const logout = async () => {
+    const token = api.currentSession()?.token;
+    sessionStorage.setItem(SIGNED_OUT_KEY, '1');
+    setAuth(undefined);
+    await api.logout();
+    sessionShare?.signedOut(token);
+    setAuth(null);
+  };
 
   // A reset link wins over a live session: the person following it is proving
   // control of the mailbox precisely because they cannot get in the normal way,

@@ -183,6 +183,22 @@ The bearer session is kept in `sessionStorage`, not `localStorage`; non-secret U
 preferences still use `localStorage`. CSP reduces script injection exposure but
 does not make a bearer safe if same-origin script execution is compromised.
 
+A new console tab takes over the sign-in of one already open in the same browser
+profile, so a link opened from another system does not ask for the password and
+second factor again. The tabs talk over a `BroadcastChannel`, which only pages of
+the console's own origin can use, and nothing is written to disk. The new tab
+checks the session with the server before it opens anything. What follows from it:
+
+- The tabs share one server session. **Sign out** ends it in all of them at once,
+  and a tab that was signed out stays so until someone signs in on it.
+- Closing one tab no longer ends the access from that browser: the session lasts
+  while any of its tabs is open, or until it expires.
+- When tabs are signed in as different people, a new tab shows the sign-in page
+  instead of choosing one. To use a second account while signed in, use a private
+  window or another browser profile.
+- A script running on the console's origin could ask an open tab for its session.
+  The guest page (`/join`) neither asks for one nor hands one out.
+
 ## Credentials and relay
 
 - Device revocation immediately fences new control/relay attachment, disconnects

@@ -290,6 +290,15 @@ const api = {
   },
   async me() { return GET('/api/me'); },
   async logout() { try { await POST('/api/auth/logout'); } catch (e) {} finally { setSession(null); } },
+  currentSession() { return session; },
+  // Another tab signed this session out: forget it here too. A tab signed in
+  // on its own, or as someone else, holds another token and is left alone.
+  dropSession(token) {
+    if (!token || session?.token !== token) return false;
+    setSession(null);
+    window.dispatchEvent(new Event('rmm-auth-expired'));
+    return true;
+  },
   currentRole() { return session ? session.role : null; },
   permissions() { return Array.from(sessionPerms()); },
   can(key) { return canPermission(key); },

@@ -11,6 +11,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'd
 const types = { '.css': 'text/css', '.html': 'text/html', '.js': 'text/javascript', '.png': 'image/png', '.woff2': 'font/woff2' };
 const permissions = ['ai_chat.use', 'alerts.view', 'alerts.manage', 'jobs.view', 'jobs.create', 'jobs.manage', 'checks.view', 'checks.manage', 'tasks.view', 'tasks.manage', 'policies.view', 'policies.manage', 'scripts.view', 'scripts.manage', 'scripts.variables', 'patches.view', 'patches.manage', 'patches.policies.manage', 'devices.view', 'devices.manage', 'devices.delete', 'devices.remote', 'devices.files', 'devices.terminal', 'clients.view', 'clients.manage', 'reports.view', 'audit.view', 'settings.manage', 'enrollment.manage', 'api_tokens.manage', 'users.manage', 'roles.manage'];
 let routingBrowserMode = false;
+let tabSessions = null; // token -> user, while the tab sharing checks run
 const routingUsers = [{ id: 'routing-alice', username: 'Alice', email: 'alice@example.test' }, { id: 'routing-bob', username: 'Bob', email: 'bob@example.test' }];
 const routingSettings = { client: { mode: 'inherit', user_ids: [], version: 0 }, site: { mode: 'inherit', user_ids: [], version: 0 } };
 let routingConflict = true;
@@ -195,6 +196,17 @@ const server = createServer(async (req, res) => {
         if (raw) payload = JSON.parse(raw);
       }
       apiRequests.push({ method: req.method, pathname, token, payload });
+      if (tabSessions) {
+        if (pathname === '/api/auth/login' && req.method === 'POST') {
+          const issued = `tab-token-${apiRequests.length}`;
+          tabSessions.set(issued, { ...user, id: 'user-' + payload.username, username: payload.username });
+          return json(res, 200, { token: issued, user: tabSessions.get(issued), role: 'admin', permissions });
+        }
+        if (pathname === '/api/auth/method') return json(res, 200, { method: 'password' });
+        if (token && !tabSessions.has(token)) return json(res, 401, { error: 'session ended' });
+        if (pathname === '/api/auth/logout') { tabSessions.delete(token); return json(res, 200, {}); }
+        if (pathname === '/api/me') return json(res, 200, tabSessions.get(token));
+      }
       if (!token) return json(res, 401, { error: 'missing bearer token' });
       if (token === 'expire-token') return json(res, 401, { error: 'expired token' });
       const routingMatch = /^\/api\/(clients|sites)\/routing-(client|site)\/notification-routing(\/recipients)?$/.exec(pathname);
@@ -1706,6 +1718,115 @@ async function tailwindCompatBrowserFlow() {
   return true;
 }
 
+// Real tabs of one browser: a tab opened from outside (a ticket's link) uses the
+// sign-in of one already open, and signing out closes them together.
+async function runSharedSessionBrowserChecks(chrome) {
+  const port = await freePort();
+  const profile = await mkdtemp(path.join(os.tmpdir(), 'openrmm-smoke-'));
+  const child = spawn(chrome, ['--headless', '--no-sandbox', '--disable-gpu', '--lang=en-US', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore', env: chromeEnv });
+  const sockets = [];
+  const until = async (what, check) => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const value = await check();
+      if (value) return value;
+      await delay(50);
+    }
+    throw new Error('Shared session E2E timed out: ' + what);
+  };
+  const open = async (address) => {
+    const target = await (await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(baseURL + address)}`, { method: 'PUT' })).json();
+    const socket = new WebSocket(target.webSocketDebuggerUrl);
+    sockets.push(socket);
+    await new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
+    let commandId = 0;
+    const evaluate = (expression) => new Promise((resolve) => {
+      const id = ++commandId;
+      const answer = (raw) => {
+        const message = JSON.parse(raw.toString());
+        if (message.id !== id) return;
+        socket.off('message', answer);
+        // A page on its way out has no answer; the caller asks again.
+        resolve(message.result?.result?.value);
+      };
+      socket.on('message', answer);
+      socket.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }));
+    });
+    const shows = (text) => until(`${text} on ${address}`, () => evaluate(`document.body?.textContent.includes(${JSON.stringify(text)})`));
+    const fill = (selector, value) => evaluate(`(() => { const input = document.querySelector(${JSON.stringify(selector)}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    const submit = () => until('an enabled button', () => evaluate(`(() => { const button = document.querySelector('button[type="submit"]'); if (!button || button.disabled) return false; button.click(); return true; })()`));
+    return {
+      evaluate, shows,
+      signedOut: () => shows('Sign in to your instance'),
+      signedIn: (name) => shows('Fleet health at a glance').then(() => shows(name)),
+      async signIn(name) {
+        await this.signedOut();
+        await fill('input[autocomplete="username"]', name); await submit();
+        await until('the password field', () => evaluate(`!!document.querySelector('input[type="password"]')`));
+        await fill('input[type="password"]', 'example-password'); await submit();
+        await this.signedIn(name);
+      },
+      signOut: () => evaluate(`[...document.querySelectorAll('button')].find((button) => button.parentElement.textContent.trim() === 'Sign out').click()`),
+      async reload() {
+        await evaluate('window.beforeReload = true; location.reload()');
+        await until('the reload', () => evaluate(`!window.beforeReload && document.readyState === 'complete'`));
+      },
+    };
+  };
+  tabSessions = new Map();
+  try {
+    await until('Chrome DevTools', async () => { try { return (await fetch(`http://127.0.0.1:${port}/json/version`)).ok; } catch { return false; } });
+    const start = apiRequests.length;
+    const logins = () => apiRequests.slice(start).filter((request) => request.pathname === '/api/auth/login').length;
+
+    const first = await open('/');
+    await first.signIn('alice');
+    const second = await open('/');
+    await second.signedIn('alice');
+    assert.equal(logins(), 1, 'the second tab did not ask for the password');
+    assert.equal(await second.evaluate(`Object.values(localStorage).some((value) => value.includes('tab-token'))`), false, 'the session is not written to disk');
+
+    await first.signOut();
+    await first.signedOut();
+    await second.signedOut();
+    assert.equal(await second.evaluate(`sessionStorage.getItem('rmm-signed-out')`), '1', 'the other tab was told, not refused by the server later');
+    assert.equal(await second.evaluate(`sessionStorage.getItem('rmm-ai-auth')`), null);
+
+    // Signing in again does not bring back a tab that was signed out, only new ones.
+    await first.signIn('alice');
+    await second.reload();
+    await second.signedOut();
+    const third = await open('/');
+    await third.signedIn('alice');
+    assert.equal(logins(), 2);
+
+    // Two people in one browser: a new tab does not choose between them, and
+    // one signing out leaves the other alone.
+    await second.signIn('bob');
+    const fourth = await open('/');
+    await fourth.signedOut();
+    await first.signOut();
+    await third.signedOut();
+    await first.reload();
+    await first.signedOut();
+    await second.reload();
+    await second.signedIn('bob');
+
+    // A refused single sign-on shows its reason instead of another tab's account.
+    const refused = await open('/#sso_error=sso_denied');
+    await refused.signedOut();
+    assert.equal(await refused.evaluate(`sessionStorage.getItem('rmm-ai-auth')`), null);
+    const fifth = await open('/');
+    await fifth.signedIn('bob');
+    assert.equal(logins(), 3);
+  } finally {
+    tabSessions = null;
+    for (const socket of sockets) socket.close();
+    child.kill('SIGTERM');
+    await new Promise((resolve) => child.once('close', resolve));
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
 function assertBrowser(result, pattern) {
   assert.equal(result.code, 0, result.stderr);
   assert.match(result.stdout, pattern, result.stderr);
@@ -1748,6 +1869,7 @@ try {
     assertMobile(await runMobileChrome(chrome, baseURL + '/authenticated/?route=AI%20Chat'), /Start a conversation/);
 
     assertBrowser(await runChrome(chrome, baseURL + '/expired/'), /Sign in to your instance/);
+    await runSharedSessionBrowserChecks(chrome);
     const rules = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: alertRulesBrowserFlow });
     assertBrowser(rules, /data-alert-rules-e2e="passed"/);
     const created = apiRequests.find((r) => r.method === 'POST' && r.pathname === '/api/checks');

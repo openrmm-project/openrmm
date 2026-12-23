@@ -28,6 +28,7 @@ const sources = [
   'src/locales/ms.jsx',
   'src/icons.jsx',
   'src/mockapi.jsx',
+  'src/session-share.jsx',
   'src/remote-input.jsx',
   'src/remote-crypto.jsx',
   'src/remote-chat.jsx',

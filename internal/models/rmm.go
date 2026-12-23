@@ -319,7 +319,7 @@ type Script struct {
 	// of clients: it is not listed, opened, run or picked for a new task or
 	// check by them. The library is global, so this is how a script stays
 	// private to the unrestricted administrators; the scripts converted from
-	// inline task and check code start hidden (migration 056). It is changed
+	// inline task and check code start hidden (migration 057). It is changed
 	// only through its own endpoint, never by an edit of the script.
 	HiddenFromScoped bool `json:"hidden_from_scoped"`
 }

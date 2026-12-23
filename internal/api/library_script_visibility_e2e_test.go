@@ -16,7 +16,7 @@ import (
 
 // Runs in the PostgreSQL CI job. The library is global and tasks and checks are
 // not, so a script converted from a task's or check's own code starts hidden
-// from users restricted to a scope (migration 056, #349):
+// from users restricted to a scope (migration 057, #349):
 //   - it is not listed, opened, run, signed from or counted in a category for
 //     them, and its id answers 404 as if it did not exist;
 //   - the tasks and checks that already run it keep running and can be edited,

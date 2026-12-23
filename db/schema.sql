@@ -1718,7 +1718,14 @@ BEGIN
     END IF;
 END $$;
 
--- Migration 054: execution mode, the privilege tier a script runs in.
+-- Migration 054: pin AI chat conversations to the top of the sidebar, and mark
+-- the titles their owner typed so automatic naming leaves them alone.
+ALTER TABLE chat_sessions
+    ADD COLUMN IF NOT EXISTS pinned_at TIMESTAMPTZ;
+ALTER TABLE chat_sessions
+    ADD COLUMN IF NOT EXISTS title_custom BOOLEAN NOT NULL DEFAULT false;
+
+-- Migration 055: execution mode, the privilege tier a script runs in.
 ALTER TABLE scripts
     ADD COLUMN IF NOT EXISTS execution_mode TEXT NOT NULL DEFAULT 'elevated';
 ALTER TABLE scripts DROP CONSTRAINT IF EXISTS scripts_execution_mode_valid;
@@ -1750,7 +1757,7 @@ ALTER TABLE jobs ADD CONSTRAINT jobs_execution_mode_valid
 UPDATE checks SET execution_mode = 'sandboxed' WHERE type <> 'script' AND execution_mode <> 'sandboxed';
 UPDATE jobs SET execution_mode = 'sandboxed' WHERE type <> 'run_script' AND execution_mode <> 'sandboxed';
 
--- Migration 055: offline Ed25519 script signatures (issue #349 Phase 3).
+-- Migration 056: offline Ed25519 script signatures (issue #349 Phase 3).
 ALTER TABLE scripts
     ADD COLUMN IF NOT EXISTS signature   TEXT NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS signed_hash TEXT NOT NULL DEFAULT '',
@@ -1762,6 +1769,6 @@ ALTER TABLE jobs
     ADD COLUMN IF NOT EXISTS script_param_defs JSONB NOT NULL DEFAULT '[]',
     ADD COLUMN IF NOT EXISTS script_var_names  JSONB NOT NULL DEFAULT '[]';
 
--- Migration 056 adds script visibility for users restricted to a client scope.
+-- Migration 057 adds script visibility for users restricted to a client scope.
 ALTER TABLE scripts
     ADD COLUMN IF NOT EXISTS hidden_from_scoped BOOLEAN NOT NULL DEFAULT FALSE;

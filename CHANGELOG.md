@@ -13,7 +13,7 @@ tag.
   [#349](https://github.com/openrmm-project/openrmm/issues/349)).**
   - **Execution modes (`sandboxed` vs. `elevated`) and resource containment:**
     library scripts, scheduled tasks, script checks, and jobs carry an explicit
-    `execution_mode` (migrations `054_execution_mode.sql`). Newly created items
+    `execution_mode` (migrations `055_execution_mode.sql`). Newly created items
     default to `sandboxed`, while pre-0.15 rows stay `elevated` on upgrade so
     existing automation does not break. Tasks referencing a library script run
     at the least-privileged mode of the two, and AI edit proposals may only
@@ -62,7 +62,7 @@ tag.
     variable names, which the agent enforces locally). Added
     `GET /api/scripts/{id}/signing-payload`, `PUT /api/scripts/{id}/signature`,
     and `DELETE /api/scripts/{id}/signature` (migration
-    `055_script_signatures.sql`), console UI for execution modes, check sandbox
+    `056_script_signatures.sql`), console UI for execution modes, check sandbox
     options, and offline script signing across all 9 locales, and documentation
     in [`docs/26-script-privilege-separation.md`](docs/26-script-privilege-separation.md).
   - **The endpoint policy also covers file transfer and, in `read_only`, patch
@@ -131,6 +131,13 @@ tag.
   has no `codesign`, publishes the `.adhoc` name as a copy, so a build without a
   Mac still serves every Mac its update
   ([#402](https://github.com/openrmm-project/openrmm/pull/402)).
+- **Pin, rename or delete assistant conversations from the ⋮ menu.**
+  Chat opens the most recently pinned conversation, or the newest one if
+  none are pinned. A renamed conversation keeps its title. Creating and
+  renaming both accept titles of up to 120 characters. Owners can also
+  rename and pin conversations with `PATCH /api/chat/sessions/{id}`.
+  Migration 054 adds `chat_sessions.pinned_at` and `chat_sessions.title_custom`
+  ([#408](https://github.com/openrmm-project/openrmm/pull/408)).
 
 ### Changed
 
@@ -172,7 +179,7 @@ tag.
   variables, since a check sends none to the device, and neither a task nor a
   check can use one that declares parameters, since nobody is there to fill
   them in. **On upgrade, migration
-  `056` turns every task and script check that carried code of its own into a
+  `057` turns every task and script check that carried code of its own into a
   library script** (categories *Converted from tasks* and *Converted from
   checks*): same shell, code, execution mode and review state, nothing released
   for the AI, one audit entry each, so existing automation keeps running. The
@@ -265,11 +272,11 @@ tag.
 
 ### Upgrade notes
 
-- Runs migrations `054_execution_mode`, `055_script_signatures` and
-  `056_library_only_scripts`. Existing scripts, tasks, and script checks remain
+- Runs migrations `055_execution_mode`, `056_script_signatures` and
+  `057_library_only_scripts`. Existing scripts, tasks, and script checks remain
   `elevated`.
 - Tasks and script checks that carried their own code now run a library script
-  made from it (migration `056`), so nothing stops. Find them in the categories
+  made from it (migration `057`), so nothing stops. Find them in the categories
   *Converted from tasks* and *Converted from checks*. They are hidden from users
   restricted to a scope of clients until you show them (script editor, *Who sees
   this script*); read each one for passwords or keys before you do. API clients

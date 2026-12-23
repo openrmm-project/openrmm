@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -487,6 +488,7 @@ func (s *Server) Router() http.Handler {
 
 		r.With(s.requirePermission(models.PermAIChatUse)).Get("/chat/sessions", s.listChatSessions)
 		r.With(s.requirePermission(models.PermAIChatUse)).Post("/chat/sessions", s.createChatSession)
+		r.With(s.requirePermission(models.PermAIChatUse)).Patch("/chat/sessions/{id}", s.updateChatSession)
 		r.With(s.requirePermission(models.PermAIChatUse)).Get("/chat/sessions/{id}/messages", s.listChatMessages)
 		r.With(s.requirePermission(models.PermAIChatUse)).Delete("/chat/sessions/{id}", s.deleteChatSession)
 		r.With(s.requirePermission(models.PermAIChatUse)).Post("/chat/sessions/{id}/messages", s.postChatMessage)
@@ -2417,8 +2419,21 @@ func (s *Server) createChatSession(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Title string `json:"title"`
 	}
-	_ = decode(r, &in)
-	sess, err := s.store.CreateChatSession(r.Context(), in.Title, actorOf(r))
+	if err := decode(r, &in); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, "invalid chat session")
+		return
+	}
+	// New chats can start without a title. The first message names them.
+	title := strings.TrimSpace(in.Title)
+	if title != "" {
+		var err error
+		title, err = normalizeChatTitle(title)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	sess, err := s.store.CreateChatSession(r.Context(), title, actorOf(r))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -2451,6 +2466,57 @@ func (s *Server) listChatMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"messages": msgs})
+}
+
+const maxChatTitleLength = 120
+
+func normalizeChatTitle(raw string) (string, error) {
+	title := strings.TrimSpace(raw)
+	if title == "" {
+		return "", errors.New("title must not be empty")
+	}
+	// PostgreSQL text cannot hold a NUL, so the update would fail as a 500.
+	if strings.ContainsRune(title, 0) {
+		return "", errors.New("title must not contain a null character")
+	}
+	if len([]rune(title)) > maxChatTitleLength {
+		return "", fmt.Errorf("title must be at most %d characters", maxChatTitleLength)
+	}
+	return title, nil
+}
+
+func (s *Server) updateChatSession(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if !s.requireChatOwner(w, r, id) {
+		return
+	}
+	var in struct {
+		Title  *string `json:"title"`
+		Pinned *bool   `json:"pinned"`
+	}
+	if err := decode(r, &in); err != nil || (in.Title == nil && in.Pinned == nil) {
+		writeErr(w, http.StatusBadRequest, "title or pinned is required")
+		return
+	}
+	var title *string
+	if in.Title != nil {
+		normalized, err := normalizeChatTitle(*in.Title)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		title = &normalized
+	}
+	sess, err := s.store.UpdateChatSession(r.Context(), id, title, in.Pinned)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, "chat session not found")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, sess)
 }
 
 func (s *Server) deleteChatSession(w http.ResponseWriter, r *http.Request) {

@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// Runs in the PostgreSQL CI job. Migration 056 moves the code tasks and script
+// Runs in the PostgreSQL CI job. Migration 057 moves the code tasks and script
 // checks carried into the library (#349): what runs, in which shell and mode,
 // and whether a person had approved it all travel with it, the converted script
 // starts hidden from users restricted to a scope, nothing is released for the
@@ -24,7 +24,7 @@ func TestLibraryOnlyMigrationConvertsInlineCodePostgres(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	st := newMigrationTestStore(t, url)
-	if err := st.migrate(ctx, migrations[:55]); err != nil {
+	if err := st.migrate(ctx, migrations[:56]); err != nil {
 		t.Fatal(err)
 	}
 	exec := func(sql string, args ...any) {
@@ -176,7 +176,7 @@ func TestLibraryOnlyMigrationConvertsInlineCodePostgres(t *testing.T) {
 
 	// ---- The audit trail names every conversion, and nothing is converted twice ----
 	var n int
-	if err := st.pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action='script.convert' AND actor='system:migration-056'`).Scan(&n); err != nil || n != 8 {
+	if err := st.pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action='script.convert' AND actor='system:migration-057'`).Scan(&n); err != nil || n != 8 {
 		t.Fatalf("conversions audited = %d (%v), want 8", n, err)
 	}
 	var detail string

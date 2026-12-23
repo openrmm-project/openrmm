@@ -9,7 +9,7 @@ import (
 )
 
 // Runs in the PostgreSQL CI job. A script hidden from users restricted to a
-// scope (migration 056, #349) is hidden from the assistant acting for one too:
+// scope (migration 057, #349) is hidden from the assistant acting for one too:
 // it is not listed, not read, not offered as a pre-approved action and cannot
 // be named by a new task or check. For an unrestricted user nothing changes.
 func TestAssistantDoesNotSeeScriptsHiddenFromScopedUsersIntegration(t *testing.T) {

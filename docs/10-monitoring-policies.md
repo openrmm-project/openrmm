@@ -229,10 +229,10 @@ changes every task and check that runs it.
   them off or to pick another script.
 - `config` names its fields exactly as written here. `Script_ID` for `script_id`
   is a 400, because a person reviewing the check would not be shown the script.
-- **Upgrading.** Migration `056` converts every task and script check that
+- **Upgrading.** Migration `057` converts every task and script check that
   carries code of its own into a script of the library, so nothing stops
   running. The new script has the shell, the code and the execution mode the
-  task or check had (they stay `elevated`, as migration `054` left them), is
+  task or check had (they stay `elevated`, as migration `055` left them), is
   filed under the category *Converted from tasks* or *Converted from checks*, and
   the task or check now names it. The review state travels with it: what a
   person wrote or approved becomes a script that needs no review, and an AI
@@ -240,7 +240,7 @@ changes every task and check that runs it.
   is released for the AI to run on its own. What the scheduler ignored goes away:
   a task that named a library script and also kept old text of its own keeps the
   script, and text without a shell becomes a `bash` script. Each conversion is an audit entry
-  (`script.convert`, by `system:migration-056`) naming the task or check and the
+  (`script.convert`, by `system:migration-057`) naming the task or check and the
   script.
 - **Who reads a converted script.** The library is global, so anyone with
   `scripts.view` reads every script, while tasks and checks are visible only

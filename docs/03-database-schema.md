@@ -154,8 +154,8 @@ Units of work targeted at an agent.
 | shell | text | `bash`/`sh`/`powershell`/`cmd`/`python` |
 | script | text | source to run |
 | timeout_sec | int | maximum execution time in seconds (5–86400, default 600; migration 047) |
-| execution_mode | text | `sandboxed` or `elevated` (migration 054), fixed when the job is created. `NOT NULL`, with a `CHECK`; the column default is `elevated` so rows that predate it keep running as they did, while the server writes `sandboxed` when a caller names none ([26](26-script-privilege-separation.md)) |
-| script_signature, script_param_defs, script_var_names | text, jsonb, jsonb | the library script's offline Ed25519 signature and signed input declarations, snapshotted when the job is created so an endpoint with a local signing policy can verify it without trusting the server (migration 055) |
+| execution_mode | text | `sandboxed` or `elevated` (migration 055), fixed when the job is created. `NOT NULL`, with a `CHECK`; the column default is `elevated` so rows that predate it keep running as they did, while the server writes `sandboxed` when a caller names none ([26](26-script-privilege-separation.md)) |
+| script_signature, script_param_defs, script_var_names | text, jsonb, jsonb | the library script's offline Ed25519 signature and signed input declarations, snapshotted when the job is created so an endpoint with a local signing policy can verify it without trusting the server (migration 056) |
 | status | text | `awaiting_approval`→`pending`→`sent`→`running`→`completed`/`failed`, or `rejected` |
 | requires_approval | bool | true for AI proposals |
 | created_by | text | actor (`admin`, `api`, `ai:<actor>`, `mcp:<actor>`) |
@@ -227,9 +227,12 @@ offset drifts while entries arrive at the top. See
 
 ### `chat_sessions` / `chat_messages`
 Conversations with the AI. `chat_sessions.created_by` owns the session (private
-to its creator). `chat_messages` stores `role`, `content`, `tool_calls` (jsonb),
-`tool_call_id`, `name` — mirroring the OpenAI-compatible schema so history can be
-replayed to the model verbatim.
+to its creator). Migration 054 adds `pinned_at` (nullable timestamp), which pins a
+conversation to the top of its owner's sidebar, and `title_custom` (boolean), set
+when the owner renames it so that messages no longer name it automatically.
+`chat_messages` stores `role`, `content`, `tool_calls` (jsonb), `tool_call_id`,
+`name` — mirroring the OpenAI-compatible schema so history can be replayed to the
+model verbatim.
 
 ### `clients` / `sites`
 The org hierarchy. `clients` (id, name, created_at) is a customer/organization;
@@ -253,18 +256,18 @@ cannot run, be scheduled or be released. `script_variables` carries the same
 three columns with the same meaning ([25](25-script-variables.md#ai-chat-and-mcp)).
 `variables` (jsonb, migration 029) lists the script variable names the script
 may receive; a name it does not list is never sent to it.
-`execution_mode` (`sandboxed`/`elevated`, migration 054) is the privilege tier it
+`execution_mode` (`sandboxed`/`elevated`, migration 055) is the privilege tier it
 runs in. It is part of the hash a release for the AI is bound to when it is
 `sandboxed`, so changing the mode in either direction withdraws the release.
-`signature`, `signed_hash`, `signed_by` and `signed_at` (migration 055) hold an
+`signature`, `signed_hash`, `signed_by` and `signed_at` (migration 056) hold an
 offline Ed25519 signature made with `rmm-sign`, bound to the content hash it was
 made over; an edit clears them ([26](26-script-privilege-separation.md)).
-`hidden_from_scoped` (bool, migration 056) keeps a script away from users
+`hidden_from_scoped` (bool, migration 057) keeps a script away from users
 restricted to a scope of clients: they do not list, open, run or pick it. The
 scripts converted from a task's or check's own code start hidden, because the
 library is global and those tasks and checks were not; only
 `PUT /api/scripts/{id}/visibility` changes it, never an edit of the script.
-Migration 056 also converted every task and script check that carried its own
+Migration 057 also converted every task and script check that carried its own
 code into a script of the library ([10](10-monitoring-policies.md#scheduled-tasks)).
 
 ### `script_variables` / `script_variable_values`
@@ -334,7 +337,7 @@ is its rows in `check_attachments` (below).
 | hysteresis | double | band a recovering value must clear the threshold by (0–100, default 2) |
 | cooldown_sec | int | quiet period before the same condition may raise again (default 300) |
 | timeout_sec | int | how long the agent may run the check (5–86400, default 180). The server deadline is this plus 30 seconds |
-| execution_mode | text | `sandboxed` or `elevated` (migration 054); only a `script` check can be `elevated`, every other type is always `sandboxed` |
+| execution_mode | text | `sandboxed` or `elevated` (migration 055); only a `script` check can be `elevated`, every other type is always `sandboxed` |
 | timeout_policy | text | `count` (default) or `ignore`. `count` records one failure; `ignore` does not move the streak |
 | created_at | timestamptz | |
 
@@ -405,7 +408,7 @@ Scheduled automation. Like checks, it applies through its rows in
 | run_at_minutes | int[] | for `weekly`: times of day, minutes since midnight in `timezone` |
 | timezone | text | IANA zone the times of day are in, daylight saving included; default `UTC` (migration 025) |
 | timeout_sec | int | maximum execution time in seconds for each job this task creates (5–86400, default 600; migration 047) |
-| execution_mode | text | `sandboxed` or `elevated` (migration 054). A task that runs a library script runs the less privileged of its own mode and the script's |
+| execution_mode | text | `sandboxed` or `elevated` (migration 055). A task that runs a library script runs the less privileged of its own mode and the script's |
 | trigger_on_warning | bool | `on_check_failure`: also run when a check reaches warning (default false; migration 051) |
 | trigger_cooldown_sec | int | `on_check_failure`: least time between two runs for the same check and device (60–86400, default 900) |
 | trigger_max_runs | int | `on_check_failure`: most runs for the same check and device in 24 hours (1–100, default 3) |

@@ -220,7 +220,7 @@ func TestScriptAwaitingReview(t *testing.T) {
 	}
 }
 
-// A script hidden from users restricted to a scope (migration 056) is, for them,
+// A script hidden from users restricted to a scope (migration 057) is, for them,
 // a script that does not exist: not in a listing, not opened, not nameable by a
 // new task or check. The one thing they keep is the script a task or check of
 // theirs already runs.

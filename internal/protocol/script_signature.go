@@ -253,7 +253,9 @@ func ValidateSignedRunInputs(p ScriptSignaturePayload, params map[string]string,
 		}
 	}
 	for _, name := range p.Variables {
-		if _, ok := vars[name]; !ok {
+		if value, ok := vars[name]; !ok || value == "" {
+			// The server refuses an empty value too: to most scripts it is the same
+			// as none.
 			return fmt.Errorf("missing variable %q for signed script", name)
 		}
 	}

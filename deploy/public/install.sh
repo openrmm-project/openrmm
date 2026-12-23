@@ -456,9 +456,21 @@ service_option() {
 # they live only in its definition, which this installer replaces: it reads them
 # first and writes them back. Dropping them without a word would leave the
 # endpoint accepting what its administrator had refused.
+#
+# Given as environment variables in that same definition they would be lost too.
+# This installer writes no variables, so it asks for the option instead.
 KEPT_OPTIONS=(); KEPT_OPTION_COUNT=0
 keep_local_policy_options() {
   detect_service_config || return 0
+  for pair in RMM_POLICY_FILE:-policy-file RMM_SCRIPT_SIGNING_PUBLIC_KEY:-script-signing-public-key; do
+    name="${pair%%:*}"; flag="${pair#*:}"
+    grep -q -w -e "$name" "$SERVICE_PATH" || continue
+    echo "error: the installed service sets the variable $name in its definition,"
+    echo "       $SERVICE_PATH, which this installer replaces. Nothing was changed. Give the"
+    echo "       service the option $flag instead (on systemd, a drop-in made with"
+    echo "       \"systemctl edit\" is kept as well), then run this command again."
+    exit 1
+  done
   for flag in -policy-file -script-signing-public-key; do
     grep -q -e "$flag" "$SERVICE_PATH" || continue
     value="$(service_option "$flag")"

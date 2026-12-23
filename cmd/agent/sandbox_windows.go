@@ -69,7 +69,7 @@ func newJobSandboxSID() (*windows.SID, error) {
 
 // runSandboxReap is a Unix entrypoint too: on Windows the Job Object ends the
 // whole run.
-func runSandboxReap(string) { runSandboxExec() }
+func runSandboxReap(string, string) { runSandboxExec() }
 
 // windowsSandboxBase returns the directory the per-job directories are created
 // in, preparing it first.
@@ -162,23 +162,41 @@ func prepareSandboxFolder(dir string, sd *windows.SECURITY_DESCRIPTOR, currentUs
 	}
 }
 
-// moveAside renames a folder whose permissions may shut the agent out. The
-// restore privilege, which SYSTEM and administrators hold, passes over them. It
-// is turned on for this thread and this call alone. Without it the rename is
-// still tried.
+// moveAside renames a folder whose permissions may shut the agent out.
 func moveAside(from, to string) error {
+	return overFilePermissions(func() error { return os.Rename(from, to) })
+}
+
+// removeSandboxDir deletes the directory of a finished run. A script can create
+// a folder in it that shuts the agent out, which must not keep it on the disk.
+func removeSandboxDir(dir string) {
+	if os.RemoveAll(dir) == nil {
+		return
+	}
+	if err := overFilePermissions(func() error { return os.RemoveAll(dir) }); err != nil {
+		log.Printf("cannot remove the directory of a sandboxed run: %v", err)
+	}
+}
+
+// overFilePermissions runs do with the backup and restore privileges, which
+// SYSTEM and administrators hold and which pass over the permissions of files.
+// They are turned on for this thread and this call alone. Without them do still
+// runs.
+func overFilePermissions(do func() error) error {
 	runtime.LockOSThread()
 	if err := windows.ImpersonateSelf(windows.SecurityImpersonation); err != nil {
 		runtime.UnlockOSThread()
-		return os.Rename(from, to)
+		return do()
 	}
+	enableThreadPrivilege("SeBackupPrivilege")
 	enableThreadPrivilege("SeRestorePrivilege")
-	err := os.Rename(from, to)
-	if windows.RevertToSelf() == nil {
-		runtime.UnlockOSThread()
+	err := do()
+	if revertErr := windows.RevertToSelf(); revertErr != nil {
+		// The thread stays locked, and ends with the goroutine, rather than serve
+		// another one with privileges it did not ask for. The caller stops too.
+		return fmt.Errorf("RevertToSelf: %w", revertErr)
 	}
-	// Otherwise the thread stays locked, and ends with the goroutine, rather
-	// than serve another one with a privilege it did not ask for.
+	runtime.UnlockOSThread()
 	return err
 }
 
@@ -239,11 +257,17 @@ func claimSandboxFolder(dir string, sd *windows.SECURITY_DESCRIPTOR, currentUser
 	return nil
 }
 
+// sandboxDirRights is what a run may do in its own directory: everything but
+// change permissions and owners, which would let it shut the agent out of what
+// the agent has to delete. It is FILE_ALL_ACCESS without WRITE_DAC and
+// WRITE_OWNER.
+const sandboxDirRights = "0x1301ff"
+
 // lockWindowsSandboxDir sets a protected DACL granting full control only to
-// SYSTEM, Administrators, the current process user, and this job's unique SID,
-// together with a Low Integrity mandatory label so the Low Integrity worker
-// can write inside its isolated temp directory while remaining blocked from
-// modifying Medium/High/System objects anywhere else.
+// SYSTEM, Administrators and the current process user, and sandboxDirRights to
+// this job's unique SID, together with a Low Integrity mandatory label so the
+// Low Integrity worker can write inside its isolated temp directory while
+// remaining blocked from modifying Medium/High/System objects anywhere else.
 func lockWindowsSandboxDir(dir, currentUserSID, jobSID string) error {
 	var aces strings.Builder
 	aces.WriteString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;RC;;;OW)") // OW: as in ownerKeepsNoRights
@@ -252,7 +276,7 @@ func lockWindowsSandboxDir(dir, currentUserSID, jobSID string) error {
 		aces.WriteString(currentUserSID)
 		aces.WriteString(")")
 	}
-	aces.WriteString("(A;OICI;FA;;;")
+	aces.WriteString("(A;OICI;" + sandboxDirRights + ";;;")
 	aces.WriteString(jobSID)
 	aces.WriteString(")S:(ML;OICI;NW;;;LW)")
 
@@ -284,9 +308,9 @@ func lockWindowsSandboxDir(dir, currentUserSID, jobSID string) error {
 //   - has no privileges (DISABLE_MAX_PRIVILEGE);
 //   - has the well-known administrative group SIDs disabled;
 //   - carries restricting SIDs (Everyone, BUILTIN\Users, Authenticated Users,
-//     RESTRICTED, optional LogonSessionId, and the per-job SID) WITHOUT SYSTEM
-//     or Administrators so dual AccessCheck denies statedir reads/writes and
-//     system-directory writes whoever the agent runs as;
+//     RESTRICTED, sandboxRunsSIDText, optional LogonSessionId, and the per-job
+//     SID) WITHOUT SYSTEM or Administrators so dual AccessCheck denies statedir
+//     reads/writes and system-directory writes whoever the agent runs as;
 //   - is Low Integrity (S-1-16-4096) for OS-wide No-Write-Up enforcement;
 //   - has a TokenDefaultDacl that lets the child open what it creates, its own
 //     process included, and another sandboxed run not.
@@ -370,14 +394,23 @@ func sandboxBaseToken(jobSID *windows.SID) (windows.Token, error) {
 	return token, nil
 }
 
+// sandboxRunsSIDText names the sandboxed runs of the installed agent, all of
+// them and nothing else: its numbers are random and belong to no computer or
+// domain. What every run needs and nobody else should have is opened to it, and
+// that is the agent's window station and desktop alone.
+const sandboxRunsSIDText = "S-1-5-21-3372018837-1650249373-2796481025-349"
+
 // localServiceToken signs in Local Service with the groups a run needs besides
-// its own: a logon SID, LOCAL, RESTRICTED and the per-job SID.
+// its own: a logon SID, LOCAL, sandboxRunsSIDText and the per-job SID.
 //
 // An access check on a restricted token is made twice, with the token's own
-// SIDs and with its restricting SIDs, and both must pass. The per-job SID and
-// RESTRICTED are restricting SIDs of the run (restrictSandboxToken), so as
-// groups too they pass both: what is opened to one of them is open to the run,
-// and nothing has to be opened to Local Service, which other services use.
+// SIDs and with its restricting SIDs, and both must pass. The last two are
+// restricting SIDs of the run as well (restrictSandboxToken), so they pass both:
+// what is opened to one of them is open to the run, and nothing has to be opened
+// to Local Service, which other services use.
+//
+// RESTRICTED is a restricting SID only. Other programs' sandboxes open their own
+// processes to it, so as a group it would open those to a run.
 func localServiceToken(jobSID *windows.SID) (windows.Token, error) {
 	logonSID, err := newLogonSID()
 	if err != nil {
@@ -387,7 +420,7 @@ func localServiceToken(jobSID *windows.SID) (windows.Token, error) {
 	if err != nil {
 		return 0, err
 	}
-	restrictedCode, err := windows.CreateWellKnownSid(windows.WinRestrictedCodeSid)
+	allRuns, err := windows.StringToSid(sandboxRunsSIDText)
 	if err != nil {
 		return 0, err
 	}
@@ -398,7 +431,7 @@ func localServiceToken(jobSID *windows.SID) (windows.Token, error) {
 	}{count: 4, groups: [4]windows.SIDAndAttributes{
 		{Sid: logonSID, Attributes: enabled | windows.SE_GROUP_LOGON_ID},
 		{Sid: local, Attributes: enabled},
-		{Sid: restrictedCode, Attributes: enabled},
+		{Sid: allRuns, Attributes: enabled},
 		{Sid: jobSID, Attributes: enabled},
 	}}
 	if err := procLogonUserExExW.Find(); err != nil {
@@ -471,7 +504,27 @@ func ownLogonSession(token windows.Token) (windows.Token, error) {
 	return own, nil
 }
 
-// checkSandboxIdentity refuses a base token whose user is not Local Service or
+// localServiceSession is the logon session of every Local Service program
+// (LOCALSERVICE_LUID).
+var localServiceSession = windows.LUID{LowPart: 0x3e5}
+
+// logonSessionOf returns the logon session a token belongs to
+// (TOKEN_STATISTICS.AuthenticationId).
+func logonSessionOf(token windows.Token) (windows.LUID, error) {
+	var stats struct {
+		TokenID, AuthenticationID windows.LUID
+		Rest                      [40]byte
+	}
+	var n uint32
+	if err := windows.GetTokenInformation(token, windows.TokenStatistics,
+		(*byte)(unsafe.Pointer(&stats)), uint32(unsafe.Sizeof(stats)), &n); err != nil {
+		return windows.LUID{}, fmt.Errorf("read the logon session: %w", err)
+	}
+	return stats.AuthenticationID, nil
+}
+
+// checkSandboxIdentity refuses a base token whose user is not Local Service,
+// whose logon session is the agent's or the one Local Service programs share, or
 // that lacks the per-job SID among its groups.
 func checkSandboxIdentity(token windows.Token, jobSID *windows.SID) error {
 	tu, err := token.GetTokenUser()
@@ -480,6 +533,17 @@ func checkSandboxIdentity(token windows.Token, jobSID *windows.SID) error {
 	}
 	if !tu.User.Sid.IsWellKnown(windows.WinLocalServiceSid) {
 		return fmt.Errorf("the run's user is %s: %w", tu.User.Sid, errSandboxIdentityUnexpected)
+	}
+	session, err := logonSessionOf(token)
+	if err != nil {
+		return err
+	}
+	agent, err := logonSessionOf(windows.GetCurrentProcessToken())
+	if err != nil {
+		return err
+	}
+	if session == agent || session == localServiceSession {
+		return fmt.Errorf("the run's logon session is not its own: %w", errSandboxIdentityUnexpected)
 	}
 	groups, err := token.GetTokenGroups()
 	if err != nil {
@@ -509,7 +573,6 @@ func restrictSandboxToken(cur windows.Token, agentSID string, jobSID *windows.SI
 		windows.WinBuiltinBackupOperatorsSid,
 		windows.WinBuiltinAccountOperatorsSid,
 		windows.WinBuiltinSystemOperatorsSid,
-		windows.WinAccountEnterpriseAdminsSid,
 	} {
 		if sid, err := windows.CreateWellKnownSid(wk); err == nil {
 			disable = append(disable, windows.SIDAndAttributes{Sid: sid})
@@ -529,6 +592,11 @@ func restrictSandboxToken(cur windows.Token, agentSID string, jobSID *windows.SI
 		}
 		restrict = append(restrict, windows.SIDAndAttributes{Sid: sid})
 	}
+	allRuns, err := windows.StringToSid(sandboxRunsSIDText)
+	if err != nil {
+		return 0, fmt.Errorf("StringToSid(sandboxed runs): %w", err)
+	}
+	restrict = append(restrict, windows.SIDAndAttributes{Sid: allRuns})
 	if groups, err := cur.GetTokenGroups(); err == nil {
 		for _, g := range groups.AllGroups() {
 			if g.Attributes&windows.SE_GROUP_LOGON_ID != 0 && g.Sid != nil {
@@ -584,8 +652,8 @@ func restrictSandboxToken(cur windows.Token, agentSID string, jobSID *windows.SI
 	runtime.KeepAlive(lowSID)
 
 	// What the run creates (its process, its threads, their tokens) is opened
-	// to the per-job SID, not to RESTRICTED: every sandboxed run carries
-	// RESTRICTED, and one run could then open another's process.
+	// to the per-job SID, not to one that every sandboxed run carries: one run
+	// could then open another's process.
 	var daclText strings.Builder
 	daclText.WriteString("D:(A;;GA;;;SY)(A;;GA;;;BA)" + ownerKeepsNoRights)
 	if !strings.EqualFold(agentSID, "S-1-5-18") && !strings.EqualFold(agentSID, "S-1-5-32-544") {
@@ -690,7 +758,7 @@ func prepareSandboxedRun(ctx context.Context, spec scriptSpec) (*preparedScript,
 	}
 	cleanupAll := func() {
 		token.Close()
-		_ = os.RemoveAll(jobDir)
+		removeSandboxDir(jobDir)
 	}
 	if err := lockWindowsSandboxDir(jobDir, currentUserSID, jobSID.String()); err != nil {
 		cleanupAll()

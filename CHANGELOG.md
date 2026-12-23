@@ -92,7 +92,9 @@ tag.
     stays on, under every execution policy.
   - **Reinstalling the agent keeps the endpoint's own policy options.** Both
     installers carry `-policy-file` and `-script-signing-public-key` over from the
-    existing service.
+    existing service, and stop before changing anything when the service sets
+    `RMM_POLICY_FILE` or `RMM_SCRIPT_SIGNING_PUBLIC_KEY` as a variable, which
+    they cannot carry over.
 
 - **End-user remote access approval, active session indicator, and chat branding.**
   - Added a dedicated `devices.remote.approval` permission (granted only to the built-in `admin` role by default) and hierarchical tri-state remote desktop approval (`agent → department → site → client → false`, off by default), configurable from Clients & Sites (Client, Site, and Department 3-dots menus, plus bulk checkbox selection via `POST /api/devices/bulk/remote-approval`) and Device Detail (`PUT /api/{clients|sites|groups|devices}/{id}/remote-approval`). Setting a lower level (`site`, `department`, or `device`) to **Not required** explicitly disables approval for it even when a parent requires it. A restricted user cannot lift a requirement set above their scope, directly or by moving devices, and the console says how many devices stay exempt when a higher level is set to **Required**.
@@ -142,6 +144,8 @@ tag.
   the device connects later.
 - **Activating a policy that runs library scripts also takes `scripts.view`**, as
   the review shows their code.
+- **Installing patches on Debian and Ubuntu never removes a package.** The agent
+  passes `--no-remove` to apt and takes only exact names of installed packages.
 - **Tasks and script checks run library scripts only
   ([#349](https://github.com/openrmm-project/openrmm/issues/349)).** A task
   names its script with `script_id` and a script check with

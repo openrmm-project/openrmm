@@ -304,3 +304,14 @@ func TestScriptSigningRoundTripAndRejection(t *testing.T) {
 		t.Errorf("tampered script verified")
 	}
 }
+
+// A signature over the first part of a script says nothing about the script, so
+// an input that does not fit is refused, not cut.
+func TestReadScriptPayloadRefusesWhatItCannotReadWhole(t *testing.T) {
+	if raw, err := readScriptPayload(strings.NewReader(strings.Repeat("x", maxScriptPayload))); err != nil || len(raw) != maxScriptPayload {
+		t.Fatalf("control: %d bytes, %v", len(raw), err)
+	}
+	if _, err := readScriptPayload(strings.NewReader(strings.Repeat("x", maxScriptPayload+1))); err == nil {
+		t.Fatal("an input over the limit was cut without a word")
+	}
+}

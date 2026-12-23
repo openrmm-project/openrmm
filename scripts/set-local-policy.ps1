@@ -25,7 +25,8 @@
   on machines that already have the agent and on machines that do not yet: the
   agent directory is created with the same restrictive permissions the installer
   uses. It refuses to write into an existing directory that is a link, that
-  someone other than SYSTEM and Administrators owns, or that they can write to.
+  someone other than SYSTEM and Administrators owns, or that they can write to,
+  or below a directory they could swap for another.
   Run elevated. Idempotent: running it again with the same arguments leaves the
   same file. Use -Remove to delete the file (the agent returns to `full`).
 
@@ -96,6 +97,13 @@ $WriteRights = 0x10000000 -bor 0x40000000 -bor [int](
     [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
     [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
     [Security.AccessControl.FileSystemRights]::TakeOwnership)
+# On a directory further up: what lets somebody put another directory in the
+# place of one on the way. Users may add folders to ProgramData, which does not.
+$SwapRights = 0x10000000 -bor [int](
+    [Security.AccessControl.FileSystemRights]::Delete -bor
+    [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+    [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+    [Security.AccessControl.FileSystemRights]::TakeOwnership)
 
 # Public keys the agent accepts: 32 bytes as base64, or 64 hex digits.
 function Test-PublicKey([string]$Key) {
@@ -137,7 +145,7 @@ function Set-PolicyAcl {
 
 # $null when the agent would accept it, otherwise what it would object to.
 function Get-PolicyProblem {
-    param([string]$Target)
+    param([string]$Target, [int]$Rights = $WriteRights)
     if ((Get-Item -LiteralPath $Target -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
         return 'a link'
     }
@@ -149,12 +157,41 @@ function Get-PolicyProblem {
         if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
         # About what is created below it, not about the directory itself.
         if ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
-        if (([int]$rule.FileSystemRights -band $WriteRights) -eq 0) { continue }
+        if (([int]$rule.FileSystemRights -band $Rights) -eq 0) { continue }
         if ($TrustedSids -notcontains $rule.IdentityReference.Value) {
             return "writable by $($rule.IdentityReference.Value)"
         }
     }
     return $null
+}
+
+# The first directory above $Target that somebody else could swap, or $null.
+function Get-ParentProblem {
+    param([string]$Target)
+    for ($up = Split-Path -Parent $Target; $up; $up = Split-Path -Parent $up) {
+        $rights = $SwapRights
+        # The root of a volume cannot be deleted, whoever may.
+        if (-not (Split-Path -Parent $up)) {
+            $rights = $rights -band -bnot [int][Security.AccessControl.FileSystemRights]::Delete
+        }
+        # Not there yet: it is created with the permissions of the last one.
+        if (-not (Test-Path -LiteralPath $up)) { continue }
+        $problem = Get-PolicyProblem -Target $up -Rights $rights
+        if ($problem) { return "$up is $problem" }
+    }
+    return $null
+}
+
+# Creates $Target with its permissions, never open to others for a moment.
+function New-PolicyDirectory {
+    param([string]$Target)
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetSecurityDescriptorSddlForm('O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        [void][IO.FileSystemAclExtensions]::CreateDirectory($acl, $Target)
+    } else {
+        [void][IO.Directory]::CreateDirectory($Target, $acl)
+    }
 }
 
 $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
@@ -207,18 +244,22 @@ try {
     if ($DisallowRemoteDesktop) { $policy['allow_remote_desktop'] = $false }
     $json = ($policy | ConvertTo-Json -Depth 4) + "`n"
 
+    # The agent refuses a policy below a directory somebody else could swap.
+    $parentProblem = Get-ParentProblem -Target $dir
+    if ($parentProblem) {
+        throw "$parentProblem, which the agent refuses above a policy file; fix its permissions or choose another -Path"
+    }
     if (-not (Test-Path -LiteralPath $dir)) {
-        New-Item -ItemType Directory -Force -Path $dir | Out-Null
-        Set-PolicyAcl -Target $dir -IsDirectory $true
+        New-PolicyDirectory -Target $dir
         Log "created $dir with access for SYSTEM and Administrators only"
-    } else {
-        # Someone who can write to the directory can swap the new file for their
-        # own between the checks below and the replace, and the script would then
-        # make that file look trusted. So it does not write into such a directory.
-        $dirProblem = Get-PolicyProblem -Target $dir
-        if ($dirProblem) {
-            throw "$dir is $dirProblem, so the policy file could be swapped while it is written; run the agent installer (it restricts that directory) or fix the permissions, then run this again"
-        }
+    }
+    # Someone who can write to the directory can swap the new file for their own
+    # between the checks below and the replace, and the script would then make
+    # that file look trusted. So it does not write into such a directory, one
+    # that somebody created a moment ago included.
+    $dirProblem = Get-PolicyProblem -Target $dir
+    if ($dirProblem) {
+        throw "$dir is $dirProblem, so the policy file could be swapped while it is written; run the agent installer (it restricts that directory) or fix the permissions, then run this again"
     }
 
     # Same directory as the target so the final step is a rename on one volume.

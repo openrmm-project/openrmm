@@ -42,9 +42,9 @@ type sandboxExecConfig struct {
 	// birth instead (configureSandboxIdentity) and this stays empty.
 	Identity *sandboxIdentity `json:"identity,omitempty"`
 	// ReadOnlyRoot makes every filesystem the script can see read-only, except
-	// for WritableDirs, in a mount namespace of the run's own (Linux only).
-	ReadOnlyRoot bool     `json:"readonly_root,omitempty"`
-	WritableDirs []string `json:"writable_dirs,omitempty"`
+	// for JobDir, in a mount namespace of the run's own (Linux only).
+	ReadOnlyRoot bool   `json:"readonly_root,omitempty"`
+	JobDir       string `json:"job_dir,omitempty"`
 }
 
 // sandboxIdentity is the user and group a sandboxed run ends up as.
@@ -317,7 +317,11 @@ func prepareSandboxedRun(ctx context.Context, spec scriptSpec) (*preparedScript,
 	// already there. From here on its new owner may replace any name in it, and
 	// that owner can be an account with processes of its own
 	// (RMM_SANDBOX_USER), so nothing below writes in it as root.
-	if acc != nil {
+	//
+	// With a read-only root the helper hands it over, once it is a mount of its
+	// own: until then that account could put a link in its place and have
+	// somewhere else opened for writing.
+	if acc != nil && !spec.ReadOnlyRoot {
 		if err := chownToAccount(jobDir, acc); err != nil {
 			rmStage()
 			cleanupDir()
@@ -387,7 +391,7 @@ func prepareSandboxedRun(ctx context.Context, spec scriptSpec) (*preparedScript,
 	}
 	if spec.ReadOnlyRoot {
 		execCfg.ReadOnlyRoot = true
-		execCfg.WritableDirs = []string{jobDir}
+		execCfg.JobDir = jobDir
 	}
 	configureSandboxIdentity(cmd, &execCfg, acc)
 	if !cont.resourceBounded() {

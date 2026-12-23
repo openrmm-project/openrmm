@@ -183,6 +183,11 @@ func TestValidateSignedRunInputs(t *testing.T) {
 			vars:   map[string]string{"RMM_AGENT_ID": "a1"},
 		},
 		{
+			name:   "empty_declared_var",
+			params: map[string]string{"service": "nginx", "unit": "worker_01"},
+			vars:   map[string]string{"API_ENDPOINT": ""},
+		},
+		{
 			name:   "builtin_too_long",
 			params: map[string]string{"service": "nginx", "unit": "worker_01"},
 			vars:   endpoint("RMM_CHECK_OUTPUT", strings.Repeat("x", 1025)),

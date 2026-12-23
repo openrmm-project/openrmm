@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/p1ngu/rmm/internal/protocol"
 )
@@ -108,6 +112,7 @@ func TestValidPatchIdentifier(t *testing.T) {
 		{"linux", "-oAPT::Update::Pre-Invoke::=touch /tmp/x", false},
 		{"linux", "pkg name", false},
 		{"linux", "", false},
+		{"linux", "evil.rpm", false},
 		{"darwin", "macOS Sonoma 14.7.1-23H222", true},
 		{"darwin", "-a", false},
 		{"darwin", "label\nwith newline", false},
@@ -127,6 +132,79 @@ func TestSplitPatchIdentifiersRefusesMalformedOnes(t *testing.T) {
 	}
 	if len(refused) != 1 || refused[0].Identifier != "--allow-downgrades" || refused[0].Success || refused[0].Error == "" {
 		t.Fatalf("refused = %+v", refused)
+	}
+}
+
+// To apt-get "nano-" is an order to remove nano, and a name no package has is a
+// regular expression. Only the exact names of installed packages may reach it.
+func TestInstalledDebPackagesKeepsExactNamesOnly(t *testing.T) {
+	status := map[string]string{
+		"nano": "installed\n", "libc6:i386": "installed\n", "g++": "installed\n",
+		"libssl3": "installed\ninstalled\n", // both architectures
+		"gone":    "config-files\n",
+	}
+	run := func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name != "dpkg-query" || len(args) < 2 || args[len(args)-2] != "--" {
+			t.Fatalf("unexpected command %s %v", name, args)
+		}
+		if out, ok := status[args[len(args)-1]]; ok {
+			return []byte(out), nil
+		}
+		return nil, errors.New("scan_failed")
+	}
+	ids, refused := installedDebPackages(context.Background(), run,
+		[]string{"nano", "nano-", "libc6:i386", "na.o", "g++", "nano+", "gone", "libssl3", "nano:amd64-"})
+	if got := strings.Join(ids, " "); got != "nano libc6:i386 g++ libssl3" {
+		t.Errorf("kept %q", got)
+	}
+	var names []string
+	for _, r := range refused {
+		names = append(names, r.Identifier)
+		if r.Success || !strings.Contains(r.Error, "refused") {
+			t.Errorf("result = %+v", r)
+		}
+	}
+	if got := strings.Join(names, " "); got != "nano- na.o nano+ gone nano:amd64-" {
+		t.Errorf("refused %q", got)
+	}
+}
+
+// The same with the real programs, simulated: nothing is installed or removed.
+// The control shows what apt-get makes of the name the agent refuses.
+func TestPatchInstallNeverRemovesAPackageWithRealApt(t *testing.T) {
+	for _, tool := range []string{"apt-get", "dpkg-query"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not available", tool)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	simulate := func(args ...string) string {
+		cmd := exec.CommandContext(ctx, "apt-get", append([]string{"-s", "-o", "Debug::NoLocking=true"}, args...)...)
+		cmd.Env = append(os.Environ(), "LC_ALL=C")
+		out, _ := cmd.CombinedOutput() // a refusal is an exit code too
+		return string(out)
+	}
+	pkg := ""
+	for _, candidate := range []string{"file", "nano", "less", "rsync", "ed", "wget", "tzdata"} {
+		if ids, _ := installedDebPackages(ctx, runPatchCommand, []string{candidate}); len(ids) == 1 &&
+			strings.Contains(simulate("-y", "install", "--only-upgrade", candidate+"-"), "\nRemv ") {
+			pkg = candidate
+			break
+		}
+	}
+	if pkg == "" {
+		t.Skip("none of the packages this test knows can be removed here")
+	}
+	if ids, refused := installedDebPackages(ctx, runPatchCommand, []string{pkg + "-", pkg[:1] + "." + pkg[2:]}); len(ids) != 0 || len(refused) != 2 {
+		t.Errorf("kept %v", ids)
+	}
+	// Second line of defence, for a name that got this far.
+	if out := simulate(aptInstallArgs([]string{pkg + "-"})...); strings.Contains(out, "\nRemv ") {
+		t.Errorf("the command removes packages: %s", out)
+	}
+	if out := simulate(aptInstallArgs([]string{pkg})...); strings.Contains(out, "\nE: ") || strings.Contains(out, "\nRemv ") {
+		t.Errorf("control: an installed package cannot be upgraded: %s", out)
 	}
 }
 

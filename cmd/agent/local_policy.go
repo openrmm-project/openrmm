@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/p1ngu/rmm/internal/protocol"
@@ -206,9 +207,10 @@ func loadLocalPolicy(path string, explicit bool, extraKeysRaw string) localPolic
 }
 
 // policyFieldsHaveValues refuses a policy that is not an object, and a field
-// that is there without a value. The JSON decoder reads null, and an empty
-// string, as if the field had been left out, and a field left out has the
-// permissive default: a template nobody filled in would turn the policy off.
+// that is there without a value: null, or a text that is blank, alone or in a
+// list. They would be read as if the field had been left out, and a field left
+// out has the permissive default: a template nobody filled in would turn the
+// policy off.
 func policyFieldsHaveValues(raw []byte) error {
 	var fields map[string]json.RawMessage
 	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&fields); err != nil {
@@ -218,11 +220,27 @@ func policyFieldsHaveValues(raw []byte) error {
 		return errors.New("the policy must be an object")
 	}
 	for name, value := range fields {
-		if text := string(value); text == "null" || text == `""` {
+		var decoded any
+		if err := json.Unmarshal(value, &decoded); err != nil {
+			return err
+		}
+		if !policyValueIsSet(decoded) {
 			return fmt.Errorf("%s has no value", name)
 		}
 	}
 	return nil
+}
+
+func policyValueIsSet(value any) bool {
+	switch v := value.(type) {
+	case nil:
+		return false
+	case string:
+		return strings.TrimSpace(v) != ""
+	case []any:
+		return !slices.ContainsFunc(v, func(item any) bool { return !policyValueIsSet(item) })
+	}
+	return true
 }
 
 // readOnlyRootFor reports whether a run in this mode gets a read-only

@@ -248,6 +248,28 @@ unreadable_option_refused() {
   return "$ok"
 }
 check "one it cannot read stops the install before anything changes" unreadable_option_refused
+policy_variable_refused() { # <definition> <variable>
+  cp -p "$SERVICE_PATH" "${WORK}/service.saved"
+  printf '%s\n' "$1" > "$SERVICE_PATH"
+  actions_before="$(wc -l < "${WORK}/agent-actions")"
+  ok=0
+  if bash "${REPO_ROOT}/deploy/public/install.sh" \
+      --server "http://127.0.0.1:${PORT}" --token stub-token --lab-mode >"${WORK}/options.log" 2>&1; then ok=1; fi
+  grep -q "sets the variable $2" "${WORK}/options.log" || ok=1
+  [ "$(wc -l < "${WORK}/agent-actions")" = "$actions_before" ] || ok=1
+  cp -p "${WORK}/service.saved" "$SERVICE_PATH"
+  return "$ok"
+}
+check "nor does it drop one given as a systemd variable" policy_variable_refused \
+  "Environment=\"RMM_POLICY_FILE=/etc/custom.json\"
+ExecStart=${NEW_DEST} \"-server\" \"ws://127.0.0.1:${PORT}/ws/agent\"" RMM_POLICY_FILE
+check "or as a launchd variable" policy_variable_refused "<dict>
+  <key>RMM_SCRIPT_SIGNING_PUBLIC_KEY</key>
+  <string>AAAA</string>
+</dict>
+<array>
+  <string>${NEW_DEST}</string>
+</array>" RMM_SCRIPT_SIGNING_PUBLIC_KEY
 plain_install_adds_nothing() {
   bash "${REPO_ROOT}/deploy/public/install.sh" \
     --server "http://127.0.0.1:${PORT}" --token stub-token --lab-mode >"${WORK}/options.log" 2>&1 &&

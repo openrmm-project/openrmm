@@ -18,7 +18,7 @@ const (
 	sandboxExecArg = "-sandbox-exec"
 	// sandboxReapArg is the internal self-exec entrypoint of the helper that ends
 	// what a finished sandboxed run left behind on Unix (sandbox_reap_unix.go).
-	// The run's user id follows it.
+	// The run's user id follows it, and the id the helper itself takes.
 	sandboxReapArg = "-sandbox-reap"
 
 	// envSandboxUser makes every sandboxed run on a Unix device use one named

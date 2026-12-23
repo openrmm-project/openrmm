@@ -22,7 +22,7 @@ three layers (RFC #349):
 | Mode | Purpose | Default for |
 |------|---------|-------------|
 | `sandboxed` | Read-only checks, diagnostics, non-administrative automation | All newly created library scripts, tasks, script checks, and ad-hoc jobs |
-| `elevated` | Administrative operations requiring `SYSTEM` (Windows) or `root` (Linux / macOS) | Pre-0.15 rows preserved on upgrade; explicit operator choice; high-level admin AI tools (`reboot_device`, `restart_service`, `install_patches`, etc.) |
+| `elevated` | Administrative operations requiring `SYSTEM` (Windows) or `root` (Linux / macOS) | Pre-0.15 rows preserved on upgrade; explicit operator choice; high-level admin AI tools (`reboot_device`, `restart_service`, etc.); patches install through an operation of their own, not a script |
 
 ### Key invariants
 
@@ -108,8 +108,10 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
   Job Object, or process group when the script exits. A process group can be
   left (`setsid`), so on macOS, BSD and a Linux without cgroup v2 the agent also
   ends every process that still runs under the UID of that run: a short-lived
-  helper (`rmm-agent -sandbox-reap`) changes to that UID, checks that it kept no
-  privilege, and signals all it may. The agent then checks that nothing is left;
+  helper (`rmm-agent -sandbox-reap`) takes that UID as its effective id only,
+  checks that it kept no privilege, and signals all it may. Its real and saved
+  ids are a second one drawn for it, so what the script left running has no
+  right to signal the helper back. The agent then checks that nothing is left;
   if something is, it says so in its log and does not use that UID again. This
   does not apply with `RMM_SANDBOX_USER` or an agent that is not root, because
   other processes run under those accounts too.
@@ -146,7 +148,9 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
   cannot elevate the worker.
 - Stages the script and sets `HOME` and `TMPDIR` inside an isolated `0700`
   per-job temporary directory owned by the worker account and removed on exit.
-- Passes the script as a file only its own account can read, in both modes. On
+- Passes the script as a file only its own account can read, in both modes
+  (except a `powershell` script, which PowerShell on Linux and macOS is given on
+  its command line). On
   a command line, every local user and every other sandboxed run could read it
   while it runs. An `elevated` `sh` or `bash` script still runs when that file
   cannot be written, because a full disk is one of the things such scripts fix;
@@ -166,7 +170,10 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
   also its `HOME` and `TMPDIR`). The namespace is private, so nothing the helper
   mounts reaches the agent or the host. A script that writes to `/tmp`,
   `/var/tmp` or `/dev/shm` outside its own directory gets "read-only file
-  system"; one that writes where `TMPDIR` points is unaffected. It needs the
+  system"; one that writes where `TMPDIR` points is unaffected. That directory
+  belongs to root until it is a mount of its own, so nothing can be put in its
+  place meanwhile, and it keeps the options of the filesystem it is on
+  (`noexec`, for example). It needs the
   agent to run as root and to be allowed to create mount namespaces; where it
   cannot be had the run does not start, and the job's output says why.
 
@@ -190,17 +197,18 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
     Power Users, Backup Operators, Account Operators, Server Operators and
     Enterprise Admins).
   - Sets `SidsToRestrict` to `[Everyone, BUILTIN\Users, Authenticated Users,
-    RESTRICTED, <logon SID if present>, <per-job random SID>]` without
-    `WRITE_RESTRICTED`, so dual `AccessCheck` denies both reads and writes to
+    RESTRICTED, <the sandboxed runs' own SID>, <logon SID if present>,
+    <per-job random SID>]` without `WRITE_RESTRICTED`, so dual `AccessCheck` denies both reads and writes to
     `SYSTEM`/`Administrators`-only paths such as `C:\ProgramData\rmm-agent`
     while permitting read/execute of system binaries and DLLs.
   - Lowers `TokenIntegrityLevel` to Low Integrity (`S-1-16-4096`) for OS-wide
     No-Write-Up protection.
   - Creates a per-job temporary directory with a protected DACL granting full
-    control only to `SYSTEM`, `Administrators`, the agent's own account and the
-    per-job random SID, plus a Low Integrity SACL (`S:(ML;OICI;NW;;;LW)`),
-    isolating concurrent jobs from one another and wiping the directory on
-    exit.
+    control only to `SYSTEM`, `Administrators` and the agent's own account, and
+    to the per-job random SID everything except changing permissions or owners,
+    plus a Low Integrity SACL (`S:(ML;OICI;NW;;;LW)`), isolating concurrent jobs
+    from one another. The directory is wiped on exit, also when the script made
+    a folder in it that shuts the agent out.
   - Creates that directory under `%ProgramData%\OpenRMM\sandbox`, not under the
     user's or `SYSTEM`'s temporary folder. A restricted token must be granted
     through one of its restricting SIDs as well, and the folders above a profile
@@ -209,7 +217,8 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
     its first command with "access denied" on its own working directory. The
     base directory grants `BUILTIN\Users` only read and list on itself, and
     each job directory below it keeps its own protected ACL. Any user may add
-    folders to `%ProgramData%`, so the agent checks both levels: one that is a
+    folders to `%ProgramData%`, so the installed agent takes the folder when it
+    starts, before anybody signs in, and checks both levels: one that is a
     link, or that belongs to anyone other than itself, `SYSTEM` or
     `Administrators`, is renamed to `<name>.refused-<number>`, with what it holds,
     and replaced.
@@ -242,11 +251,17 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
     log records each such run as a logon of `LOCAL SERVICE` (type 5) and one of
     type 9 (new credentials) for `openrmm-sandbox`, a name that is not an account.
   - Opens what a run creates, its own process included, to its per-job SID and
-    not to `RESTRICTED`, which every sandboxed run carries, nor to Local Service,
+    not to one that every sandboxed run carries, nor to Local Service,
     which other services run as and which owns it. One run cannot open, read or
     end the process of another, and neither can such a service.
-  - When the agent runs as `LocalSystem`, grants `RESTRICTED` the rights a
-    process needs to start on the window station and desktop the agent runs on,
+  - Checks the identity before it uses it: the account, the groups, that no
+    administrative group came along, and that the logon session is neither the
+    agent's nor the one Windows services share as Local Service. `RESTRICTED`
+    is not a group of the run either, because the sandboxes of other programs
+    open their own processes to it. If any of this is not so, the script does
+    not run.
+  - When the agent runs as `LocalSystem`, grants a SID that only OpenRMM's
+    sandboxed runs carry the rights a process needs to start on the window station and desktop the agent runs on,
     which otherwise admit only `SYSTEM` and `Administrators`. Windows shares
     them among the services that run as `LocalSystem`, so the rights do not
     include hooks, the clipboard, switching desktops or writing to other
@@ -329,9 +344,9 @@ Additional fields:
   and patches refused, it is the way left to repair the file. MeshCentral has an
   agent of its own and is not covered.
 
-A field that is present must have a value: `null` or an empty text is refused
-like a malformed file, so a template nobody filled in does not fall back to the
-permissive default.
+A field that is present must have a value: `null` and an empty or blank text,
+also as an item of a list, are refused like a malformed file, so a template
+nobody filled in does not fall back to the permissive default.
 
 ### Putting the file in place
 
@@ -351,7 +366,8 @@ check runs in the service, which runs as SYSTEM.
   replace so the agent never reads half a file or finds none. It refuses an
   unknown mode, a malformed key, or an existing directory that is a link, that
   belongs to an ordinary user or that one can write to (they could swap the file
-  while it is written), before writing anything, and checks the result.
+  while it is written), or one below a folder such a user could rename, before
+  writing anything, and checks the result.
   Run it elevated, by hand or from an Intune or Group Policy startup script; it
   works on a machine that has the agent and on one that does not yet:
 
@@ -383,7 +399,9 @@ check runs in the service, which runs as SYSTEM.
 
 **Linux and macOS.** The file and its directory must be owned by root and not
 writable by group or others, and so must every directory above, except that one
-with the sticky bit (such as `/tmp`) may be shared. Create it with:
+with the sticky bit (such as `/tmp`) may be shared. A link on the way (`/etc` is
+one on macOS) must be root's too, and so must the directories it leads through.
+Create it with:
 
 ```bash
 sudo install -o root -m 0644 policy.json /etc/rmm-agent/policy.json
@@ -392,7 +410,10 @@ sudo install -o root -m 0644 policy.json /etc/rmm-agent/policy.json
 **Reinstalling the agent.** `policy.json` stays where it is. When the service
 was given `-policy-file` or `-script-signing-public-key`, both installers read
 them from the existing service and keep them, and stop before changing anything
-if they cannot read them.
+if they cannot read them. They also stop when the service sets
+`RMM_POLICY_FILE` or `RMM_SCRIPT_SIGNING_PUBLIC_KEY` as a variable in the
+definition they would replace: give the service the option instead. On systemd a
+drop-in (`systemctl edit`) is kept and needs nothing.
 
 **Checking the effect.** The agent reads the file on every job, so there is
 nothing to restart. What it applies is in the device's inventory

@@ -4,9 +4,12 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -41,9 +44,82 @@ func TestSandboxReapHelperNeedsToChangeIdentity(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can change identity; the root test covers it")
 	}
-	out, err := exec.Command(os.Args[0], sandboxReapArg, strconv.FormatUint(uint64(sandboxIDMin), 10)).CombinedOutput()
-	if err == nil || !strings.Contains(string(out), "sandbox cleanup failed") {
-		t.Fatalf("helper = %v %s", err, out)
+	for _, own := range []uint32{sandboxIDMin + 1, sandboxIDMin} {
+		out, err := exec.Command(os.Args[0], sandboxReapArg,
+			strconv.FormatUint(uint64(sandboxIDMin), 10), strconv.FormatUint(uint64(own), 10)).CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "sandbox cleanup failed") {
+			t.Fatalf("helper = %v %s", err, out)
+		}
+	}
+}
+
+// Root only: what a run left behind may fight the cleanup. Here processes of the
+// run stop, without a pause, every process that starts after them, which is how
+// they would hold a helper they may signal until its time is up.
+func TestSandboxCleanupCannotBeStoppedByTheRun(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs the agent running as root, as installed")
+	}
+	if _, err := exec.LookPath("perl"); err != nil {
+		t.Skip("needs perl")
+	}
+	const run, own, neighbour = sandboxIDMin + 100, sandboxIDMin + 101, sandboxIDMin + 102
+	start := func(id uint32, program string) (int, io.WriteCloser) {
+		t.Helper()
+		cmd := exec.Command("perl", "-e", program)
+		cmd.Dir = "/"
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Credential: &syscall.Credential{Uid: id, Gid: id}}
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		pid := cmd.Process.Pid
+		t.Cleanup(func() { in.Close(); _ = syscall.Kill(pid, syscall.SIGKILL); _, _ = syscall.Wait4(pid, nil, 0, nil) })
+		return pid, in
+	}
+	// waitFor reports whether the child gets to the state asked for in time.
+	waitFor := func(pid int, want func(syscall.WaitStatus) bool, limit time.Duration) bool {
+		for end := time.Now().Add(limit); ; time.Sleep(10 * time.Millisecond) {
+			var ws syscall.WaitStatus
+			if got, err := syscall.Wait4(pid, &ws, syscall.WNOHANG|syscall.WUNTRACED, nil); err == nil && got == pid && want(ws) {
+				return true
+			}
+			if time.Now().After(end) {
+				return false
+			}
+		}
+	}
+	bystander, _ := start(neighbour, "sleep 60")
+	var attackers []int
+	var orders []io.Writer
+	for i := 0; i < 4; i++ {
+		pid, in := start(run, `my $first = <STDIN>; while (1) { for my $p ($first .. $first + 400) { kill "STOP", $p } }`)
+		attackers, orders = append(attackers, pid), append(orders, in)
+	}
+	for _, order := range orders {
+		if _, err := fmt.Fprintln(order, slices.Max(attackers)+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The control: a process of the run's id, as the helper would be, is held.
+	victim, _ := start(run, "sleep 60")
+	if !waitFor(victim, syscall.WaitStatus.Stopped, 10*time.Second) {
+		t.Fatal("control: the attackers did not stop a process of their own id, so they prove nothing")
+	}
+
+	if err := endProcessesOf(run, own); err != nil {
+		t.Errorf("the run held the cleanup up: %v", err)
+	}
+	for _, pid := range append(attackers, victim) {
+		if !waitFor(pid, syscall.WaitStatus.Signaled, 2*time.Second) {
+			t.Errorf("process %d outlived the cleanup", pid)
+		}
+	}
+	if waitFor(bystander, func(syscall.WaitStatus) bool { return true }, 100*time.Millisecond) {
+		t.Error("the cleanup reached a process of another run")
 	}
 }
 

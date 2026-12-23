@@ -1,21 +1,32 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
-// verifyReaperIsUnprivileged proves the helper holds the id alone, with no
-// capability left that would let its signal reach anybody else's process.
-// The change of user id leaves the inheritable set alone, and some container
-// runtimes start the agent with one.
-func verifyReaperIsUnprivileged(id int) error {
+// setReaperIDs changes the user ids of the whole process at once.
+func setReaperIDs(real, effective int) error {
+	return unix.Setresuid(real, effective, real)
+}
+
+// verifyReaper proves the helper has those ids and no capability left that
+// would let its signal reach anybody else's process. The change of user id
+// leaves the inheritable set alone, and some container runtimes start the agent
+// with one.
+func verifyReaper(real, effective int) error {
 	if err := clearCapabilities(); err != nil {
 		return err
 	}
-	return verifyUnprivileged(id, id)
+	if r, e, s := unix.Getresuid(); r != real || e != effective || s != real {
+		return fmt.Errorf("user ids are %d/%d/%d, not %d/%d/%d", r, e, s, real, effective, real)
+	}
+	return verifyPowerless(real)
 }
 
 // endSandboxSession has nothing to do on Linux: a user id without an account

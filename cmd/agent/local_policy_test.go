@@ -338,6 +338,12 @@ func TestLoadLocalPolicyFailClosedAndValid(t *testing.T) {
 		`null`,
 		`{"execution_policy":null}`,
 		`{"execution_policy":""}`,
+		`{"execution_policy":" \t"}`,
+		`{"execution_policy":"sandbox_only","sandbox_network":" "}`,
+		`{"execution_policy":"sandbox_only","script_signing_public_key":"\u00a0"}`,
+		`{"execution_policy":"signed_elevated_only","script_signing_public_keys":[""]}`,
+		`{"execution_policy":"signed_elevated_only","script_signing_public_keys":["` + pubB64 + `"," "]}`,
+		`{"execution_policy":"signed_elevated_only","script_signing_public_keys":["` + pubB64 + `",null]}`,
 		`{"execution_policy":"sandbox_only","allow_adhoc_scripts":null}`,
 		`["execution_policy"]`,
 	}

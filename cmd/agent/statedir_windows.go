@@ -24,6 +24,8 @@ const stateDirSDDL = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 // endpoint installed by an older one (which granted BUILTIN\Users read access)
 // would otherwise keep that grant forever.
 //
+// It also takes the folder of sandboxed runs.
+//
 // It acts only on the installed layout — the state file next to the running
 // executable — and only as LocalSystem, so a developer running the agent from
 // their own folder is never locked out of it.
@@ -38,6 +40,12 @@ func hardenStateDir(statePath string) {
 	}
 	if err := restrictAgentDir(dir); err != nil {
 		log.Printf("state dir: %v", err)
+	}
+	// Any user may create the folder sandboxed scripts need before the agent
+	// does, and keep it busy so that it cannot be moved. The agent takes it here,
+	// at the start of the computer, before anybody signs in.
+	if _, err := windowsSandboxBase("S-1-5-18"); err != nil {
+		log.Printf("sandbox dir: %v", err)
 	}
 }
 

@@ -6,8 +6,10 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -183,6 +185,7 @@ func TestSandboxReadOnlyRootLeavesOnlyTheRunsOwnDirectoryWritable(t *testing.T) 
 	script := `if ( : > "` + elsewhere + `/x" ) 2>/dev/null; then echo "ELSEWHERE=WRITABLE"; else echo "ELSEWHERE=READONLY"; fi
 if ( : > /var/tmp/openrmm-ro-probe ) 2>/dev/null; then echo "VARTMP=WRITABLE"; rm -f /var/tmp/openrmm-ro-probe; else echo "VARTMP=READONLY"; fi
 if ( : > "$TMPDIR/own" ) 2>/dev/null && [ -f "$TMPDIR/own" ]; then echo "OWN=WRITABLE"; else echo "OWN=READONLY"; fi
+if ( : > relative ) 2>/dev/null && [ -f "$TMPDIR/relative" ]; then echo "RELATIVE=WRITABLE"; else echo "RELATIVE=READONLY"; fi
 echo DONE`
 
 	code, stdout, stderr := runScriptSpec(ctx, scriptSpec{Shell: "sh", Script: script, Mode: protocol.ExecSandboxed, ReadOnlyRoot: true})
@@ -196,6 +199,9 @@ echo DONE`
 	if got["OWN"] != "WRITABLE" {
 		t.Errorf("the run could not write to its own directory: %v", got)
 	}
+	if got["RELATIVE"] != "WRITABLE" {
+		t.Errorf("the run could not write to a file named without its directory: %v", got)
+	}
 	// The agent's own view is untouched: the namespace did not leak.
 	if err := os.WriteFile(filepath.Join(elsewhere, "agent-side"), []byte("x"), 0o644); err != nil {
 		t.Errorf("the read-only root reached the agent's mount namespace: %v", err)
@@ -205,6 +211,58 @@ echo DONE`
 	code, stdout, stderr = runScriptSpec(ctx, scriptSpec{Shell: "sh", Script: script, Mode: protocol.ExecSandboxed})
 	if code != 0 || probeValues(stdout)["ELSEWHERE"] != "WRITABLE" {
 		t.Errorf("control run without read-only root: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+}
+
+// A remount replaces the options of a mount, so the ones the administrator gave
+// the filesystem of the temporary directory have to be repeated.
+func TestWritableMountKeepsTheOptionsOfTheFilesystem(t *testing.T) {
+	const always = unix.MS_REMOUNT | unix.MS_BIND | unix.MS_NOSUID | unix.MS_NODEV
+	for name, tc := range map[string]struct {
+		have int64
+		want uintptr
+	}{
+		"plain":            {0, always},
+		"read-only is off": {unix.ST_RDONLY | unix.ST_RELATIME, always},
+		"noexec":           {unix.ST_RDONLY | unix.ST_NOEXEC, always | unix.MS_NOEXEC},
+		"noatime":          {unix.ST_NOATIME | unix.ST_NODIRATIME, always | unix.MS_NOATIME | unix.MS_NODIRATIME},
+		"nosymfollow":      {0x2000, always | 0x100},
+	} {
+		if got := writableMountFlags(tc.have); got != tc.want {
+			t.Errorf("%s = %#x, want %#x", name, got, tc.want)
+		}
+	}
+}
+
+// Root only: with the shared account of RMM_SANDBOX_USER the run's directory is
+// root's until the run starts, so that account cannot swap it meanwhile, and the
+// run still writes there.
+func TestSandboxReadOnlyRootWithASharedAccount(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs the agent running as root, as installed")
+	}
+	if _, err := user.Lookup("nobody"); err != nil {
+		t.Skip("no nobody account")
+	}
+	t.Setenv(envSandboxUser, "nobody")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	run, _, err := prepareSandboxedRun(ctx, scriptSpec{Shell: "sh", Script: "true", Mode: protocol.ExecSandboxed, ReadOnlyRoot: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(run.cmd.Dir)
+	run.cleanup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := info.Sys().(*syscall.Stat_t); st.Uid != 0 || info.Mode().Perm() != 0o700 {
+		t.Errorf("before the run starts its directory is of uid %d, mode %04o", st.Uid, info.Mode().Perm())
+	}
+	code, stdout, stderr := runScriptSpec(ctx, scriptSpec{Shell: "sh", Mode: protocol.ExecSandboxed, ReadOnlyRoot: true,
+		Script: "echo kept > relative && cat \"$TMPDIR/relative\" && id -un"})
+	if code != 0 || strings.Join(strings.Fields(stdout), " ") != "kept nobody" {
+		t.Errorf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 }
 

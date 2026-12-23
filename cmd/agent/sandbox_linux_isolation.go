@@ -51,7 +51,7 @@ func applyHelperIsolation(cfg sandboxExecConfig) error {
 		if os.Geteuid() != 0 {
 			return errors.New("a read-only root needs the helper to start as root")
 		}
-		if err := makeFilesystemReadOnly(cfg.WritableDirs); err != nil {
+		if err := makeFilesystemReadOnly(cfg.JobDir, cfg.Identity); err != nil {
 			return fmt.Errorf("read-only root: %w", err)
 		}
 	}
@@ -64,8 +64,11 @@ func applyHelperIsolation(cfg sandboxExecConfig) error {
 }
 
 // makeFilesystemReadOnly turns every mount the helper can see read-only, then
-// opens the directories the script is meant to write to again.
-func makeFilesystemReadOnly(writable []string) error {
+// opens the run's own directory to it again.
+func makeFilesystemReadOnly(jobDir string, owner *sandboxIdentity) error {
+	if jobDir == "" || owner == nil {
+		return errors.New("the run has no directory or no account")
+	}
 	// Without this the changes below would propagate to the namespace this one
 	// was copied from, and the whole host would lose write access.
 	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
@@ -74,17 +77,47 @@ func makeFilesystemReadOnly(writable []string) error {
 	if err := remountTreeReadOnly(); err != nil {
 		return err
 	}
-	for _, dir := range writable {
-		// A bind mount of its own directory is a mount of its own, which is what
-		// lets it be read-write while the filesystem around it is not.
-		if err := unix.Mount(dir, dir, "", unix.MS_BIND, ""); err != nil {
-			return fmt.Errorf("cannot bind %s: %w", dir, err)
-		}
-		if err := unix.Mount("", dir, "", unix.MS_REMOUNT|unix.MS_BIND|unix.MS_NOSUID|unix.MS_NODEV, ""); err != nil {
-			return fmt.Errorf("cannot open %s for writing: %w", dir, err)
-		}
+	// A bind mount of its own directory is a mount of its own, which is what
+	// lets it be read-write while the filesystem around it is not.
+	if err := unix.Mount(jobDir, jobDir, "", unix.MS_BIND, ""); err != nil {
+		return fmt.Errorf("cannot bind %s: %w", jobDir, err)
+	}
+	var fs unix.Statfs_t
+	if err := unix.Statfs(jobDir, &fs); err != nil {
+		return fmt.Errorf("cannot read the mount options of %s: %w", jobDir, err)
+	}
+	if err := unix.Mount("", jobDir, "", writableMountFlags(int64(fs.Flags)), ""); err != nil {
+		return fmt.Errorf("cannot open %s for writing: %w", jobDir, err)
+	}
+	// The helper started in the directory below the new mount, where the
+	// filesystem is read-only: a script would fail to write to a relative path.
+	if err := unix.Chdir(jobDir); err != nil {
+		return fmt.Errorf("cannot enter %s: %w", jobDir, err)
+	}
+	uid, err := unixIDToInt(owner.UID)
+	if err != nil {
+		return err
+	}
+	gid, err := unixIDToInt(owner.GID)
+	if err != nil {
+		return err
+	}
+	if err := os.Chown(".", uid, gid); err != nil {
+		return fmt.Errorf("cannot hand %s to the run: %w", jobDir, err)
 	}
 	return nil
+}
+
+// writableMountFlags are the flags that open a bind mount for writing. A remount
+// replaces the options of the mount, so those the administrator chose for the
+// filesystem the directory is on (/tmp with noexec, for one) are repeated. have
+// is what statfs reports, whose ST_ bits for these are the MS_ ones.
+func writableMountFlags(have int64) uintptr {
+	keep := uintptr(have) & (unix.MS_NOEXEC | unix.MS_NOATIME | unix.MS_NODIRATIME)
+	if have&0x2000 != 0 { // ST_NOSYMFOLLOW
+		keep |= 0x100 // MS_NOSYMFOLLOW
+	}
+	return unix.MS_REMOUNT | unix.MS_BIND | unix.MS_NOSUID | unix.MS_NODEV | keep
 }
 
 // remountTreeReadOnly makes every mount of the tree read-only: with one call
@@ -253,6 +286,12 @@ func verifyUnprivileged(uid, gid int) error {
 	if r, e, s := unix.Getresuid(); r != uid || e != uid || s != uid {
 		return fmt.Errorf("user ids are %d/%d/%d, not %d", r, e, s, uid)
 	}
+	return verifyPowerless(gid)
+}
+
+// verifyPowerless proves the process has gid as its only group, cannot become
+// root again and holds no capability.
+func verifyPowerless(gid int) error {
 	if r, e, s := unix.Getresgid(); r != gid || e != gid || s != gid {
 		return fmt.Errorf("group ids are %d/%d/%d, not %d", r, e, s, gid)
 	}

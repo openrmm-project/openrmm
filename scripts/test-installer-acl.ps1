@@ -19,6 +19,7 @@ function Get-InstallerFunctionText([string]$Name) {
 . ([scriptblock]::Create((Get-InstallerFunctionText 'Set-AgentDirectoryAcl')))
 . ([scriptblock]::Create((Get-InstallerFunctionText 'Get-AgentPolicyFileProblem')))
 . ([scriptblock]::Create((Get-InstallerFunctionText 'Get-KeptServiceOptions')))
+. ([scriptblock]::Create((Get-InstallerFunctionText 'Assert-NoPolicyInServiceEnvironment')))
 
 # A reinstall keeps the options that hold the endpoint's own policy, in every
 # form a service command line may have them, and adds none that were not there.
@@ -34,6 +35,15 @@ foreach ($case in @(
 $unreadable = $false
 try { Get-KeptServiceOptions "$exe -policy-file" | Out-Null } catch { $unreadable = $true }
 if (-not $unreadable) { throw 'An option without a value was dropped without a word' }
+
+# The policy in the service's environment stops the install; other variables do not.
+Assert-NoPolicyInServiceEnvironment $null
+Assert-NoPolicyInServiceEnvironment @('HTTPS_PROXY=http://proxy:3128', 'X=RMM_POLICY_FILE')
+foreach ($entry in @('RMM_POLICY_FILE=C:\p.json', 'rmm_script_signing_public_key=AAAA')) {
+    $stopped = $false
+    try { Assert-NoPolicyInServiceEnvironment @('A=1', $entry) } catch { $stopped = $true }
+    if (-not $stopped) { throw "The installer would drop $entry" }
+}
 
 $users = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-545')
 $system = New-Object Security.Principal.SecurityIdentifier('S-1-5-18')

@@ -4,7 +4,11 @@ package main
 
 import "errors"
 
-func verifyReaperIsUnprivileged(int) error { return nil }
+var errNoReaper = errors.New("ending processes by user id is not supported on this system")
+
+func setReaperIDs(int, int) error { return errNoReaper }
+
+func verifyReaper(int, int) error { return errNoReaper }
 
 func endSandboxSession(uint32) {}
 

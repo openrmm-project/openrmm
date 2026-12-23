@@ -21,6 +21,9 @@
 5. Manual or in-window policy installation claims only identifiers currently
    approved for that device, marks them installing, and sends an explicit
    `patch_install` list. An empty list never means "install everything".
+   On Debian and Ubuntu the agent takes only exact names of packages that are
+   installed, and an install never removes a package: when apt would have to,
+   the install fails and says so.
 6. `patch_result` records each outcome and sets `reboot_pending` when needed.
 7. A manual reboot is delayed 60 seconds. It refuses an active native/files/
    terminal session unless `force:true`; automatic policy reboot always waits

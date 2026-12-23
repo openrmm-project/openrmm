@@ -2,7 +2,9 @@
 # UTF-8 without a byte order mark, only fields the agent knows, owned and
 # writable only by SYSTEM and Administrators, replaced in one step, with bad
 # input refused before anything is written. Needs an elevated session, as the
-# script does. Uses a temporary directory, never the real agent directory.
+# script does. Uses a directory of its own, never the real agent directory. It is
+# in ProgramData because the script, as the agent, refuses one below a folder that
+# belongs to a person, which the temporary folder of a user is.
 $ErrorActionPreference = 'Stop'
 $script = Join-Path $PSScriptRoot 'set-local-policy.ps1'
 $users = 'S-1-5-32-545'
@@ -33,7 +35,7 @@ function Assert-Equal($Actual, $Expected, [string]$What) {
 $keyA = [Convert]::ToBase64String([byte[]](1..32))
 $keyB = -join ((33..64) | ForEach-Object { '{0:x2}' -f $_ })
 
-$dir = Join-Path ([IO.Path]::GetTempPath()) ('rmm-policy-' + [Guid]::NewGuid())
+$dir = Join-Path $Env:ProgramData ('rmm-policy-' + [Guid]::NewGuid())
 $path = Join-Path $dir 'policy.json'
 try {
     # A fresh machine: the directory does not exist yet.
@@ -110,6 +112,23 @@ try {
     $link = Join-Path $dir 'link'
     New-Item -ItemType Junction -Path $link -Target $real | Out-Null
     Assert-RefusedDirectory $link 'a junction'
+
+    # One below a directory where they may replace what it holds is refused too,
+    # and nothing is created there. Being able to add folders is no reason.
+    foreach ($entry in @(@{ Rights = '0x40'; Code = 1 }, @{ Rights = 'WD'; Code = 1 }, @{ Rights = '0x6'; Code = 0 })) {
+        $above = Join-Path $dir ('above-' + $entry.Rights)
+        New-Item -ItemType Directory -Path $above | Out-Null
+        $acl = Get-Acl -LiteralPath $above
+        $acl.SetSecurityDescriptorSddlForm("O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;$($entry.Rights);;;BU)")
+        Set-Acl -LiteralPath $above -AclObject $acl
+        $below = Join-Path $above 'new\agent'
+        Assert-Equal (Invoke-Policy @{ Mode = 'read_only'; Path = (Join-Path $below 'policy.json') }) $entry.Code "directory below one with $($entry.Rights)"
+        Assert-Equal (Test-Path -LiteralPath $below) ($entry.Code -eq 0) "what was created below one with $($entry.Rights)"
+        if ($entry.Code -eq 0) {
+            Assert-OnlyPrivileged (Split-Path -Parent $below)
+            Assert-OnlyPrivileged $below
+        }
+    }
 
     # The legitimate case: an existing directory of theirs alone, whose entries
     # for others apply only to what is created below it.

@@ -230,6 +230,19 @@ func fileSHA256(path string) ([32]byte, error) {
 	return out, nil
 }
 
+// maxScriptPayload is far above the largest script the server stores.
+const maxScriptPayload = 2 << 20
+
+// readScriptPayload reads all of r, or nothing: a signature over the start of a
+// script is not a signature of the script.
+func readScriptPayload(r io.Reader) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, maxScriptPayload+1))
+	if err == nil && len(raw) > maxScriptPayload {
+		err = fmt.Errorf("the input is larger than %d bytes", maxScriptPayload)
+	}
+	return raw, err
+}
+
 // readScriptPayloadArg loads a canonical ScriptSignaturePayload JSON file (or
 // stdin when path is "-"). When shell is set explicitly, the file is read as
 // a raw script body with the given shell and execution mode instead.
@@ -237,7 +250,7 @@ func readScriptPayloadArg(path, shell, mode string) (protocol.ScriptSignaturePay
 	var raw []byte
 	var err error
 	if path == "-" {
-		raw, err = io.ReadAll(io.LimitReader(os.Stdin, 2<<20))
+		raw, err = readScriptPayload(os.Stdin)
 	} else {
 		raw, err = os.ReadFile(path)
 	}

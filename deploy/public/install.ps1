@@ -232,6 +232,18 @@ function Get-KeptServiceOptions([string]$PathName) {
     return $kept
 }
 
+# Given as environment variables of the service they would be lost with it.
+# $Environment is the service's own list of NAME=value, not the computer's.
+function Assert-NoPolicyInServiceEnvironment([string[]]$Environment) {
+    $options = @{ RMM_POLICY_FILE = '-policy-file'; RMM_SCRIPT_SIGNING_PUBLIC_KEY = '-script-signing-public-key' }
+    foreach ($entry in $Environment) {
+        $name = ($entry -split '=', 2)[0].Trim()
+        if ($options.ContainsKey($name)) {
+            throw "The rmm-agent service sets the variable $name, which this installer would remove with the service. Nothing was changed. Give the service the option $($options[$name]) instead, or set the variable for the whole computer, then run this command again."
+        }
+    }
+}
+
 # What the agent wrote to agent.log while this installer waited, so a failed
 # install names its reason. The agent holds the file open, hence the sharing.
 function Show-AgentLog {
@@ -577,7 +589,11 @@ try {
     }
 
     $keptOptions = @()
-    if ($existingService) { $keptOptions = @(Get-KeptServiceOptions $existingService.PathName) }
+    if ($existingService) {
+        Assert-NoPolicyInServiceEnvironment (Get-ItemProperty -ErrorAction SilentlyContinue `
+            -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\rmm-agent' -Name 'Environment').Environment
+        $keptOptions = @(Get-KeptServiceOptions $existingService.PathName)
+    }
     if ($keptOptions.Count) { Write-Host "Keeping this computer's own local policy options." }
 
     Write-Host 'Installing agent transactionally...'

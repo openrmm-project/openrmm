@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -60,41 +61,92 @@ func verifyOpenPolicyFile(f *os.File, path string) error {
 	if err != nil {
 		return err
 	}
-	// The path as written, and where it leads: a link on the way (/etc is one on
-	// macOS) is as trustworthy as the directory it sits in and the one it names.
-	real, err := filepath.EvalSymlinks(filepath.Dir(abs))
-	if err != nil {
+	return onlyRootLeadsTo(filepath.Dir(abs))
+}
+
+// maxPolicyPathLinks bounds the links followed on the way to the policy, as the
+// kernel does.
+const maxPolicyPathLinks = 40
+
+// onlyRootLeadsTo checks every step from / to dir the way the kernel takes them.
+// A link on the way (/etc is one on macOS) must be root's too: whoever owns it
+// decides where it leads. So must every directory it leads through.
+func onlyRootLeadsTo(dir string) error {
+	check := func(path string, stickyIsFine bool) error {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if err := onlyRootMayWrite(info, stickyIsFine); err != nil {
+			return fmt.Errorf("policy directory %s %w", path, err)
+		}
+		return nil
+	}
+	at, links := "/", 0
+	if err := check(at, true); err != nil {
 		return err
 	}
-	for _, start := range []string{filepath.Dir(abs), real} {
-		for dir := start; ; dir = filepath.Dir(dir) {
-			info, err := os.Stat(dir)
-			if err != nil {
+	steps := strings.Split(dir, "/")
+	for len(steps) > 0 {
+		step := steps[0]
+		steps = steps[1:]
+		switch step {
+		case "", ".":
+			continue
+		case "..":
+			at = filepath.Dir(at)
+			continue
+		}
+		next := filepath.Join(at, step)
+		info, err := os.Lstat(next)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			at = next
+			if err := check(at, true); err != nil {
 				return err
 			}
-			if err := onlyRootMayWrite(info, dir != start); err != nil {
-				return fmt.Errorf("policy directory %s %w", dir, err)
-			}
-			if dir == filepath.Dir(dir) {
-				break
-			}
+			continue
 		}
+		if err := ownedByRoot(info); err != nil {
+			return fmt.Errorf("policy directory link %s %w", next, err)
+		}
+		if links++; links > maxPolicyPathLinks {
+			return fmt.Errorf("policy directory %s has too many links on the way", dir)
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return err
+		}
+		if filepath.IsAbs(target) {
+			at = "/"
+		}
+		steps = append(strings.Split(target, "/"), steps...)
 	}
-	return nil
+	// The directory of the file itself may not be shared, not even a sticky one.
+	return check(at, false)
 }
 
 // onlyRootMayWrite checks the owner and the mode. A shared directory with the
 // sticky bit passes when stickyIsFine.
 func onlyRootMayWrite(info os.FileInfo, stickyIsFine bool) error {
+	if err := ownedByRoot(info); err != nil {
+		return err
+	}
+	if info.Mode().Perm()&0o022 != 0 && !(stickyIsFine && info.Mode()&os.ModeSticky != 0) {
+		return fmt.Errorf("is writable by group or others (mode %04o)", info.Mode().Perm())
+	}
+	return nil
+}
+
+func ownedByRoot(info os.FileInfo) error {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
 		return errors.New("has an owner that cannot be verified")
 	}
 	if st.Uid != 0 {
 		return fmt.Errorf("is owned by uid %d, must be owned by root", st.Uid)
-	}
-	if info.Mode().Perm()&0o022 != 0 && !(stickyIsFine && info.Mode()&os.ModeSticky != 0) {
-		return fmt.Errorf("is writable by group or others (mode %04o)", info.Mode().Perm())
 	}
 	return nil
 }

@@ -39,17 +39,17 @@ func aceMaskFor(t *testing.T, handle uintptr, want *windows.SID) (mask uint32, c
 }
 
 // As the service, the sandbox needs the agent's own window station and desktop
-// opened to the RESTRICTED SID, and to nothing more than the rights listed.
-func TestSandboxDesktopAccessGrantsRestrictedOnlyTheRightsItNeeds(t *testing.T) {
+// opened to the SID of its runs, and to nothing more than the rights listed.
+func TestSandboxDesktopAccessGrantsRunsOnlyTheRightsTheyNeed(t *testing.T) {
 	if !runningAsLocalSystem() {
 		t.Skip("covers the agent running as SYSTEM, as the service does")
 	}
 	for i := 0; i < 2; i++ { // a second grant merges into the same entry
-		if err := grantRestrictedOnOwnDesktop(sandboxWinstaRights, sandboxDesktopRights); err != nil {
+		if err := grantRunsOnOwnDesktop(sandboxWinstaRights, sandboxDesktopRights); err != nil {
 			t.Fatal(err)
 		}
 	}
-	restricted, err := windows.CreateWellKnownSid(windows.WinRestrictedCodeSid)
+	runs, err := windows.StringToSid(sandboxRunsSIDText)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,8 +64,8 @@ func TestSandboxDesktopAccessGrantsRestrictedOnlyTheRightsItNeeds(t *testing.T) 
 		t.Fatalf("OpenWindowStation: %v", e)
 	}
 	defer procCloseWindowStation.Call(hws)
-	if mask, n := aceMaskFor(t, hws, restricted); n != 1 || mask != sandboxWinstaRights {
-		t.Errorf("window station: %d entries for RESTRICTED with rights %#x, want one with %#x", n, mask, sandboxWinstaRights)
+	if mask, n := aceMaskFor(t, hws, runs); n != 1 || mask != sandboxWinstaRights {
+		t.Errorf("window station: %d entries for the runs with rights %#x, want one with %#x", n, mask, sandboxWinstaRights)
 	}
 
 	dk, _, _ := procGetThreadDesktop.Call(uintptr(windows.GetCurrentThreadId()))
@@ -79,8 +79,8 @@ func TestSandboxDesktopAccessGrantsRestrictedOnlyTheRightsItNeeds(t *testing.T) 
 		t.Fatalf("OpenDesktop: %v", e)
 	}
 	defer procCloseDesktop.Call(hdk)
-	if mask, n := aceMaskFor(t, hdk, restricted); n != 1 || mask != sandboxDesktopRights {
-		t.Errorf("desktop: %d entries for RESTRICTED with rights %#x, want one with %#x", n, mask, sandboxDesktopRights)
+	if mask, n := aceMaskFor(t, hdk, runs); n != 1 || mask != sandboxDesktopRights {
+		t.Errorf("desktop: %d entries for the runs with rights %#x, want one with %#x", n, mask, sandboxDesktopRights)
 	}
 	if strings.TrimSpace(wsName) == "" || strings.TrimSpace(dkName) == "" {
 		t.Errorf("unnamed window station %q or desktop %q", wsName, dkName)
@@ -96,6 +96,6 @@ func TestSandboxDesktopAccessLeavesAnInteractiveDesktopAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	if sandboxDesktopGranted {
-		t.Error("the desktop of a person's session was opened to RESTRICTED")
+		t.Error("the desktop of a person's session was opened to sandboxed runs")
 	}
 }

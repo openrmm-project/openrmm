@@ -123,8 +123,8 @@ func main() {
 		runSandboxExec()
 		return
 	}
-	if len(os.Args) == 3 && os.Args[1] == sandboxReapArg {
-		runSandboxReap(os.Args[2])
+	if len(os.Args) == 4 && os.Args[1] == sandboxReapArg {
+		runSandboxReap(os.Args[2], os.Args[3])
 		return
 	}
 	wsURL := flag.String("server", envOr("RMM_SERVER_WS", "ws://localhost:8080/ws/agent"), "server agent WebSocket URL")

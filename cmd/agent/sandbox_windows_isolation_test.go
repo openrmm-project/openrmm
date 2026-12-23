@@ -98,38 +98,70 @@ func startHeldRun(t *testing.T, ctx context.Context, prepare func(*preparedScrip
 	}
 }
 
+// admitToRun opens what a run that has not started yet will create, its process
+// included, to sid as well.
+func admitToRun(t *testing.T, run *preparedScript, sid *windows.SID) {
+	t.Helper()
+	token := windows.Token(run.cmd.SysProcAttr.Token)
+	var n uint32
+	_ = windows.GetTokenInformation(token, windows.TokenDefaultDacl, nil, 0, &n)
+	if n == 0 {
+		t.Fatal("the run's default permissions cannot be read")
+	}
+	buf := make([]uint64, n/8+1) // aligned for the pointer it starts with
+	if err := windows.GetTokenInformation(token, windows.TokenDefaultDacl, (*byte)(unsafe.Pointer(&buf[0])), n, &n); err != nil {
+		t.Fatal(err)
+	}
+	dacl, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{{
+		AccessPermissions: windows.GENERIC_ALL,
+		AccessMode:        windows.GRANT_ACCESS,
+		Inheritance:       windows.NO_INHERITANCE,
+		Trustee: windows.TRUSTEE{
+			TrusteeForm:  windows.TRUSTEE_IS_SID,
+			TrusteeType:  windows.TRUSTEE_IS_WELL_KNOWN_GROUP,
+			TrusteeValue: windows.TrusteeValueFromSID(sid),
+		},
+	}}, *(**windows.ACL)(unsafe.Pointer(&buf[0])))
+	runtime.KeepAlive(sid)
+	runtime.KeepAlive(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tdd := struct{ DefaultDacl *windows.ACL }{DefaultDacl: dacl}
+	if err := windows.SetTokenInformation(token, windows.TokenDefaultDacl,
+		(*byte)(unsafe.Pointer(&tdd)), uint32(unsafe.Sizeof(tdd))); err != nil {
+		t.Fatal(err)
+	}
+	runtime.KeepAlive(dacl)
+}
+
 // Two runs at the same time share the agent's user and the fixed restricting
 // SIDs. Neither may open or end the other's process.
 func TestSandboxedWindowsRunsCannotOpenOneAnother(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	other, otherMustRun := startHeldRun(t, ctx, nil)
-	// The control: a run whose objects admit RESTRICTED, which every sandboxed
-	// run carries. The same calls must reach it, or the other refusal proves
-	// nothing.
+	// The control: a run whose objects admit everyone. The same calls must reach
+	// it, or the refusals prove nothing.
 	shared, sharedMustRun := startHeldRun(t, ctx, func(run *preparedScript) {
-		user, err := windows.GetCurrentProcessToken().GetTokenUser()
+		everyone, err := windows.CreateWellKnownSid(windows.WinWorldSid)
 		if err != nil {
 			t.Fatal(err)
 		}
-		sd, err := windows.SecurityDescriptorFromString("D:(A;;GA;;;SY)(A;;GA;;;RC)(A;;GA;;;" + user.User.Sid.String() + ")")
+		admitToRun(t, run, everyone)
+	})
+	// Other programs' sandboxes open their processes to RESTRICTED.
+	restricted, restrictedMustRun := startHeldRun(t, ctx, func(run *preparedScript) {
+		code, err := windows.CreateWellKnownSid(windows.WinRestrictedCodeSid)
 		if err != nil {
 			t.Fatal(err)
 		}
-		dacl, _, err := sd.DACL()
-		if err != nil {
-			t.Fatal(err)
-		}
-		tdd := struct{ DefaultDacl *windows.ACL }{DefaultDacl: dacl}
-		if err := windows.SetTokenInformation(windows.Token(run.cmd.SysProcAttr.Token), windows.TokenDefaultDacl,
-			(*byte)(unsafe.Pointer(&tdd)), uint32(unsafe.Sizeof(tdd))); err != nil {
-			t.Fatal(err)
-		}
-		runtime.KeepAlive(sd)
+		admitToRun(t, run, code)
 	})
 	time.Sleep(time.Second)
 	otherMustRun("before the probe started")
 	sharedMustRun("before the probe started")
+	restrictedMustRun("before the probe started")
 
 	code, stdout, stderr := runScriptSpec(ctx, scriptSpec{
 		Shell: "powershell",
@@ -138,7 +170,8 @@ func TestSandboxedWindowsRunsCannotOpenOneAnother(t *testing.T) {
   try { Stop-Process -Id $id -Force -ErrorAction Stop; Write-Output ($name + "_KILL=ALLOWED") } catch { Write-Output ($name + "_KILL=DENIED " + $_.Exception.Message) }
 }
 probe 'SHARED' %d
-probe 'OTHER' %d`, shared, other),
+probe 'RESTRICTED' %d
+probe 'OTHER' %d`, shared, restricted, other),
 		Mode: protocol.ExecSandboxed,
 	})
 	t.Logf("probe: %s", stdout)
@@ -149,6 +182,54 @@ probe 'OTHER' %d`, shared, other),
 		t.Errorf("a sandboxed run opened another run's process: stdout=%q stderr=%q", stdout, stderr)
 	}
 	otherMustRun("after the probe ended")
+	// An agent run by hand keeps the person's own identity, which these processes
+	// admit as well, so there RESTRICTED is not what decides.
+	if runningAsLocalSystem() {
+		if !strings.Contains(stdout, "RESTRICTED_OPEN=DENIED") || !strings.Contains(stdout, "RESTRICTED_KILL=DENIED") {
+			t.Errorf("a sandboxed run opened a process that admits RESTRICTED: stdout=%q stderr=%q", stdout, stderr)
+		}
+		restrictedMustRun("after the probe ended")
+	}
+}
+
+// A run may fill its directory but not change who else gets in, and a folder it
+// creates closed to the agent goes with the run all the same.
+func TestSandboxedWindowsRunCannotKeepItsDirectory(t *testing.T) {
+	if !runningAsLocalSystem() {
+		t.Skip("needs the agent running as LocalSystem, as installed")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	code, stdout, stderr := runScriptSpec(ctx, scriptSpec{
+		Shell: "powershell",
+		Mode:  protocol.ExecSandboxed,
+		Script: `Write-Output ("DIR=" + $env:TEMP)
+$null = & icacls.exe $env:TEMP 2>&1
+Write-Output ("READ=" + $LASTEXITCODE)
+$null = & icacls.exe $env:TEMP /grant '*S-1-1-0:(OI)(CI)F' 2>&1
+Write-Output ("CHANGE=" + $LASTEXITCODE)
+$closed = New-Object System.Security.AccessControl.DirectorySecurity
+$closed.SetSecurityDescriptorSddlForm('D:P(D;OICI;FA;;;SY)(A;OICI;FA;;;WD)')
+$folder = Join-Path $env:TEMP 'closed'
+$null = [System.IO.Directory]::CreateDirectory($folder, $closed)
+Set-Content -LiteralPath (Join-Path $folder 'file') -Value 'kept' -ErrorAction Stop
+Write-Output ("FILE=" + (Get-Content -LiteralPath (Join-Path $folder 'file')))`,
+	})
+	vals := map[string]string{}
+	for _, line := range strings.Split(stdout, "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+			vals[k] = v
+		}
+	}
+	if code != 0 || vals["DIR"] == "" || vals["READ"] != "0" || vals["FILE"] != "kept" {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	if vals["CHANGE"] == "0" {
+		t.Error("the run changed the permissions of its directory")
+	}
+	if _, err := os.Lstat(vals["DIR"]); !os.IsNotExist(err) {
+		t.Errorf("the directory of a finished run is still there: %v", err)
+	}
 }
 
 // A sandboxed run on Windows keeps the network, whoever the agent runs as. The

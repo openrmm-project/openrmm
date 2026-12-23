@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 	"unsafe"
 
@@ -21,11 +22,11 @@ import (
 // the restricting SIDs passes and no sandboxed script can start. CI found it:
 // the same tests passed for an administrator and failed for SYSTEM.
 //
-// So the agent grants the RESTRICTED SID (S-1-5-12) a small set of rights on
-// its own window station and desktop. A run of the service carries RESTRICTED
-// both as a group and as a restricting SID (localServiceToken), so the one
-// entry passes the two checks Windows makes. A token carries it only if whoever
-// made the token put it there, so no other program gains access. The rights are
+// So the agent grants the SID of its own sandboxed runs (sandboxRunsSIDText) a
+// small set of rights on its window station and desktop. A run of the service
+// carries it both as a group and as a restricting SID (localServiceToken), so
+// the one entry passes the two checks Windows makes. Only this agent puts it in
+// a token, so no other program gains access. The rights are
 // those user32 and the console need to start: to enumerate and read the
 // station, and to read objects, create windows and menus on the desktop. They
 // do not include hooks, journalling, writing to other threads' windows,
@@ -85,7 +86,7 @@ func ensureSandboxDesktopAccess() error {
 	if sandboxDesktopGranted {
 		return nil
 	}
-	if err := grantRestrictedOnOwnDesktop(sandboxWinstaRights, sandboxDesktopRights); err != nil {
+	if err := grantRunsOnOwnDesktop(sandboxWinstaRights, sandboxDesktopRights); err != nil {
 		return fmt.Errorf("cannot open the agent's desktop to sandboxed runs: %w", err)
 	}
 	sandboxDesktopGranted = true
@@ -103,10 +104,10 @@ func userObjectName(handle uintptr) (string, error) {
 	return windows.UTF16ToString(buf[:]), nil
 }
 
-// grantRestrictedOnOwnDesktop adds the RESTRICTED SID to the DACL of the
+// grantRunsOnOwnDesktop adds the SID of sandboxed runs to the DACL of the
 // process's window station and of the calling thread's desktop, opening each by
 // name with the rights to read and rewrite it.
-func grantRestrictedOnOwnDesktop(winstaRights, desktopRights uint32) error {
+func grantRunsOnOwnDesktop(winstaRights, desktopRights uint32) error {
 	ws, _, err := procGetProcessWindowStation.Call()
 	if ws == 0 {
 		return fmt.Errorf("GetProcessWindowStation: %w", err)
@@ -133,7 +134,7 @@ func grantRestrictedOnOwnDesktop(winstaRights, desktopRights uint32) error {
 		return fmt.Errorf("OpenWindowStation(%s): %w", wsName, err)
 	}
 	defer procCloseWindowStation.Call(hws)
-	if err := grantRestricted(hws, winstaRights); err != nil {
+	if err := grantRuns(hws, winstaRights); err != nil {
 		return fmt.Errorf("window station %s: %w", wsName, err)
 	}
 
@@ -146,15 +147,15 @@ func grantRestrictedOnOwnDesktop(winstaRights, desktopRights uint32) error {
 		return fmt.Errorf("OpenDesktop(%s): %w", dkName, err)
 	}
 	defer procCloseDesktop.Call(hdk)
-	if err := grantRestricted(hdk, desktopRights); err != nil {
+	if err := grantRuns(hdk, desktopRights); err != nil {
 		return fmt.Errorf("desktop %s: %w", dkName, err)
 	}
 	return nil
 }
 
-// grantRestricted merges an allow entry for RESTRICTED with the given rights
-// into the DACL of a window station or desktop.
-func grantRestricted(handle uintptr, rights uint32) error {
+// grantRuns merges an allow entry for sandboxed runs with the given rights into
+// the DACL of a window station or desktop.
+func grantRuns(handle uintptr, rights uint32) error {
 	sd, err := windows.GetSecurityInfo(windows.Handle(handle), windows.SE_WINDOW_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return fmt.Errorf("read the DACL: %w", err)
@@ -163,7 +164,7 @@ func grantRestricted(handle uintptr, rights uint32) error {
 	if err != nil {
 		return fmt.Errorf("read the DACL: %w", err)
 	}
-	sid, err := windows.CreateWellKnownSid(windows.WinRestrictedCodeSid)
+	sid, err := windows.StringToSid(sandboxRunsSIDText)
 	if err != nil {
 		return err
 	}
@@ -173,10 +174,12 @@ func grantRestricted(handle uintptr, rights uint32) error {
 		Inheritance:       windows.NO_INHERITANCE,
 		Trustee: windows.TRUSTEE{
 			TrusteeForm:  windows.TRUSTEE_IS_SID,
-			TrusteeType:  windows.TRUSTEE_IS_WELL_KNOWN_GROUP,
+			TrusteeType:  windows.TRUSTEE_IS_GROUP,
 			TrusteeValue: windows.TrusteeValueFromSID(sid),
 		},
 	}}, dacl)
+	runtime.KeepAlive(sid) // the entry holds its address as a number
+	runtime.KeepAlive(sd)
 	if err != nil {
 		return fmt.Errorf("build the DACL: %w", err)
 	}

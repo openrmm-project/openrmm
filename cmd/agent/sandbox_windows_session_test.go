@@ -19,19 +19,14 @@ import (
 	"github.com/p1ngu/rmm/internal/protocol"
 )
 
-// logonSessionOf returns the logon session a token belongs to
-// (TOKEN_STATISTICS.AuthenticationId).
-func logonSessionOf(t *testing.T, token windows.Token) windows.LUID {
+// sessionOf is logonSessionOf for a token the test counts on.
+func sessionOf(t *testing.T, token windows.Token) windows.LUID {
 	t.Helper()
-	var stats struct {
-		TokenID, AuthenticationID windows.LUID
-		Rest                      [40]byte
-	}
-	var n uint32
-	if err := windows.GetTokenInformation(token, windows.TokenStatistics, (*byte)(unsafe.Pointer(&stats)), uint32(unsafe.Sizeof(stats)), &n); err != nil {
+	session, err := logonSessionOf(token)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return stats.AuthenticationID
+	return session
 }
 
 // tokenOfHeldRun starts a sandboxed run that waits and opens its token.
@@ -60,12 +55,11 @@ func TestSandboxedWindowsRunHasItsOwnLogonSession(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	service := windows.LUID{LowPart: 0x3e5} // LOCALSERVICE_LUID
-	agent := logonSessionOf(t, windows.GetCurrentProcessToken())
-	first, second := logonSessionOf(t, tokenOfHeldRun(t, ctx)), logonSessionOf(t, tokenOfHeldRun(t, ctx))
+	agent := sessionOf(t, windows.GetCurrentProcessToken())
+	first, second := sessionOf(t, tokenOfHeldRun(t, ctx)), sessionOf(t, tokenOfHeldRun(t, ctx))
 	for _, run := range []windows.LUID{first, second} {
-		if run == agent || run == service {
-			t.Errorf("a run is in the logon session %+v, which is the agent's (%+v) or that of every Local Service program (%+v)", run, agent, service)
+		if run == agent || run == localServiceSession {
+			t.Errorf("a run is in the logon session %+v, which is the agent's (%+v) or that of every Local Service program (%+v)", run, agent, localServiceSession)
 		}
 	}
 	if first == second {
@@ -95,7 +89,7 @@ func TestSandboxedWindowsRunIsNotTheAgentsIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, g := range groups.AllGroups() {
-		if g.Attributes&windows.SE_GROUP_ENABLED != 0 && isPrivilegedWindowsSID(g.Sid) {
+		if g.Attributes&windows.SE_GROUP_ENABLED != 0 && (isPrivilegedWindowsSID(g.Sid) || g.Sid.IsWellKnown(windows.WinRestrictedCodeSid)) {
 			t.Errorf("the run belongs to %s", g.Sid)
 		}
 	}
@@ -138,6 +132,15 @@ func TestSandboxRefusesABaseTokenThatIsNotWhatItAskedFor(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer base.Close()
+	// Local Service, with the run's SID, but in the session its programs share.
+	service, err := localServiceToken(jobSID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	if err := checkSandboxIdentity(service, jobSID); !errors.Is(err, errSandboxIdentityUnexpected) {
+		t.Errorf("a token in the logon session of Local Service was accepted: %v", err)
+	}
 	other, err := newJobSandboxSID()
 	if err != nil {
 		t.Fatal(err)

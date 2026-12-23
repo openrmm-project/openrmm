@@ -97,6 +97,36 @@ func TestPolicyFileAsRootNeedsATrustedPath(t *testing.T) {
 		must(t, os.Symlink(filepath.Join(theirs, "etc"), link))
 		refused(t, filepath.Join(link, "policy.json"), "is owned by uid 12345")
 	})
+	// Both ends of the way are root's, but somebody else chooses one in between.
+	t.Run("a link through a link of another owner", func(t *testing.T) {
+		dir, _ := setup(t)
+		top := filepath.Dir(filepath.Dir(dir))
+		shared := filepath.Join(top, "shared")
+		must(t, os.Mkdir(shared, 0o755))
+		must(t, os.Chmod(shared, 0o777|os.ModeSticky))
+		theirs := filepath.Join(shared, "theirs")
+		must(t, os.Symlink(dir, theirs))
+		must(t, os.Lchown(theirs, other, 0))
+		link := filepath.Join(filepath.Dir(dir), "link")
+		must(t, os.Symlink(theirs, link))
+		refused(t, filepath.Join(link, "policy.json"), "is owned by uid 12345")
+		must(t, os.Lchown(theirs, 0, 0))
+		accepted(t, filepath.Join(link, "policy.json"))
+	})
+	t.Run("control: a relative link", func(t *testing.T) {
+		dir, _ := setup(t)
+		link := filepath.Join(filepath.Dir(dir), "link")
+		must(t, os.Symlink("../etc/./"+filepath.Base(dir), link))
+		accepted(t, filepath.Join(link, "policy.json"))
+	})
+	t.Run("a link to itself", func(t *testing.T) {
+		dir, _ := setup(t)
+		link := filepath.Join(filepath.Dir(dir), "link")
+		must(t, os.Symlink("link", link))
+		if err := onlyRootLeadsTo(link); err == nil || !strings.Contains(err.Error(), "too many links") {
+			t.Fatalf("err = %v", err)
+		}
+	})
 }
 
 // A named pipe would keep the agent waiting for a writer.

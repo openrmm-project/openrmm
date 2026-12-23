@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/p1ngu/rmm/internal/protocol"
 )
@@ -78,7 +79,7 @@ Software Update found the following new or updated software:
 	Title: Safari, Version: 18.1, Size: 160000KiB, Recommended: YES,
 * Label: Security Response 1
 	Title: Background Security Improvement, Version: 1, Size: 10KiB,`
-	items := parseSoftwareUpdateList(out)
+	items, _ := parseSoftwareUpdateList(out)
 	if len(items) != 3 {
 		t.Fatalf("items = %+v", items)
 	}
@@ -118,6 +119,7 @@ func TestInstallDarwinPatchesAsksForARestartOnlyWhenNeeded(t *testing.T) {
 		list        string
 		listErr     error
 		installOut  string
+		manual      string
 		fails       string // the call that carries this label fails
 		wantCalls   [][]string
 		wantOK      map[string]bool
@@ -131,12 +133,12 @@ func TestInstallDarwinPatchesAsksForARestartOnlyWhenNeeded(t *testing.T) {
 			wantOK:    map[string]bool{testSafariLabel: true},
 		},
 		{
-			name:        "a shutdown is pending only for the update that requests it",
-			ids:         []string{testMacOSLabel, testSafariLabel},
-			list:        strings.Replace(testMacUpdates, "Action: restart", "Action: shut down", 1),
-			wantCalls:   [][]string{{"-i", testSafariLabel}, {"-i", testMacOSLabel}},
-			wantOK:      map[string]bool{testSafariLabel: true, testMacOSLabel: true},
-			wantRestart: map[string]bool{testMacOSLabel: true}, reboot: true,
+			name:      "an update requiring shutdown is left to the operator",
+			ids:       []string{testMacOSLabel, testSafariLabel},
+			list:      strings.Replace(testMacUpdates, "Action: restart", "Action: shut down", 1),
+			wantCalls: [][]string{{"-i", testSafariLabel}},
+			wantOK:    map[string]bool{testSafariLabel: true},
+			manual:    testMacOSLabel,
 		},
 		{
 			name:       "words in a title or usage text do not request a restart",
@@ -149,7 +151,7 @@ func TestInstallDarwinPatchesAsksForARestartOnlyWhenNeeded(t *testing.T) {
 		{
 			name: "a macOS update goes after the others, in its own call",
 			ids:  []string{testMacOSLabel, testSafariLabel, testCLTLabel}, list: testMacUpdates,
-			wantCalls:   [][]string{{"-i", testSafariLabel, testCLTLabel}, {"-i", testMacOSLabel}},
+			wantCalls:   [][]string{{"-i", testSafariLabel}, {"-i", testCLTLabel}, {"-i", testMacOSLabel}},
 			wantOK:      map[string]bool{testSafariLabel: true, testCLTLabel: true, testMacOSLabel: true},
 			wantRestart: map[string]bool{testMacOSLabel: true}, reboot: true,
 		},
@@ -172,23 +174,39 @@ func TestInstallDarwinPatchesAsksForARestartOnlyWhenNeeded(t *testing.T) {
 			wantCalls: [][]string{{"-i", testMacOSLabel}},
 		},
 		{
+			name: "only one of two restart installs fails", ids: []string{testMacOSLabel, testSafariLabel},
+			list:  strings.Replace(testMacUpdates, "160000KiB, Recommended: YES,", "160000KiB, Recommended: YES, Action: restart,", 1),
+			fails: testMacOSLabel, wantCalls: [][]string{{"-i", testMacOSLabel}, {"-i", testSafariLabel}},
+			wantOK: map[string]bool{testSafariLabel: true}, wantRestart: map[string]bool{testSafariLabel: true}, reboot: true,
+		},
+		{
 			name: "a label the list no longer has", ids: []string{"Safari17.0-17.0"}, list: testMacUpdates,
 			wantCalls: [][]string{{"-i", "Safari17.0-17.0"}},
 			wantOK:    map[string]bool{"Safari17.0-17.0": true},
 		},
 		{
 			name: "the list cannot be read", ids: []string{testMacOSLabel, testSafariLabel}, listErr: failed,
-			wantCalls:   [][]string{{"-i", testMacOSLabel, testSafariLabel}},
+			wantCalls:   [][]string{{"-i", testMacOSLabel}, {"-i", testSafariLabel}},
 			wantOK:      map[string]bool{testMacOSLabel: true, testSafariLabel: true},
 			wantRestart: map[string]bool{testMacOSLabel: true, testSafariLabel: true}, reboot: true,
+		},
+		{
+			name: "list failure keeps the other label's result", ids: []string{testMacOSLabel, testSafariLabel}, listErr: failed,
+			fails:       testMacOSLabel,
+			wantCalls:   [][]string{{"-i", testMacOSLabel}, {"-i", testSafariLabel}},
+			wantOK:      map[string]bool{testSafariLabel: true},
+			wantRestart: map[string]bool{testSafariLabel: true}, reboot: true,
+		},
+		{
+			name: "a label missing from the list fails separately", ids: []string{"Absent", testSafariLabel}, list: testMacUpdates,
+			fails: "Absent", wantCalls: [][]string{{"-i", testSafariLabel}, {"-i", "Absent"}},
+			wantOK: map[string]bool{testSafariLabel: true},
 		},
 	}
 	// The approved label can disappear from the list before installation.
 	for _, msg := range []string{
 		"You have installed one or more updates that requires that you restart your computer.",
 		"Please restart immediately.",
-		"To install these updates, your computer must shut down. Your computer will automatically start up to finish installation.",
-		"Please call halt(8) or select Shut Down from the Apple menu.",
 	} {
 		cases = append(cases, installCase{
 			name: msg, ids: []string{testMacOSLabel}, list: "No updates are available.",
@@ -196,6 +214,16 @@ func TestInstallDarwinPatchesAsksForARestartOnlyWhenNeeded(t *testing.T) {
 			wantCalls:   [][]string{{"-i", testMacOSLabel}},
 			wantOK:      map[string]bool{testMacOSLabel: true},
 			wantRestart: map[string]bool{testMacOSLabel: true}, reboot: true,
+		})
+	}
+	for _, msg := range []string{
+		"To install these updates, your computer must shut down. Your computer will automatically start up to finish installation.",
+		"Please call halt(8) or select Shut Down from the Apple menu.",
+	} {
+		cases = append(cases, installCase{
+			name: msg, ids: []string{testMacOSLabel}, list: "No updates are available.",
+			installOut: "Installing update\n" + msg + "\n", manual: testMacOSLabel,
+			wantCalls: [][]string{{"-i", testMacOSLabel}},
 		})
 	}
 	for _, c := range cases {
@@ -224,6 +252,9 @@ func TestInstallDarwinPatchesAsksForARestartOnlyWhenNeeded(t *testing.T) {
 				t.Fatalf("results = %+v, want one for each of %q", results, c.ids)
 			}
 			for _, r := range results {
+				if r.Identifier == c.manual && !strings.Contains(r.Error, "shut down") {
+					t.Errorf("missing shutdown instruction: %+v", r)
+				}
 				if r.Success != c.wantOK[r.Identifier] || r.RebootRequired != c.wantRestart[r.Identifier] || (r.Error == "") != r.Success {
 					t.Errorf("result = %+v, want success %v, restart %v", r, c.wantOK[r.Identifier], c.wantRestart[r.Identifier])
 				}
@@ -316,5 +347,47 @@ func TestHandlePatchInstallWithoutIdentifiersSendsNothing(t *testing.T) {
 	case frame := <-a.send:
 		t.Fatalf("queued %s", frame)
 	default:
+	}
+}
+
+func TestDarwinCancelledInstallPreservesCompletedResults(t *testing.T) {
+	original := softwareUpdate
+	t.Cleanup(func() { softwareUpdate = original })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	softwareUpdate = func(c context.Context, args ...string) ([]byte, error) {
+		if args[0] == "-l" {
+			if d, ok := c.Deadline(); !ok || time.Until(d) > darwinListTimeout {
+				t.Error("list timeout missing")
+			}
+			return []byte(testMacUpdates), nil
+		}
+		if c.Err() != nil {
+			t.Fatal("called installer after cancellation")
+		}
+		cancel()
+		return nil, nil
+	}
+	items, reboot := installDarwinPatches(ctx, []string{testSafariLabel, testMacOSLabel})
+	if reboot || len(items) != 2 || !items[0].Success || items[1].Success || items[1].Error == "" || items[1].RebootRequired {
+		t.Fatalf("cancelled install: %+v, reboot %v", items, reboot)
+	}
+}
+
+func TestDarwinManualShutdownSupersedesRestartInSameRun(t *testing.T) {
+	original := softwareUpdate
+	t.Cleanup(func() { softwareUpdate = original })
+	softwareUpdate = func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] == "-l" {
+			return []byte(testMacUpdates), nil
+		}
+		if args[1] == testSafariLabel {
+			return []byte("Please restart immediately."), nil
+		}
+		return []byte("Your computer must shut down."), nil
+	}
+	items, reboot := installDarwinPatches(context.Background(), []string{testMacOSLabel, testSafariLabel})
+	if reboot || len(items) != 2 || !items[0].Success || !items[0].RebootRequired || items[1].Success || items[1].RebootRequired || !strings.Contains(items[1].Error, "shut down") {
+		t.Fatalf("manual shutdown: %+v, reboot %v", items, reboot)
 	}
 }

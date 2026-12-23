@@ -111,10 +111,9 @@ tag.
 - **Fewer unnecessary restarts after macOS updates.** Every successful install,
   even a Safari update, used to mark the Mac as needing a restart. The agent
   now checks the update list and installer messages. If the list command fails,
-  the agent still requests a restart after a successful install. Updates marked
-  for restart or shutdown install separately so a failure leaves earlier results
-  intact. Both actions appear as **Restart required**. If macOS requests a
-  shutdown, shut down the Mac to finish the update
+  the agent still requests a restart after a successful install. Updates run
+  separately so a failure leaves earlier results intact. Updates that need
+  a shutdown appear as **Failed** with instructions to finish them manually
   ([#401](https://github.com/openrmm-project/openrmm/issues/401)).
 
 ## [0.14.2] - 2026-12-16

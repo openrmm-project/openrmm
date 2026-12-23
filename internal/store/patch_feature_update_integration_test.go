@@ -66,8 +66,8 @@ func TestFeatureUpdatesInstallOnlyWithARecordedApprovalIntegration(t *testing.T)
 	if err != nil || len(ids) != 1 || ids[0] != "KB5050001" {
 		t.Fatalf("approved identifiers = %v, %v; want only KB5050001", ids, err)
 	}
-	patches, featureUpdates, err := f.st.ClaimApprovedPatchSets(f.ctx, a1, nil)
-	if err != nil || len(patches) != 1 || patches[0] != "KB5050001" || len(featureUpdates) != 0 {
+	patches, featureUpdates, err := f.st.ClaimApprovedPatches(f.ctx, a1, nil)
+	if err != nil || !slices.Equal(patches.Identifiers, []string{"KB5050001"}) || len(featureUpdates.Identifiers) != 0 {
 		t.Fatalf("claim = %v / %v, %v; want the cumulative update only", patches, featureUpdates, err)
 	}
 	wantStatus(t, f, a1, "KB5050002", models.PatchStatusApproved)
@@ -81,9 +81,17 @@ func TestFeatureUpdatesInstallOnlyWithARecordedApprovalIntegration(t *testing.T)
 	if n, err := f.st.ResetAutomaticFeatureUpdateApprovals(f.ctx); err != nil || n != 0 {
 		t.Fatalf("reset after a recorded approval = %d, %v; want 0", n, err)
 	}
-	patches, featureUpdates, err = f.st.ClaimApprovedPatchSets(f.ctx, a1, nil)
-	if err != nil || len(patches) != 0 || len(featureUpdates) != 1 || featureUpdates[0] != "KB5050002" {
-		t.Fatalf("claim = %v / %v, %v; want the feature update alone", patches, featureUpdates, err)
+	patches, featureUpdates, err = f.st.ClaimApprovedPatches(f.ctx, a1, nil)
+	if err != nil || len(patches.Identifiers) != 0 || !slices.Equal(featureUpdates.Identifiers, []string{"KB5050002"}) || !featureUpdates.FeatureUpdates {
+		t.Fatalf("claim = %v / %v, %v; want the feature update alone, marked", patches, featureUpdates, err)
+	}
+	// Only a request that has something to install is registered.
+	var requests []string
+	if err := f.st.pool.QueryRow(f.ctx, `SELECT array_agg(request_id ORDER BY dispatched_at) FROM agent_reboot_patch_results WHERE agent_id=$1 AND request_id<>''`, a1).Scan(&requests); err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 2 || requests[1] != featureUpdates.RequestID {
+		t.Fatalf("registered requests = %v; want one for each claim", requests)
 	}
 	wantStatus(t, f, a1, "KB5050002", models.PatchStatusInstalling)
 }
@@ -99,7 +107,7 @@ func TestFeatureUpdateDeclinedForTheDeviceIsNotClaimedIntegration(t *testing.T) 
 	if _, err := f.st.pool.Exec(f.ctx, `UPDATE agent_patches SET status='approved' WHERE agent_id=$1`, a1); err != nil {
 		t.Fatal(err)
 	}
-	if _, featureUpdates, err := f.st.ClaimApprovedPatchSets(f.ctx, a1, nil); err != nil || len(featureUpdates) != 0 {
+	if _, featureUpdates, err := f.st.ClaimApprovedPatches(f.ctx, a1, nil); err != nil || len(featureUpdates.Identifiers) != 0 {
 		t.Fatalf("claim = %v, %v; want nothing", featureUpdates, err)
 	}
 }
@@ -171,12 +179,18 @@ func TestAutomaticRebootWaitsForARunningInstallIntegration(t *testing.T) {
 	if !eligible() {
 		t.Fatal("a pending restart with no install running is not eligible")
 	}
-	if _, featureUpdates, err := f.st.ClaimApprovedPatchSets(f.ctx, a1, nil); err != nil || len(featureUpdates) != 1 {
-		t.Fatalf("claim = %v, %v", featureUpdates, err)
+	claim := func() string {
+		t.Helper()
+		if _, err := f.st.pool.Exec(f.ctx, `UPDATE agent_patches SET status='approved' WHERE agent_id=$1`, a1); err != nil {
+			t.Fatal(err)
+		}
+		_, featureUpdates, err := f.st.ClaimApprovedPatches(f.ctx, a1, nil)
+		if err != nil || len(featureUpdates.Identifiers) != 1 {
+			t.Fatalf("claim = %v, %v", featureUpdates, err)
+		}
+		return featureUpdates.RequestID
 	}
-	if err := f.st.RecordPatchInstallRequest(f.ctx, a1, "install-one"); err != nil {
-		t.Fatal(err)
-	}
+	first := claim()
 	if eligible() {
 		t.Fatal("eligible while an install is running")
 	}
@@ -184,25 +198,31 @@ func TestAutomaticRebootWaitsForARunningInstallIntegration(t *testing.T) {
 		t.Fatalf("automatic restart claimed during an install: %v", err)
 	}
 	// The result ends the install, even one that leaves an update out.
-	if err := f.st.ApplyPatchResult(f.ctx, a1, &protocol.PatchResultMsg{RequestID: "install-one"}); err != nil {
+	if err := f.st.ApplyPatchResult(f.ctx, a1, &protocol.PatchResultMsg{RequestID: first}); err != nil {
 		t.Fatal(err)
 	}
 	wantStatus(t, f, a1, "KB5050002", models.PatchStatusInstalling)
 	if !eligible() {
 		t.Fatal("not eligible after the result arrived")
 	}
-	// An agent that never answered does not hold the restart for good.
-	if err := f.st.RecordPatchInstallRequest(f.ctx, a1, "install-two"); err != nil {
-		t.Fatal(err)
-	}
+	// So does the result of an older agent, which does not return the ID.
+	claim()
 	if eligible() {
 		t.Fatal("eligible while a second install is running")
 	}
-	if _, err := f.st.pool.Exec(f.ctx, `UPDATE agent_patches SET install_claimed_at=now()-interval '8 hours' WHERE agent_id=$1`, a1); err != nil {
+	if err := f.st.ApplyPatchResult(f.ctx, a1, &protocol.PatchResultMsg{Results: []protocol.PatchResultItem{{Identifier: "KB5050002", Error: "failed"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if !eligible() {
-		t.Fatal("an old claim still holds the restart")
+		t.Fatal("not eligible after a result without a request ID")
+	}
+	// An agent that never answered does not hold the restart for good.
+	claim()
+	if _, err := f.st.pool.Exec(f.ctx, `UPDATE agent_reboot_patch_results SET dispatched_at=now()-interval '8 hours' WHERE agent_id=$1`, a1); err != nil {
+		t.Fatal(err)
+	}
+	if !eligible() {
+		t.Fatal("an old request still holds the restart")
 	}
 	if _, err := f.st.ClaimAutomaticRebootRequest(f.ctx, a1); err != nil {
 		t.Fatalf("claim after an old install: %v", err)

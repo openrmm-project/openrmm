@@ -463,6 +463,18 @@ raised, acknowledged, suppressed, resolved, reopened, and `task_run` when a task
 that runs on check failure started, failed to start or was over its limit for it. The alert row holds current
 state; this holds how it got there.
 
+### `device_events`
+What a device's [History tab](29-device-history.md) shows that no other table
+keeps: `kind` (`patch_installed`, `patch_failed`, `patch_scan_failed`,
+`restarted`, `agent_updated`, `online`, `offline`), `title` (the patch's),
+`detail` jsonb (identifier and error of a patch, error category of a scan, the
+versions of an agent update or an estimated restart flag) and `created_at`.
+For restarts, the timestamp records when the server observed a changed boot ID.
+Without a boot ID, it records the estimated boot time and `detail.estimated` is
+true. The trigger `agents_device_events` on `agents` writes the last
+four kinds and keeps the newest 1,000 of each per device. Rows go after
+`RMM_DEVICE_HISTORY_RETENTION_DAYS` (365), or with the device.
+
 ### `alert_suppressions`
 A silence or maintenance window (`kind` = `silence`/`maintenance`, `ends_at`,
 `reason`, author). Lets a known-noisy condition or a planned window stop mailing
@@ -488,6 +500,8 @@ must be recovered separately with the database backup.
 `agent_patches` tracks each device's missing/approved/installing/installed/failed/
 excluded state, with server times for the install claim (`install_claimed_at`)
 and its result (`install_result_at`) so an older scan cannot reopen them.
+Migration 056 adds `install_request_id` for each outstanding install. The
+server clears it on completion or if it cannot queue the install.
 `agent_patch_scan_state` holds one row per device: the current scan request and
 its deadline, the last attempt and last success, the last refreshed catalog,
 the scan source and the failure count used for backoff (migration 049). `patch_approvals` stores the latest global/client/site/agent

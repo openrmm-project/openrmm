@@ -18,6 +18,22 @@ tag.
   - Added global Admin settings under **Configuration → Remote access → Native** to display the technician's account username in the remote session chat (`remote.show_technician_name`) and upload a custom company PNG/JPEG logo (`PUT/GET/DELETE /api/config/remote-logo`, normalized to a PNG up to 400×96, twice the 200×48 it is shown at, so it stays sharp on high-DPI screens, and cached by SHA-256 outside the macOS `.app` bundle, falling back to OpenRMM default). An optional company name (`remote.company_name`) appears next to the logo.
   - The chat and approval windows on Windows, macOS, and Linux show the company logo, and the company name when set, on a light background. When neither is configured, both show the OpenRMM mark and name. The approval window shows the request, a countdown, and **Allow** and **Deny** buttons. Escape denies the request. Enter never approves it.
   - Chat opens at the bottom right without taking focus. Messages show the sender and time, and session notices appear separately. The chat says when a guest joins the session, once the server reports the guest connected. Windows follows display scaling. Linux uses anti-aliased text on TrueColor displays and wraps messages to fit the window.
+- **Each device has a History tab: what it has done, newest first.** OS
+  patch installs and failures (with the error the agent reported), failed
+  patch scans, scripts and scheduled task runs, alerts raised and resolved,
+  restarts, agent updates, remote sessions and the changes people made to the
+  device, with online/offline on request. Restarts inferred from uptime on
+  devices without a boot ID are marked as estimates. Category buttons and "Problems only"
+  filter it, and failed entries expand to the error or the end of the job
+  output. Before, a failed OS update appeared nowhere: patch installs are not
+  jobs, and each result overwrote the last. Migration 055 adds
+  `device_events` for what is otherwise overwritten; the rest is read from
+  jobs, alert events and the audit log. `GET /api/devices/{id}/history`
+  serves it, each entry behind the permission that guards its source: those
+  from the audit log, remote sessions included, need `audit.view`. What
+  `device_events` holds is kept for `RMM_DEVICE_HISTORY_RETENTION_DAYS` (365).
+  See [docs/29-device-history.md](docs/29-device-history.md)
+  ([#381](https://github.com/openrmm-project/openrmm/pull/381)).
 - **The macOS agents are signed as `io.openrmm.agent`, so an MDM can grant them
   Full Disk Access.** Go's linker left the Intel agent unsigned and signed the
   Apple Silicon one ad hoc as `a.out`, an identifier every Go binary shares.
@@ -161,6 +177,20 @@ tag.
   scheduled tasks using it will have nothing to run, and a delete the server
   refuses shows why instead of doing nothing
   ([#416](https://github.com/openrmm-project/openrmm/pull/416)).
+- **Fewer unnecessary restarts after macOS updates.** Every successful install,
+  even a Safari update, used to mark the Mac as needing a restart. The agent
+  now checks the update list and installer messages. If the list command fails,
+  the agent still requests a restart after a successful install. Updates run
+  separately so a failure leaves earlier results intact. Updates that need
+  a shutdown appear as **Failed** with instructions to finish them manually
+  ([#401](https://github.com/openrmm-project/openrmm/issues/401)).
+- **Inventory reports only export rows from the selected report and filters.**
+  Switching tabs or changing the client, site or department could put the
+  previous rows under new CSV headers, even after a request failed. The
+  download now waits for a successful response. Hiding every column disables
+  search and CSV export and shows a button to restore all columns for that
+  report. The selection is remembered across reloads
+  ([#414](https://github.com/openrmm-project/openrmm/pull/414)).
 
 ## [0.14.2] - 2026-12-16
 

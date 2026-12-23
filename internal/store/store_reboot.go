@@ -89,12 +89,12 @@ func (s *Store) ReleaseRebootRequest(ctx context.Context, id, token string) erro
 // The agent holds a restart until its install ends, which for a Windows feature
 // update can be hours later and outside the maintenance window, so an automatic
 // restart is not sent meanwhile. Seven hours cover the agent's limits for one
-// request of patches and one of feature updates; an older claim is from an
+// request of patches and one of feature updates; an older request is from an
 // agent that never answered.
-const noPatchInstallSQL = `NOT (EXISTS (SELECT 1 FROM agent_patches ap WHERE ap.agent_id=agents.id
-  AND ap.status='installing' AND ap.install_claimed_at>clock_timestamp()-interval '7 hours')
- AND EXISTS (SELECT 1 FROM agent_reboot_patch_results r WHERE r.agent_id=agents.id
-  AND r.recorded_at IS NULL AND r.dispatched_at>clock_timestamp()-interval '7 hours'))`
+const noPatchInstallSQL = `NOT EXISTS (SELECT 1 FROM agent_patches ap
+  JOIN agent_reboot_patch_results r ON r.agent_id=ap.agent_id AND r.request_id=ap.install_request_id
+  WHERE ap.agent_id=agents.id AND ap.status='installing' AND r.recorded_at IS NULL
+  AND r.dispatched_at>clock_timestamp()-interval '7 hours')`
 
 // Automatic reboot accepts a fresh positive OS observation or a patch result.
 // Neither source permits repeated requests for the same observation/result.

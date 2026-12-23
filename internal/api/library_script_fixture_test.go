@@ -22,6 +22,17 @@ func (f *scriptFixture) libraryScript() string {
 	return sc.ID
 }
 
+// reviewed is the body that approves a library script as it is now: the hash of
+// what the person who approves it has just read.
+func (f *scriptFixture) reviewed(id string) string {
+	f.t.Helper()
+	sc, err := f.store.GetScript(context.Background(), id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return `{"content_hash":"` + sc.ContentHashNow() + `"}`
+}
+
 // pendingLibraryScript saves a library script an AI proposed that nobody has
 // approved yet, and returns its id.
 func (f *scriptFixture) pendingLibraryScript() string {

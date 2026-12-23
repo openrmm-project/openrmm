@@ -351,7 +351,7 @@ function ScriptEditor({ script, onClose, categories = [] }) {
   const [approving, setApproving] = useState(false);
   const approve = async () => {
     setApproving(true);
-    try { await api.approveScript(script.id); toast.success(t('proposal.approved'), script.name); setReviewing(false); onClose(); }
+    try { await api.approveScript(script.id, script.content_hash); toast.success(t('proposal.approved'), script.name); setReviewing(false); onClose(); }
     catch (e) { toast.error(t('common.failed'), e.message); }
     finally { setApproving(false); }
   };

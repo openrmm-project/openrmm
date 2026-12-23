@@ -339,13 +339,6 @@ func proposeEdit(ctx context.Context, tc ToolContext, kind string, args json.Raw
 	if err := models.ValidateEditChanges(kind, &in.EditChanges); err != nil {
 		return nil, err
 	}
-	changes, err := json.Marshal(in.EditChanges)
-	if err != nil {
-		return nil, err
-	}
-	if len(changes) > models.MaxEditChangeBytes {
-		return nil, fmt.Errorf("the proposal is larger than %d bytes", models.MaxEditChangeBytes)
-	}
 	t, err := tc.editTarget(ctx, kind, in.ID, true)
 	if err != nil {
 		return nil, err
@@ -359,6 +352,7 @@ func proposeEdit(ctx context.Context, tc ToolContext, kind string, args json.Raw
 		if err := validateEditedObject(kind, t.Object, in.Fields); err != nil {
 			return nil, fmt.Errorf("the edit would not be valid, nothing was proposed: %w", err)
 		}
+		storedScriptConfig(kind, t.Object, in.Fields)
 		if err := tc.requireEditScript(ctx, kind, t, &in.EditChanges); err != nil {
 			return nil, fmt.Errorf("nothing was proposed: %w", err)
 		}
@@ -416,6 +410,13 @@ func proposeEdit(ctx context.Context, tc ToolContext, kind string, args json.Raw
 			}
 		}
 	}
+	changes, err := json.Marshal(in.EditChanges)
+	if err != nil {
+		return nil, err
+	}
+	if len(changes) > models.MaxEditChangeBytes {
+		return nil, fmt.Errorf("the proposal is larger than %d bytes", models.MaxEditChangeBytes)
+	}
 	p, err := tc.Store.CreateEditProposal(ctx, &models.EditProposal{
 		Kind: kind, TargetID: in.ID, BaseHash: t.View.Hash(), Changes: changes, Reason: in.Reason, ProposedBy: tc.proposalActor(),
 	})
@@ -461,6 +462,20 @@ func (tc ToolContext) requireEditScript(ctx context.Context, kind string, t *sto
 		return store.ErrEditRaisesMode
 	}
 	return nil
+}
+
+// storedScriptConfig rewrites the config an edit gives a script check as it will
+// be stored once applied: the library script and the sandbox options, and
+// nothing else. The person reviewing the edit then reads what they would save.
+// The edit was validated before.
+func storedScriptConfig(kind string, object map[string]any, fields map[string]json.RawMessage) {
+	raw, changed := fields["config"]
+	if kind != models.EditCheck || object["type"] != models.CheckScript || !changed {
+		return
+	}
+	if cfg, err := models.ParseScriptCheckConfig(raw); err == nil {
+		fields["config"] = cfg.Raw()
+	}
 }
 
 // validateEditedObject runs the validation the object's edit handler runs, on

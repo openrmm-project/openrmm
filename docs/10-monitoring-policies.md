@@ -223,6 +223,12 @@ changes every task and check that runs it.
   answers 409 and names the tasks and checks that run it.
 - A check carries no script variables to the device, so a script check cannot
   use a script that declares variables. Tasks can.
+- Nobody is there to fill in a parameter when a task or a script check runs, so
+  neither can use a script that declares any (400). One that declares them later
+  stops what runs it, and those tasks and checks can still be edited to switch
+  them off or to pick another script.
+- `config` names its fields exactly as written here. `Script_ID` for `script_id`
+  is a 400, because a person reviewing the check would not be shown the script.
 - **Upgrading.** Migration `056` converts every task and script check that
   carries code of its own into a script of the library, so nothing stops
   running. The new script has the shell, the code and the execution mode the
@@ -240,8 +246,12 @@ changes every task and check that runs it.
   `scripts.view` reads every script, while tasks and checks are visible only
   inside a user's scope. A converted script therefore starts **hidden from users
   restricted to a scope of clients** (`hidden_from_scoped`): they do not list,
-  open, run or pick it, and cannot hand it to another task or check, but the
-  tasks and checks they already manage keep running it. Unrestricted
+  open or run it, and cannot choose it for a new task or check, or for one that
+  runs another script, but the
+  tasks and checks they already manage keep running it. They manage those as
+  before: they can attach one to another of their devices or make a device's own
+  copy of it. A job is the record of what ran on a device, so the jobs of their
+  own devices show the code that ran there, as they always have. Unrestricted
   administrators see the script, with a badge, and decide in the script's panel
   *Who sees this script* when to show it to everyone. Read the code for passwords
   or keys first: it was written for a task, not for the whole library.

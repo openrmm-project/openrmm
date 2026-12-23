@@ -63,7 +63,7 @@ func TestAIProposalsReviewThroughTheAPIE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"/api/script-variables/" + variable.ID + "/approve", "/api/scripts/" + script.ID + "/approve"} {
-		if rec := f.do(http.MethodPost, path, `{}`); rec.Code != http.StatusForbidden {
+		if rec := f.do(http.MethodPost, path, f.reviewed(script.ID)); rec.Code != http.StatusForbidden {
 			t.Fatalf("scoped approval %s = %d", path, rec.Code)
 		}
 	}
@@ -71,10 +71,10 @@ func TestAIProposalsReviewThroughTheAPIE2E(t *testing.T) {
 
 	// Approve each once; the second time is a conflict.
 	for _, path := range []string{"/api/script-variables/" + variable.ID + "/approve", "/api/scripts/" + script.ID + "/approve"} {
-		if rec := f.do(http.MethodPost, path, `{}`); rec.Code != http.StatusOK {
+		if rec := f.do(http.MethodPost, path, f.reviewed(script.ID)); rec.Code != http.StatusOK {
 			t.Fatalf("approve %s = %d %s", path, rec.Code, rec.Body.String())
 		}
-		if rec := f.do(http.MethodPost, path, `{}`); rec.Code != http.StatusConflict {
+		if rec := f.do(http.MethodPost, path, f.reviewed(script.ID)); rec.Code != http.StatusConflict {
 			t.Fatalf("second approval %s = %d", path, rec.Code)
 		}
 	}

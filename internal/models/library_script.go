@@ -58,6 +58,25 @@ func (c ScriptCheckConfig) Raw() json.RawMessage {
 	return raw
 }
 
+// exactConfigKeys refuses a field of a script check config written with other
+// letters, "SCRIPT_ID" for one. This server's decoder would read it as the field
+// and the console, whose names are exact, would not: a person reviewing the
+// check would be shown another script than the one it runs, or none.
+func exactConfigKeys(raw json.RawMessage) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return fmt.Errorf("script check config must be a JSON object")
+	}
+	for name := range fields {
+		for _, exact := range []string{"script_id", "network", "constrained_language", "script"} {
+			if name != exact && strings.EqualFold(name, exact) {
+				return fmt.Errorf("script check config: write %q as %q", name, exact)
+			}
+		}
+	}
+	return nil
+}
+
 // ParseScriptCheckConfig reads and validates the config of a script check. A
 // config that carries script text is refused (ErrInlineScript); the shell the
 // old shape carried is ignored, because the library script has one.
@@ -68,6 +87,9 @@ func ParseScriptCheckConfig(raw json.RawMessage) (ScriptCheckConfig, error) {
 	}
 	if len(raw) == 0 {
 		return ScriptCheckConfig{}, ErrScriptRequired
+	}
+	if err := exactConfigKeys(raw); err != nil {
+		return ScriptCheckConfig{}, err
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return ScriptCheckConfig{}, fmt.Errorf("script check config must be a JSON object")
@@ -117,6 +139,11 @@ var ErrScriptAwaitingReview = errors.New("the library script this runs is a prop
 // script variables. A check carries no variables to the device; a script that
 // reads one would only fail there, so the check is refused up front.
 var ErrCheckScriptVariables = errors.New("this script reads script variables, which tasks and jobs can bind but checks cannot: pick a script without variables")
+
+// ErrScriptAsksForParameters is a task or script check pointed at a script with
+// parameters. They are filled in by whoever runs it, and nobody is there when a
+// task or check runs.
+var ErrScriptAsksForParameters = errors.New("this script asks for parameters each time it runs, which tasks and checks cannot fill in: pick a script without parameters")
 
 // ScriptVisibleTo reports whether a user may see a library script. A user
 // restricted to a scope of clients (scoped) does not see a script hidden from

@@ -67,15 +67,22 @@ func TestParseScriptCheckConfig(t *testing.T) {
 		want error
 		dead bool // an error that is neither of the two sentinel errors
 	}{
-		"script text of its own":       {`{"shell":"bash","script":"echo hi"}`, ErrInlineScript, false},
-		"script text and an id":        {`{"script_id":"` + libraryScriptTestID + `","script":"echo hi"}`, ErrInlineScript, false},
-		"no config":                    {``, ErrScriptRequired, false},
-		"no id":                        {`{"network":"none"}`, ErrScriptRequired, false},
-		"a blank id":                   {`{"script_id":"  "}`, ErrScriptRequired, false},
-		"an id that is not an id":      {`{"script_id":"restart-cups"}`, nil, true},
-		"not an object":                {`[1]`, nil, true},
-		"a library script":             {`{"script_id":"` + libraryScriptTestID + `"}`, nil, false},
-		"a library script and a shell": {`{"script_id":"` + libraryScriptTestID + `","shell":"bash"}`, nil, false},
+		"script text of its own":  {`{"shell":"bash","script":"echo hi"}`, ErrInlineScript, false},
+		"script text and an id":   {`{"script_id":"` + libraryScriptTestID + `","script":"echo hi"}`, ErrInlineScript, false},
+		"no config":               {``, ErrScriptRequired, false},
+		"no id":                   {`{"network":"none"}`, ErrScriptRequired, false},
+		"a blank id":              {`{"script_id":"  "}`, ErrScriptRequired, false},
+		"an id that is not an id": {`{"script_id":"restart-cups"}`, nil, true},
+		"not an object":           {`[1]`, nil, true},
+		"a library script":        {`{"script_id":"` + libraryScriptTestID + `"}`, nil, false},
+		// The console reads exact names, so the server takes no other: the person
+		// who reviews the check has to see the script it runs.
+		"the id in other letters":       {`{"SCRIPT_ID":"` + libraryScriptTestID + `"}`, nil, true},
+		"two ids, one in other letters": {`{"script_id":"` + libraryScriptTestID + `","Script_Id":"11111111-1111-4111-8111-111111111111"}`, nil, true},
+		"an id with a long s":           {`{"script_id":"` + libraryScriptTestID + `","\u017fcript_id":"11111111-1111-4111-8111-111111111111"}`, nil, true},
+		"an option in other letters":    {`{"script_id":"` + libraryScriptTestID + `","Network":"none"}`, nil, true},
+		"text of its own in capitals":   {`{"script_id":"` + libraryScriptTestID + `","SCRIPT":"echo hi"}`, nil, true},
+		"a library script and a shell":  {`{"script_id":"` + libraryScriptTestID + `","shell":"bash"}`, nil, false},
 	} {
 		cfg, err := ParseScriptCheckConfig(json.RawMessage(tc.raw))
 		switch {

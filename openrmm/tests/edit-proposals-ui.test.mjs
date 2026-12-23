@@ -24,7 +24,7 @@ function harness({ perms = null, data = {} } = {}) {
     t: (key, vars) => (vars ? key + ' ' + JSON.stringify(vars) : key),
     timeAgo: (v) => 'ago(' + v + ')',
     api: new Proxy({}, { get: (_, name) => async (...args) => { calls.push([name, ...args]); return {}; } }),
-    ...Object.fromEntries(['Modal', 'Button', 'Icon', 'CodeBlock', 'ExecutionModeBadge'].map((k) => [k, k])),
+    ...Object.fromEntries(['Modal', 'Button', 'Icon', 'CodeBlock', 'ExecutionModeBadge', 'ExecutionModeNotice'].map((k) => [k, k])),
   };
   sandbox.window = { dataBus: { emit: (e) => emitted.push(e) } };
   vm.createContext(sandbox);
@@ -124,4 +124,30 @@ test('an edit that chooses another script names it, says how it runs and shows i
   tree = ui.render('EditProposalReview', { id: 'ep-1', onClose() {} });
   assert.equal(ui.find(tree, (n) => n.props?.['data-edit-script'] !== undefined).length, 0);
   assert.match(ui.find(tree, (n) => n.type === 'CodeBlock')[1].props.code, /^List temp · execmode\.sandboxed \(sc-2\)\n/);
+});
+
+test('an edit to something that runs with full rights says so and shows its code, whatever the edit changes', () => {
+  const elevated = (over = {}) => detail({
+    proposal: { ...detail().proposal, kind: 'task' }, execution_mode: 'elevated', names: {},
+    current: { fields: { name: 'nightly', interval_sec: 300, script_id: 'sc-1' } }, proposed: { fields: { name: 'nightly', interval_sec: 600, script_id: 'sc-1' } },
+    scripts: { 'sc-1': { name: 'Clean temp', shell: 'bash', execution_mode: 'elevated', body: 'rm -rf /tmp/x' } },
+    ...over,
+  });
+  const show = (d) => { const ui = harness({ data: { 'edit-proposal:ep-1': d } }); const tree = ui.render('EditProposalReview', { id: 'ep-1', onClose() {} }); return (pred) => ui.find(tree, pred); };
+  let find = show(elevated());
+  assert.equal(find((n) => n.type === 'ExecutionModeNotice').length, 1);
+  assert.equal(find((n) => n.props?.['data-edit-script'] !== undefined).length, 1);
+  assert.ok(find((n) => n.type === 'CodeBlock').some((n) => n.props.code === 'rm -rf /tmp/x'));
+
+  // A script the reviewer may not see is left out by the server; the notice stays.
+  find = show(elevated({ scripts: {} }));
+  assert.equal(find((n) => n.type === 'ExecutionModeNotice').length, 1);
+  assert.equal(find((n) => n.props?.['data-edit-script'] !== undefined).length, 0);
+
+  // Sandboxed, gone, or something that runs no script: nothing to warn about.
+  for (const d of [elevated({ execution_mode: 'sandboxed' }), elevated({ gone: true }), detail()]) {
+    find = show(d);
+    assert.equal(find((n) => n.type === 'ExecutionModeNotice').length, 0);
+    assert.equal(find((n) => n.props?.['data-edit-script'] !== undefined).length, 0);
+  }
 });

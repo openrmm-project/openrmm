@@ -81,7 +81,7 @@ func TestTasksAndChecksRunOnlyLibraryScriptsE2EIntegration(t *testing.T) {
 		return `{"name":"waiting","script_id":"` + proposed + `","schedule_kind":"interval","interval_sec":3600,"enabled":true}`
 	}
 	expect("PUT", "/api/tasks/"+waiting, switchOn(), 409, "awaiting review")
-	expect("POST", "/api/scripts/"+proposed+"/approve", "", 200, `"pending":false`)
+	expect("POST", "/api/scripts/"+proposed+"/approve", f.reviewed(proposed), 200, `"pending":false`)
 	expect("PUT", "/api/tasks/"+waiting, switchOn(), 200, `"enabled":true`)
 
 	// Pointing a task at another script is an edit of its script_id, recorded.
@@ -113,7 +113,7 @@ func TestTasksAndChecksRunOnlyLibraryScriptsE2EIntegration(t *testing.T) {
 	// An edit with no config keeps the check's script.
 	expect("PUT", "/api/checks/"+check, `{"type":"script","name":"renamed","interval_sec":300,"timeout_sec":30,"failure_count":2,"recovery_count":2}`, 200, `"script_id":"`+approved+`"`)
 	expect("PUT", "/api/checks/"+waitingCheck, `{"type":"script","name":"waiting","interval_sec":300,"timeout_sec":30,"failure_count":2,"recovery_count":2,"enabled":true}`, 409, "awaiting review")
-	expect("POST", "/api/scripts/"+pending2+"/approve", "", 200, `"pending":false`)
+	expect("POST", "/api/scripts/"+pending2+"/approve", f.reviewed(pending2), 200, `"pending":false`)
 	expect("PUT", "/api/checks/"+waitingCheck, `{"type":"script","name":"waiting","interval_sec":300,"timeout_sec":30,"failure_count":2,"recovery_count":2,"enabled":true}`, 200, `"enabled":true`)
 
 	// ---- A script that tasks and checks run cannot be deleted ----

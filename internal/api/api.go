@@ -2174,6 +2174,21 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, job)
 }
 
+// jobFor is a job as the answer to somebody who acted on it, or started it.
+// Acting on a job is not reading it: its output is for whoever may see the jobs,
+// and its code for them or whoever may open the library.
+func jobFor(r *http.Request, job *models.Job) *models.Job {
+	if job == nil || hasPermission(r, models.PermJobsView) {
+		return job
+	}
+	shown := *job
+	shown.Stdout, shown.Stderr = "", ""
+	if !hasPermission(r, models.PermScriptsView) {
+		shown.Script = ""
+	}
+	return &shown
+}
+
 func (s *Server) approveJob(w http.ResponseWriter, r *http.Request) {
 	if !s.requireJobAgent(w, r, chi.URLParam(r, "id")) {
 		return
@@ -2183,7 +2198,7 @@ func (s *Server) approveJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, httpStatusFor(err), err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, job)
+	writeJSON(w, http.StatusOK, jobFor(r, job))
 }
 
 func (s *Server) rejectJob(w http.ResponseWriter, r *http.Request) {
@@ -2195,7 +2210,7 @@ func (s *Server) rejectJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, httpStatusFor(err), err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, job)
+	writeJSON(w, http.StatusOK, jobFor(r, job))
 }
 
 func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request) {
@@ -2207,7 +2222,7 @@ func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, httpStatusFor(err), err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, job)
+	writeJSON(w, http.StatusOK, jobFor(r, job))
 }
 
 // completeJob force-finalizes a stuck in-flight job. Body: {"success": bool}
@@ -2226,7 +2241,7 @@ func (s *Server) completeJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, httpStatusFor(err), err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, job)
+	writeJSON(w, http.StatusOK, jobFor(r, job))
 }
 
 // ---------- audit ----------

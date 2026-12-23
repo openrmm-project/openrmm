@@ -67,6 +67,10 @@ func TestLibraryOnlyMigrationConvertsInlineCodePostgres(t *testing.T) {
 	// is only something a client left there.
 	check(oddCheck, "script", "Odd", `{"script_id":"not-an-id","shell":"","script":"uptime"}`, "", "", true)
 
+	// A client of the API could spell the keys with other letters.
+	spelledCheck := uuid.NewString()
+	check(spelledCheck, "script", "Spelled", `{"Shell":"sh","Script":"echo \"script\": spelled","network":"none"}`, "", "", true)
+
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -153,6 +157,11 @@ func TestLibraryOnlyMigrationConvertsInlineCodePostgres(t *testing.T) {
 	if sc, err = st.GetScript(ctx, sid); err != nil || sc.Shell != "bash" || sc.Body != "uptime" || cfg["script"] != nil {
 		t.Fatalf("a check with something else in script_id = %v %+v %v", cfg, sc, err)
 	}
+	cfg = cfgOf(spelledCheck)
+	sid, _ = cfg["script_id"].(string)
+	if sc, err = st.GetScript(ctx, sid); err != nil || sc.Shell != "sh" || sc.Body != `echo "script": spelled` || len(cfg) != 2 || cfg["network"] != "none" {
+		t.Fatalf("a check whose keys were spelled with other letters = %v %+v %v", cfg, sc, err)
+	}
 	cfg = cfgOf(proposalCheck)
 	sid, _ = cfg["script_id"].(string)
 	if sc, err = st.GetScript(ctx, sid); err != nil || !sc.Pending || sc.ProposedBy != "mcp:claude" {
@@ -167,21 +176,21 @@ func TestLibraryOnlyMigrationConvertsInlineCodePostgres(t *testing.T) {
 
 	// ---- The audit trail names every conversion, and nothing is converted twice ----
 	var n int
-	if err := st.pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action='script.convert' AND actor='system:migration-056'`).Scan(&n); err != nil || n != 7 {
-		t.Fatalf("conversions audited = %d (%v), want 7", n, err)
+	if err := st.pool.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action='script.convert' AND actor='system:migration-056'`).Scan(&n); err != nil || n != 8 {
+		t.Fatalf("conversions audited = %d (%v), want 8", n, err)
 	}
 	var detail string
 	if err := st.pool.QueryRow(ctx, `SELECT detail::text FROM audit_log WHERE action='script.convert' AND detail->>'task_id'=$1`, proposal).Scan(&detail); err != nil || !strings.Contains(detail, `"pending": true`) {
 		t.Fatalf("the audit record of the proposal = %s (%v)", detail, err)
 	}
-	if err := st.pool.QueryRow(ctx, `SELECT count(*) FROM scripts WHERE category IN ('Converted from tasks','Converted from checks')`).Scan(&n); err != nil || n != 7 {
-		t.Fatalf("converted scripts = %d (%v), want 7", n, err)
+	if err := st.pool.QueryRow(ctx, `SELECT count(*) FROM scripts WHERE category IN ('Converted from tasks','Converted from checks')`).Scan(&n); err != nil || n != 8 {
+		t.Fatalf("converted scripts = %d (%v), want 8", n, err)
 	}
 	if err := st.Migrate(ctx); err != nil {
 		t.Fatalf("reapply migrations: %v", err)
 	}
-	if err := st.pool.QueryRow(ctx, `SELECT count(*) FROM scripts WHERE category IN ('Converted from tasks','Converted from checks')`).Scan(&n); err != nil || n != 7 {
-		t.Fatalf("converted scripts after reapplying = %d (%v), want 7", n, err)
+	if err := st.pool.QueryRow(ctx, `SELECT count(*) FROM scripts WHERE category IN ('Converted from tasks','Converted from checks')`).Scan(&n); err != nil || n != 8 {
+		t.Fatalf("converted scripts after reapplying = %d (%v), want 8", n, err)
 	}
 
 	// ---- Hiding is a flag of its own, and a category count honours it ----

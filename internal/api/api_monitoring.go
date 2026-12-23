@@ -133,7 +133,7 @@ func (s *Server) requireTaskScript(w http.ResponseWriter, r *http.Request, t *mo
 	if !models.ScriptMayBeNamed(sc, s.scopeUserID(r) != "", current) {
 		err = store.ErrNoSuchScript
 	}
-	if err != nil {
+	if err != nil && !stillSwitchesOff(err, sc, t.Enabled, current) {
 		writeScriptRefusal(w, err)
 		return false
 	}
@@ -156,7 +156,7 @@ func (s *Server) requireCheckScript(w http.ResponseWriter, r *http.Request, c *m
 	if !models.ScriptMayBeNamed(sc, s.scopeUserID(r) != "", current) {
 		err = store.ErrNoSuchScript
 	}
-	if err != nil {
+	if err != nil && !stillSwitchesOff(err, sc, c.Enabled, current) {
 		writeScriptRefusal(w, err)
 		return false
 	}
@@ -200,6 +200,19 @@ func keepCheckScript(body []byte, c *models.Check, existing *models.Check) {
 	c.Config = existing.Config
 }
 
+// unfitScript reports a script that exists and is approved but that a task or
+// check cannot run, because of what it asks for.
+func unfitScript(err error) bool {
+	return errors.Is(err, models.ErrCheckScriptVariables) || errors.Is(err, models.ErrScriptAsksForParameters)
+}
+
+// stillSwitchesOff reports a script refused as unfit on an edit that leaves the
+// task or check switched off and with the script it had: the script may have
+// changed since, and that must not keep somebody from switching off what runs it.
+func stillSwitchesOff(err error, sc *models.Script, enabled bool, current string) bool {
+	return unfitScript(err) && !enabled && sc != nil && sc.ID == current
+}
+
 // writeScriptRefusal reports why a library script cannot be used: it does not
 // exist (the request is wrong), or it awaits review (the request conflicts with
 // the script's state).
@@ -209,7 +222,7 @@ func writeScriptRefusal(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, store.ErrScriptPending):
 		writeErr(w, http.StatusConflict, models.ErrScriptAwaitingReview.Error())
-	case errors.Is(err, models.ErrCheckScriptVariables):
+	case unfitScript(err):
 		writeErr(w, http.StatusBadRequest, err.Error())
 	default:
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -420,7 +433,15 @@ func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if existing.ProposedBy != "" && existing.ApprovedBy == "" && c.ApprovedBy != "" {
-		_ = s.store.AddAudit(r.Context(), actorOf(r), "check.approve", id, auditLabel("name", c.Name))
+		detail := map[string]any{"name": c.Name, "type": c.Type}
+		if scriptID := checkScriptID(&c); scriptID != "" {
+			detail["script_id"] = scriptID
+			detail["execution_mode"] = models.StoredExecutionMode(c.ExecutionMode)
+			if sc, err := s.store.GetScript(r.Context(), scriptID); err == nil {
+				detail["execution_mode"] = models.LeastPrivileged(models.StoredExecutionMode(c.ExecutionMode), sc.ExecutionMode)
+			}
+		}
+		_ = s.store.AddAudit(r.Context(), actorOf(r), "check.approve", id, alertAuditDetail(detail))
 	}
 	if (existing.Enabled && !c.Enabled) || existing.Type != c.Type {
 		if err := s.cleanupCheckTargets(r, existing, "disabled", "Check disabled by an operator."); err != nil {

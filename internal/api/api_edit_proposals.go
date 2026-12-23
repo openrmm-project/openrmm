@@ -265,7 +265,7 @@ func (s *Server) getEditProposal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	proposed := models.ProposedView(target.View, c)
-	scripts, err := s.editReviewScripts(r, p.Kind, target, c)
+	scripts, mode, err := s.editReviewScripts(r, p.Kind, target, c)
 	if err != nil {
 		writeErr(w, httpStatusFor(err), err.Error())
 		return
@@ -281,6 +281,9 @@ func (s *Server) getEditProposal(w http.ResponseWriter, r *http.Request) {
 	out["pending_target"] = target.Pending
 	out["names"] = s.editNames(r, current, proposed)
 	out["scripts"] = scripts
+	if mode != "" {
+		out["execution_mode"] = mode
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -297,11 +300,23 @@ type editReviewScript struct {
 // editReviewScripts describes, by id, the library scripts a task or check runs
 // before and after the edit: an id alone does not tell a reviewer what the edit
 // would put in place. A script the caller may not see is left out.
-func (s *Server) editReviewScripts(r *http.Request, kind string, t *store.EditTarget, c *models.EditChanges) (map[string]editReviewScript, error) {
-	out := map[string]editReviewScript{}
+//
+// mode is how the script, task or check runs once the edit is applied, empty
+// for what runs no script. It is stated even when the edit does not touch it,
+// and when the script behind it is one the caller may not see: whoever applies
+// an edit to something that runs with full rights is told so.
+func (s *Server) editReviewScripts(r *http.Request, kind string, t *store.EditTarget, c *models.EditChanges) (out map[string]editReviewScript, mode string, err error) {
+	out = map[string]editReviewScript{}
 	scripts, err := s.store.EditScripts(r.Context(), kind, t, c)
 	if err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	if scripts.ProposedID != "" {
+		mode = scripts.ProposedMode
+	}
+	if kind == models.EditScript {
+		stored, _ := models.ProposedView(t.View, c).Fields["execution_mode"].(string)
+		mode = models.StoredExecutionMode(stored)
 	}
 	for _, id := range []string{scripts.CurrentID, scripts.ProposedID} {
 		if _, done := out[id]; done || id == "" {
@@ -312,7 +327,7 @@ func (s *Server) editReviewScripts(r *http.Request, kind string, t *store.EditTa
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if !models.ScriptVisibleTo(sc, s.scopeUserID(r) != "") {
 			continue
@@ -323,7 +338,7 @@ func (s *Server) editReviewScripts(r *http.Request, kind string, t *store.EditTa
 		}
 		out[id] = view
 	}
-	return out, nil
+	return out, mode, nil
 }
 
 // editNames maps the ids a review mentions ("policy:<id>", "agent:<id>",

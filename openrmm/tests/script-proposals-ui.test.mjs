@@ -65,7 +65,7 @@ test('a proposed variable cannot be bound in the script editor', () => {
 
 test('a proposed library script is approved from the editor and cannot run or be released before', async () => {
   const code = slice('function ScriptEditor(', 'function RunOnDevice(');
-  const pending = harness(code, 'ScriptEditor', { script: { id: 's9', name: 'From the AI', shell: 'bash', body: 'echo hi', variables: [], pending: true, proposed_by: 'ai:dana' }, onClose() {} });
+  const pending = harness(code, 'ScriptEditor', { script: { id: 's9', name: 'From the AI', shell: 'bash', body: 'echo hi', variables: [], pending: true, proposed_by: 'ai:dana', content_hash: 'reviewed-hash' }, onClose() {} });
   assert.equal(button(pending, 'script.runOnDevice').length, 0);
   assert.equal(pending.find((n) => n.type === 'AIReleasePanel').length, 0);
   assert.ok(pending.find((n) => n.props?.role === 'note').length === 1 && pending.text().includes('script.pendingHint'));
@@ -75,7 +75,7 @@ test('a proposed library script is approved from the editor and cannot run or be
   const review = pending.find((n) => n.type === 'ReviewModal' && n.props.open)[0];
   assert.ok(review && JSON.stringify(review).includes('echo hi'), 'the review shows the script as it will run');
   await review.props.onConfirm();
-  assert.deepEqual(pending.calls, [['approveScript', 's9']]);
+  assert.deepEqual(pending.calls, [['approveScript', 's9', 'reviewed-hash']]);
   const approved = harness(code, 'ScriptEditor', { script: { id: 's8', name: 'Reviewed', shell: 'bash', body: 'echo hi', variables: [], pending: false }, onClose() {} });
   assert.equal(button(approved, 'proposal.approve').length, 0);
   assert.equal(button(approved, 'script.runOnDevice').length, 1);

@@ -59,6 +59,15 @@ UPDATE tasks
 UPDATE tasks SET shell = '', script = ''
  WHERE script_id IS NOT NULL AND (script <> '' OR shell <> '');
 
+-- A client of the API could write the config of a script check with other
+-- letters ("Script"), and the server and the agent read it all the same. The
+-- names are exact from here on, so those are put right first.
+UPDATE checks
+   SET config = (SELECT jsonb_object_agg(CASE WHEN lower(e.key) IN ('script', 'shell') THEN lower(e.key) ELSE e.key END, e.value)
+                   FROM jsonb_each(config) AS e)
+ WHERE type = 'script' AND jsonb_typeof(config) = 'object' AND config->'script' IS NULL
+   AND config::text ~* '"script" *:';
+
 -- Script checks. The sandbox options stay on the check, which is where they
 -- are chosen. Until now a check ran the text it carried and nothing read a
 -- script_id in its config, so whatever a client left there is replaced.

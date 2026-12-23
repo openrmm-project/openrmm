@@ -628,9 +628,9 @@ function CheckEditor({ check, onClose, devMap, policies, defaultPolicyId }) {
   // the script, and the script carries the code and the shell.
   const [scriptId, setScriptId] = useState(check?.config?.script_id || '');
   const scriptsQ = useQuery(['scripts-check-pick'], () => can('scripts.view') ? api.listScripts() : Promise.resolve({ scripts: [] }), { invalidateOn: ['scripts'] });
-  // A check carries no script variables to the device, so a script that binds
-  // one is not offered.
-  const pickable = (scriptsQ.data?.scripts || []).filter((x) => !(x.variables || []).length || x.id === scriptId);
+  // A check carries no script variables to the device, and nobody is there to
+  // fill in a parameter, so a script that needs either is not offered.
+  const pickable = (scriptsQ.data?.scripts || []).filter((x) => (!(x.variables || []).length && !(x.params || []).length) || x.id === scriptId);
   // A check from before the library-only rule still holds script text.
   const legacyScript = !!check && check.type === 'script' && !check.config?.script_id && !!check.config?.script;
   const [warn, setWarn] = useState(check?.warn_threshold ?? 20);
@@ -912,7 +912,10 @@ function EditProposalReview({ id, onClose }) {
   const scripts = d?.scripts || {};
   const scriptIn = (view) => view?.fields?.script_id || view?.fields?.config?.script_id || '';
   const scriptLabel = (sid) => (scripts[sid] ? `${scripts[sid].name} · ${t(scripts[sid].execution_mode === 'elevated' ? 'execmode.elevated' : 'execmode.sandboxed')} (${sid})` : sid);
-  const newScript = d && !d.gone && scriptIn(d.proposed) !== scriptIn(d.current) ? scripts[scriptIn(d.proposed)] : null;
+  // Shown when the edit chooses another script, and whenever what is edited runs
+  // with full rights: whoever applies it answers for what keeps running.
+  const elevated = !!d && !d.gone && d.execution_mode === 'elevated';
+  const shownScript = d && !d.gone && (elevated || scriptIn(d.proposed) !== scriptIn(d.current)) ? scripts[scriptIn(d.proposed)] : null;
   const fieldValue = (key, v) => {
     if (key === 'script_id' && v) return scriptLabel(v);
     if (key === 'config' && scripts[v?.script_id]) return scriptLabel(v.script_id) + '\n' + editValue(v);
@@ -952,6 +955,7 @@ function EditProposalReview({ id, onClose }) {
         {d?.gone && <div className="text-[12.5px] text-bad">{t('edits.gone')}</div>}
         {d?.stale && <div className="flex items-start gap-2 rounded-xl border border-warn/25 bg-warnsoft px-3.5 py-3 text-[12.5px] text-ink"><Icon name="info" size={15} className="text-warn mt-0.5 shrink-0" />{t('edits.stale')}</div>}
         {d?.pending_target && <div className="flex items-start gap-2 rounded-xl border border-warn/25 bg-warnsoft px-3.5 py-3 text-[12.5px] text-ink" data-edit-blocked="pending"><Icon name="info" size={15} className="text-warn mt-0.5 shrink-0" />{t('edits.pendingTarget')}</div>}
+        {elevated && <ExecutionModeNotice mode="elevated" />}
         {diff && diff.fields.map((f) => (
           <div key={f.key} className="space-y-1.5" data-edit-field={f.key}>
             <div className="text-[12px] font-semibold text-ink mono">{f.key}</div>
@@ -961,10 +965,10 @@ function EditProposalReview({ id, onClose }) {
             </div>
           </div>
         ))}
-        {newScript && (
+        {shownScript && (
           <div className="space-y-1.5" data-edit-script="">
-            <div className="flex items-center gap-2 text-[12px] font-semibold text-ink">{t('edits.script', { name: newScript.name })}<ExecutionModeBadge mode={newScript.execution_mode} size="sm" /></div>
-            {newScript.body ? <CodeBlock code={newScript.body} shell={newScript.shell} maxHeight={260} />
+            <div className="flex items-center gap-2 text-[12px] font-semibold text-ink">{t('edits.script', { name: shownScript.name })}<ExecutionModeBadge mode={d.execution_mode || shownScript.execution_mode} size="sm" /></div>
+            {shownScript.body ? <CodeBlock code={shownScript.body} shell={shownScript.shell} maxHeight={260} />
               : <div className="text-[12px] text-faint">{t('edits.scriptNoCode')}</div>}
           </div>)}
         {diff && <>
@@ -1393,7 +1397,7 @@ function TaskEditor({ task, onClose, devMap, policies, scripts, defaultPolicyId 
         {!onFailure && <PolicyAttachmentActions kind="task" item={task} policyId={defaultPolicyId} onDone={onClose} />}
         {!onFailure && <Field label={t('checks.applyTo')}><AttachmentsField value={atts} onChange={setAtts} devMap={devMap} policies={policies} /></Field>}
         <Field label={t('tasks.col.script')}><Combobox value={scriptId} onChange={(id) => { setScriptId(id); const s = scripts.find((x) => x.id === id); if (s) setExecMode(s.execution_mode === 'elevated' ? 'elevated' : 'sandboxed'); }} placeholder={t('tasks.chooseScript')}
-          options={[...scripts.map((s) => ({ value: s.id, label: s.name })), ...(scriptId && !scripts.some((s) => s.id === scriptId) ? [{ value: scriptId, label: t('tasks.scriptHidden') }] : [])]} /></Field>
+          options={[...scripts.filter((s) => !(s.params || []).length || s.id === scriptId).map((s) => ({ value: s.id, label: s.name })), ...(scriptId && !scripts.some((s) => s.id === scriptId) ? [{ value: scriptId, label: t('tasks.scriptHidden') }] : [])]} /></Field>
         {inline && <>
           <p className="text-[11.5px] text-warn" data-testid="task-legacy-script">{t('tasks.scriptLegacy')}</p>
           <CodeBlock code={task.script} shell={task.shell} maxHeight={180} label={task.shell} />

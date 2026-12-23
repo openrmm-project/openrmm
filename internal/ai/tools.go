@@ -936,7 +936,27 @@ func cancelJobTool(ctx context.Context, tc ToolContext, args json.RawMessage) (a
 			return nil, fmt.Errorf("job is outside your access scope")
 		}
 	}
-	return tc.Jobs.Cancel(ctx, in.JobID, "ai:"+tc.Actor)
+	job, err := tc.Jobs.Cancel(ctx, in.JobID, "ai:"+tc.Actor)
+	if err != nil {
+		return nil, err
+	}
+	return canceledJobForModel(tc, job), nil
+}
+
+// canceledJobForModel is jobForModel for an assistant that acts for somebody who
+// may cancel a job but not read it.
+func canceledJobForModel(tc ToolContext, job *models.Job) map[string]any {
+	out := jobForModel(job)
+	if tc.hasPermission(models.PermJobsView) {
+		return out
+	}
+	for _, name := range []string{"device_output", "note", "truncated"} {
+		delete(out, name)
+	}
+	if !tc.hasPermission(models.PermScriptsView) {
+		delete(out, "script")
+	}
+	return out
 }
 
 func fleetSummary(ctx context.Context, tc ToolContext) (any, error) {

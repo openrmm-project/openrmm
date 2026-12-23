@@ -245,12 +245,30 @@ func (s *Server) setScriptVisibility(w http.ResponseWriter, r *http.Request) {
 
 // approveScript accepts a library script AI Chat or MCP proposed. The library
 // is global, so it takes an unrestricted principal; rejecting is deleting it.
+// Body: {"content_hash": "..."}, the hash of the script that was reviewed. One
+// that was edited since is not what the person read, and is not approved.
 func (s *Server) approveScript(w http.ResponseWriter, r *http.Request) {
 	if !s.requireUnrestricted(w, r, "the global script library") {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	name, err := s.store.ApproveScript(r.Context(), id, actorOf(r), hasPermission(r, models.PermScriptsVariables))
+	var in struct {
+		ContentHash string `json:"content_hash"`
+	}
+	if err := decode(r, &in); err != nil || in.ContentHash == "" {
+		writeErr(w, http.StatusBadRequest, "content_hash of the reviewed script required")
+		return
+	}
+	reviewed, err := s.store.GetScript(r.Context(), id)
+	if err != nil {
+		writeErr(w, httpStatusFor(err), err.Error())
+		return
+	}
+	if in.ContentHash != reviewed.ContentHashNow() {
+		writeErr(w, http.StatusConflict, "the script changed since you viewed it; reload and review it again")
+		return
+	}
+	err = s.store.ApproveScript(r.Context(), reviewed, actorOf(r), hasPermission(r, models.PermScriptsVariables))
 	if errors.Is(err, store.ErrScriptApprovalVariables) {
 		writeErr(w, http.StatusForbidden, err.Error())
 		return
@@ -259,7 +277,7 @@ func (s *Server) approveScript(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, httpStatusFor(err), err.Error())
 		return
 	}
-	detail, _ := json.Marshal(map[string]any{"name": name})
+	detail, _ := json.Marshal(map[string]any{"name": reviewed.Name, "hash": in.ContentHash, "execution_mode": reviewed.ExecutionMode})
 	_ = s.store.AddAudit(r.Context(), actorOf(r), "script.approve", id, detail)
 	out, err := s.store.GetScript(r.Context(), id)
 	if err != nil {
@@ -668,10 +686,5 @@ func (s *Server) runLibraryScript(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, httpStatusFor(err), err.Error())
 		return
 	}
-	// Running a script is not reading it. The code is for whoever may open the
-	// library, or the jobs, where the person who approves one reads it.
-	if !hasPermission(r, models.PermScriptsView) && !hasPermission(r, models.PermJobsView) {
-		job.Script = ""
-	}
-	writeJSON(w, http.StatusCreated, job)
+	writeJSON(w, http.StatusCreated, jobFor(r, job))
 }

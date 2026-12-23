@@ -183,7 +183,9 @@ test('CheckEditor exposes sandbox isolation options only for sandboxed script ch
     useState(initial) { const i = cursor++; if (!(i in states)) states[i] = typeof initial === 'function' ? initial() : initial; return [states[i], (v) => { states[i] = typeof v === 'function' ? v(states[i]) : v; }]; },
     useAuth: () => ({ can: () => true }),
     useToast: () => ({ success() {}, info() {}, error(m) { errors.push(m); } }),
-    useQuery: () => ({ data: { can_manage: false, assignments: [], scripts: [{ id: 'lib-1', name: 'Disk report', shell: 'bash', execution_mode: 'sandboxed' }] } }),
+    useQuery: () => ({ data: { can_manage: false, assignments: [], scripts: [{ id: 'lib-1', name: 'Disk report', shell: 'bash', execution_mode: 'sandboxed' },
+      // Nobody fills in a parameter when a check runs, and it carries no script variables.
+      { id: 'lib-2', name: 'Asks', shell: 'bash', params: [{ name: 'SERVICE' }] }, { id: 'lib-3', name: 'Bound', shell: 'bash', variables: ['KEY'] }] } }),
     checkType: (type) => ({ script: { label: 'Script', cfg: null, dir: 'script' }, diskspace: { label: 'Disk', cfg: 'path', dir: 'low', unit: '%' } }[type] || { label: type }),
     CHECK_TYPES: { diskspace: {}, script: {} },
     serverRuleConfig: () => ({}),

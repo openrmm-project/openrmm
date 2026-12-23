@@ -544,7 +544,8 @@ const api = {
   updateScriptVariable(id, body) { return PUT('/api/script-variables/' + encodeURIComponent(id), body); },
   deleteScriptVariable(id) { return DELETE('/api/script-variables/' + encodeURIComponent(id)); },
   approveScriptVariable(id) { return POST('/api/script-variables/' + encodeURIComponent(id) + '/approve', {}); },
-  approveScript(id) { return POST('/api/scripts/' + encodeURIComponent(id) + '/approve', {}); },
+  // Bound to the content the person read: one edited since is a 409.
+  approveScript(id, contentHash) { return POST('/api/scripts/' + encodeURIComponent(id) + '/approve', { content_hash: contentHash }); },
   setScriptVariableValue(id, body) { return PUT('/api/script-variables/' + encodeURIComponent(id) + '/values', body); },
   clearScriptVariableValue(id, scopeType, scopeId) { return DELETE('/api/script-variables/' + encodeURIComponent(id) + '/values' + qs({ scope_type: scopeType, scope_id: scopeId })); },
   listScriptCategories() { return GET('/api/script-categories'); },

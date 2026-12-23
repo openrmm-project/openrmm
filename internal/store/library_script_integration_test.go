@@ -116,6 +116,16 @@ func TestLibraryScriptForRefusalsIntegration(t *testing.T) {
 	if _, err := f.st.LibraryScriptForCheck(f.ctx, approved.ID, true); err != nil {
 		t.Errorf("a script check on a plain script: %v", err)
 	}
+	// Nobody is there to fill in a parameter when a task or a check runs.
+	withParam := newLibraryScript(t, f, "parameter", func(sc *models.Script) {
+		sc.Params = []models.ScriptParam{{Name: "SERVICE", Kind: "enum", Values: []string{"cups"}}}
+	})
+	if sc, err := f.st.LibraryScriptFor(f.ctx, withParam.ID, false); !errors.Is(err, models.ErrScriptAsksForParameters) || sc == nil {
+		t.Errorf("a task on a script with parameters: %v", err)
+	}
+	if _, err := f.st.LibraryScriptForCheck(f.ctx, withParam.ID, true); !errors.Is(err, models.ErrScriptAsksForParameters) {
+		t.Errorf("a script check on a script with parameters: %v", err)
+	}
 }
 
 // A policy cannot be switched on while a script its tasks or checks run is
@@ -146,7 +156,7 @@ func TestPolicyActivationWaitsForItsScriptsIntegration(t *testing.T) {
 
 	// Approving the script is a person reading its code, and it changes what
 	// the review sealed: the one opened before is stale.
-	if _, err := f.st.ApproveScript(f.ctx, proposed.ID, "alice", true); err != nil {
+	if err := f.st.ApproveScript(f.ctx, proposed, "alice", true); err != nil {
 		t.Fatal(err)
 	}
 	approved, err := f.st.PolicyReview(f.ctx, id)

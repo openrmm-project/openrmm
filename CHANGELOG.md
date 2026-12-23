@@ -144,6 +144,14 @@ tag.
   the device connects later.
 - **Activating a policy that runs library scripts also takes `scripts.view`**, as
   the review shows their code.
+- **Approving a library script an AI proposed takes the content that was read.**
+  `POST /api/scripts/{id}/approve` requires the script's `content_hash`, as
+  releasing it for the AI does, and answers 409 when the script changed since.
+  The audit entry records the hash and the execution mode. The review of a
+  proposed edit now says when what it changes runs elevated, and shows the code.
+- **The answer to a job action follows the caller's permissions.** Approving,
+  rejecting, cancelling or completing a job answers with the job: its output
+  takes `jobs.view`, and its code `jobs.view` or `scripts.view`.
 - **Installing patches on Debian and Ubuntu never removes a package.** The agent
   passes `--no-remove` to apt and takes only exact names of installed packages.
 - **Tasks and script checks run library scripts only
@@ -161,7 +169,9 @@ tag.
   script an AI proposed cannot be switched onto a task, check or policy before
   it is approved; and a script a task or check still runs cannot be deleted
   (409, naming them). A script check cannot use a script that declares script
-  variables, since a check sends none to the device. **On upgrade, migration
+  variables, since a check sends none to the device, and neither a task nor a
+  check can use one that declares parameters, since nobody is there to fill
+  them in. **On upgrade, migration
   `056` turns every task and script check that carried code of its own into a
   library script** (categories *Converted from tasks* and *Converted from
   checks*): same shell, code, execution mode and review state, nothing released

@@ -116,7 +116,8 @@ func scriptsByID(ctx context.Context, q dbQuerier, ids []string) ([]models.Scrip
 }
 
 // LibraryScriptFor loads the script a task or script check runs. A script that
-// does not exist is ErrNoSuchScript. With switchedOn, a script nobody has
+// does not exist is ErrNoSuchScript, and one that asks for parameters cannot run
+// here (models.ErrScriptAsksForParameters). With switchedOn, a script nobody has
 // reviewed is refused too (ErrScriptPending): what would run it on a schedule
 // stays off until a person has read the code.
 //
@@ -133,6 +134,9 @@ func (s *Store) LibraryScriptFor(ctx context.Context, id string, switchedOn bool
 	}
 	if switchedOn && models.ScriptAwaitingReview(sc) {
 		return sc, ErrScriptPending
+	}
+	if len(sc.Params) > 0 {
+		return sc, models.ErrScriptAsksForParameters
 	}
 	return sc, nil
 }

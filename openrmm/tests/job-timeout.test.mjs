@@ -186,6 +186,13 @@ test('TaskEditor sends only a library script id, and says so for a task that sti
   assert.equal(library.calls[0][2].script, undefined);
 });
 
+test('TaskEditor does not offer a script that asks for parameters, and keeps the one a task already has', () => {
+  const scripts = [{ id: 's-1', name: 'Uptime', shell: 'bash' }, { id: 's-2', name: 'Restart service', shell: 'bash', params: [{ name: 'SERVICE' }] }];
+  const offered = (task) => walk((n) => n.type === 'Combobox', taskEditorHarness(task, { scripts }).tree())[0].props.options.map((o) => o.value);
+  assert.deepEqual([...offered(null)], ['s-1']);
+  assert.deepEqual([...offered({ id: 't5', name: 'Old', script_id: 's-2', schedule_kind: 'interval', interval_sec: 3600, timeout_sec: 600, enabled: true, timezone: 'UTC' })], ['s-1', 's-2']);
+});
+
 test('TaskEditor cannot switch on an AI proposal: that goes through its review', async () => {
   const proposal = { id: 't4', name: 'AI cleanup', script_id: 's-1', schedule_kind: 'interval', interval_sec: 3600, timeout_sec: 86400, enabled: false, proposed_by: 'ai:alice', approved_by: '', timezone: 'UTC' };
   const editor = taskEditorHarness(proposal);

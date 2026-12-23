@@ -90,9 +90,11 @@ tag.
   own session, so a console link opened from a ticketing or documentation system
   asked for the password and second factor again while the console was signed in
   one tab over. The session still lives only in open tabs of the same browser,
-  and the server checks it before anything opens. **Sign out** now closes every
-  tab that shares the session at once. With different accounts in different tabs,
-  a new one shows the sign-in page. See
+  and the server checks it before anything opens. **Sign out** now signs out every
+  tab that shares the session at once, and ends a remote session open in a tab of
+  its own. With different accounts in different tabs, a new one shows the sign-in
+  page. The address of the remote viewer connects only when the console opened it.
+  See
   [docs/13-security-rollout.md](docs/13-security-rollout.md#frontend-csp).
 
 ### Fixed

@@ -24,7 +24,7 @@ function browserTabs() {
 }
 const window = {};
 vm.runInNewContext(shareSource, { window, setTimeout, clearTimeout });
-const { create } = window.SessionShare;
+const { create, SIGNED_OUT_KEY, TAB_USER_KEY } = window.SessionShare;
 function tab(Channel, session, scope = 'https://console.example.test') {
   const signedOut = [];
   const share = create({ scope, Channel, current: () => session, onSignOut: (token) => signedOut.push(token), wait: 40, settle: 15 });
@@ -54,6 +54,31 @@ test('tabs signed in as different people are not chosen between', async () => {
   assert.deepEqual(list(await tab(Channel, null).share.ask()), []);
 });
 
+test('a tab that had someone signed in is offered only that person', async () => {
+  const Channel = browserTabs();
+  tab(Channel, bob);
+  assert.deepEqual(list(await tab(Channel, null).share.ask('user-a')), []);
+  assert.deepEqual(list(await tab(Channel, null).share.ask('user-b')), ['token-b']);
+});
+
+test('a slower tab still says it is someone else', async () => {
+  const Channel = browserTabs();
+  tab(Channel, alice);
+  const slow = new Channel('rmm-session:https://console.example.test');
+  slow.onmessage = ({ data }) => { if (data.type === 'ask') setTimeout(() => slow.postMessage({ type: 'answer', id: data.id, token: 'token-b', userId: 'user-b' }), 8); };
+  assert.deepEqual(list(await tab(Channel, null).share.ask()), []);
+  assert.match(shareSource, /settle = 300 \}/);
+});
+
+test('a session signed out while a tab is asking is not taken over', async () => {
+  const Channel = browserTabs();
+  const owner = tab(Channel, alice);
+  const asked = tab(Channel, null).share.ask();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  owner.share.signedOut('token-a');
+  assert.deepEqual(list(await asked), []);
+});
+
 test('two sign-ins of the same person are both offered, once each', async () => {
   const Channel = browserTabs();
   tab(Channel, alice); tab(Channel, alice); tab(Channel, { token: 'token-a2', user: { id: 'user-a' } });
@@ -80,39 +105,47 @@ test('a browser without the channel still signs in tab by tab', async () => {
   assert.doesNotThrow(() => share.signedOut('token-a'));
 });
 
-async function restore({ url = '/', stored = {}, offered = [], valid = [] } = {}) {
+async function restore({ url = '/', stored = {}, offered = [], valid = [], accountLink = false } = {}) {
   const source = appSource.slice(appSource.indexOf('async function restoreConsoleAuth('), appSource.indexOf('\nfunction App()'));
-  const fn = vm.runInNewContext(source + '\nrestoreConsoleAuth', { URLSearchParams, SIGNED_OUT_KEY: window.SessionShare.SIGNED_OUT_KEY });
+  const notes = new Map(Object.entries(stored));
+  const tabNote = { get: (key) => notes.get(key) ?? null, set: (key, value) => notes.set(key, value) };
+  const fn = vm.runInNewContext(source + '\nrestoreConsoleAuth', { URLSearchParams, tabNote, SIGNED_OUT_KEY, TAB_USER_KEY });
   const { href, hash, pathname, search } = new URL(url, 'https://console.example.test');
   const checked = [];
-  let asked = 0;
-  const browser = { location: { href, hash, pathname, search }, history: { replaceState() {} }, sessionStorage: { getItem: (key) => stored[key] ?? null, setItem() {} } };
+  const asked = [];
+  const browser = { location: { href, hash, pathname, search }, history: { replaceState() {} }, sessionStorage: { getItem: tabNote.get, setItem() {} } };
   const transport = {
-    exchangeSSO: async () => ({ token: 'from-sso' }),
+    exchangeSSO: async (code) => { if (code !== 'one-use') throw new Error('401'); return { token: 'from-sso' }; },
     loginWithToken: async (token) => { checked.push(token); if (!valid.includes(token)) throw new Error('401'); return { token }; },
   };
-  const result = await fn(transport, browser, 'auth', { ask: async () => { asked++; return offered; } });
-  return { token: result?.token ?? null, checked, asked };
+  const result = await fn(transport, browser, 'auth', { ask: async (only) => { asked.push(only); return offered; } }, accountLink);
+  return { token: result?.token ?? null, checked, asked, staysOut: notes.has(SIGNED_OUT_KEY) };
 }
 
 test("another tab's session opens nothing until the server accepts it", async () => {
-  assert.deepEqual(await restore({ offered: ['ended', 'live'], valid: ['live'] }), { token: 'live', checked: ['ended', 'live'], asked: 1 });
-  assert.deepEqual(await restore({ offered: ['ended'] }), { token: null, checked: ['ended'], asked: 1 });
+  assert.deepEqual(await restore({ offered: ['ended', 'live'], valid: ['live'] }), { token: 'live', checked: ['ended', 'live'], asked: [null], staysOut: false });
+  assert.deepEqual(await restore({ offered: ['ended'] }), { token: null, checked: ['ended'], asked: [null], staysOut: false });
 });
 
-test("a tab's own session comes first, and another is asked for only when it ended", async () => {
-  const stored = { auth: JSON.stringify({ token: 'own' }) };
-  assert.deepEqual(await restore({ stored, offered: ['other'], valid: ['own', 'other'] }), { token: 'own', checked: ['own'], asked: 0 });
-  assert.deepEqual(await restore({ stored, offered: ['other'], valid: ['other'] }), { token: 'other', checked: ['own', 'other'], asked: 1 });
-  assert.equal((await restore({ url: '/#sso_code=one-use', offered: ['other'], valid: ['other'] })).token, 'from-sso');
+test("a tab's own session comes first, and only the same person is asked for when it ended", async () => {
+  const stored = { auth: JSON.stringify({ token: 'own' }), [TAB_USER_KEY]: 'user-a' };
+  assert.deepEqual(await restore({ stored, offered: ['other'], valid: ['own', 'other'] }), { token: 'own', checked: ['own'], asked: [], staysOut: false });
+  assert.deepEqual(await restore({ stored, offered: ['other'], valid: ['other'] }), { token: 'other', checked: ['own', 'other'], asked: ['user-a'], staysOut: false });
+  // Refused by the server while the tab was open: its session is gone, who it was is not.
+  assert.deepEqual((await restore({ stored: { [TAB_USER_KEY]: 'user-a' } })).asked, ['user-a']);
 });
 
-test('a tab where the person must act does not take over a session', async () => {
-  for (const url of ['/#sso_error=sso_denied', '/?reset=token', '/?reset=', '/?verify-email=token']) {
-    assert.deepEqual(await restore({ url, offered: ['other'], valid: ['other'] }), { token: null, checked: [], asked: 0 }, url);
+test('a tab where someone is signing in does not take over a session, not even later', async () => {
+  const offer = { offered: ['other'], valid: ['other'] };
+  for (const url of ['/#sso_error=sso_denied', '/#sso_code=ended', '/#sso_token=attacker']) {
+    assert.deepEqual(await restore({ url, ...offer }), { token: null, checked: [], asked: [], staysOut: true }, url);
   }
-  const stored = { 'rmm-signed-out': '1' };
-  assert.deepEqual(await restore({ stored, offered: ['other'], valid: ['other'] }), { token: null, checked: [], asked: 0 }, 'a signed-out tab stays signed out');
+  assert.deepEqual(await restore({ accountLink: true, ...offer }), { token: null, checked: [], asked: [], staysOut: true });
+  assert.deepEqual(await restore({ stored: { [SIGNED_OUT_KEY]: '1' }, ...offer }), { token: null, checked: [], asked: [], staysOut: true });
+  // What the tab itself holds still opens it.
+  const stored = { auth: JSON.stringify({ token: 'own' }) };
+  assert.equal((await restore({ url: '/#sso_code=ended', stored, valid: ['own'] })).token, 'own');
+  assert.equal((await restore({ url: '/#sso_code=one-use', ...offer })).token, 'from-sso');
 });
 
 test('a tab drops only the session that was signed out', async () => {
@@ -129,6 +162,33 @@ test('a tab drops only the session that was signed out', async () => {
   assert.equal(page.api.currentSession(), null);
   assert.equal(stored, null);
   assert.deepEqual(events, ['rmm-auth-expired']);
+});
+
+test('a session signed out while the server is checking it does not come back', async () => {
+  let stored = null;
+  let answer;
+  const page = { dispatchEvent() {} };
+  const sessionStorage = { getItem: () => stored, setItem(key, value) { stored = value; }, removeItem() { stored = null; } };
+  const fetch = () => new Promise((resolve) => { answer = () => resolve(new Response(JSON.stringify(alice.user), { status: 200 })); });
+  vm.runInNewContext(clientSource, { window: page, location: { origin: 'https://console.example.test', href: 'https://console.example.test/' }, sessionStorage, fetch, Response, URL, Event, setTimeout, t: (key) => key });
+  const kept = page.api.loginWithToken('token-a');
+  answer();
+  assert.equal((await kept).token, 'token-a');
+  const dropped = page.api.loginWithToken('token-a');
+  page.api.dropSession('token-a');
+  answer();
+  await assert.rejects(dropped);
+  assert.equal(page.api.currentSession(), null);
+  assert.equal(stored, null);
+});
+
+test('blocked browser storage does not break the notes a tab keeps', () => {
+  const page = {};
+  vm.runInNewContext(shareSource + '\nObject.defineProperty(globalThis, "sessionStorage", { get() { throw new Error("blocked"); } });', { window: page, setTimeout, clearTimeout });
+  const { tabNote } = page.SessionShare;
+  assert.equal(tabNote.get('any'), null);
+  assert.doesNotThrow(() => { tabNote.set('any', '1'); tabNote.drop('any'); });
+  assert.match(appSource, /sessionShare, accountLink\)\.then\(setAuth, \(\) => setAuth\(null\)\)/, 'a failed restore ends at the sign-in page');
 });
 
 test('the guest page takes no part, and the session is never written to disk', () => {

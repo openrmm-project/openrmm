@@ -267,6 +267,8 @@ const api = {
     setSession({ token, user: { id: '', username: '', role: 'readonly', created_at: '', permissions: [] }, role: 'readonly', permissions: [] });
     try {
       const user = await GET('/api/me');
+      // Signed out from another tab while the server was answering.
+      if (session?.token !== token) throw apiError(401, t('api.unauthorized'));
       const next = normalizeSession(token, user);
       setSession(next);
       return next;

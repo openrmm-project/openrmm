@@ -14,15 +14,16 @@ const AUTH_KEY = 'rmm-ai-auth';
 const AuthCtx = cCtx(null);
 function useAuth() { return uC(AuthCtx); }
 
-const { SIGNED_OUT_KEY } = window.SessionShare;
+const { tabNote, SIGNED_OUT_KEY, TAB_USER_KEY, VIEWER_KEY } = window.SessionShare;
 // An invitation link (/join#<token>) is opened by a guest, who has no account.
 const GUEST_PAGE = /\/join\/?$/.test(location.pathname);
 // Lets a new tab use the sign-in of one already open. The guest page neither
 // asks for a session nor hands one out.
 const sessionShare = GUEST_PAGE ? null : window.SessionShare.create({
   scope: api.API_BASE,
-  current: () => api.currentSession(),
-  onSignOut: (token) => { if (api.dropSession(token)) sessionStorage.setItem(SIGNED_OUT_KEY, '1'); },
+  // A tab being signed out no longer hands its session to a new one.
+  current: () => (tabNote.get(SIGNED_OUT_KEY) ? null : api.currentSession()),
+  onSignOut: (token) => { if (api.dropSession(token)) tabNote.set(SIGNED_OUT_KEY, '1'); },
 });
 
 /* -------------------------------- Login ----------------------------------- */
@@ -543,10 +544,23 @@ function Shell() {
 }
 
 /* --------------------------------- Root ----------------------------------- */
+// The viewer in its own tab. When its session ends, here or from another tab,
+// the tab leaves for the console, which closes the remote session with it.
+function ViewerTab(props) {
+  const RV = window.RemoteViewer;
+  uE(() => {
+    const leave = () => window.location.replace(window.__BASE_PATH__ || '/');
+    window.addEventListener('rmm-auth-expired', leave);
+    return () => window.removeEventListener('rmm-auth-expired', leave);
+  }, []);
+  return <RV {...props} />;
+}
+
 // Restore a tab's own session, redeem a handoff bound by the server to this
 // browser, or take over the sign-in of another tab. A token received from a URL
-// is never a login credential.
-async function restoreConsoleAuth(transport, browser, authKey, share) {
+// is never a login credential. accountLink: the page was opened from a password
+// reset or an e-mail confirmation.
+async function restoreConsoleAuth(transport, browser, authKey, share, accountLink = false) {
   const { location, history, sessionStorage } = browser;
   const hash = new URLSearchParams((location.hash || '').replace(/^#/, ''));
   const code = hash.get('sso_code');
@@ -564,12 +578,13 @@ async function restoreConsoleAuth(transport, browser, authKey, share) {
     const a = JSON.parse(sessionStorage.getItem(authKey) || 'null');
     if (a?.token) return await transport.loginWithToken(a.token);
   } catch (e) { /* No longer valid: another tab may hold one that is. */ }
-  // Signing in is up to the person here: a refused single sign-on has its
-  // reason to show, a password reset or e-mail link is not a sign-in, and a tab
-  // that was signed out stays that way until someone signs in on it.
-  const params = new URLSearchParams(location.search);
-  if (!share || hash.has('sso_error') || params.has('reset') || params.has('verify-email') || sessionStorage.getItem(SIGNED_OUT_KEY)) return null;
-  for (const token of await share.ask()) {
+  if (!share) return null;
+  // Someone is signing in on this very tab: single sign-on came back without a
+  // session, or an account link was followed. It must not end up as whoever is
+  // signed in elsewhere, not even after a reload.
+  if (accountLink || ['sso_code', 'sso_token', 'sso_error'].some((key) => hash.has(key))) tabNote.set(SIGNED_OUT_KEY, '1');
+  if (tabNote.get(SIGNED_OUT_KEY)) return null;
+  for (const token of await share.ask(tabNote.get(TAB_USER_KEY))) {
     // The server decides: it is asked who this is before anything opens.
     try { return await transport.loginWithToken(token); } catch (e) { /* Try the next one. */ }
   }
@@ -590,15 +605,16 @@ function App() {
     const guestCtx = { user: null, role: null, permissions: [], logout: () => {}, can: () => false };
     return <AuthCtx.Provider value={guestCtx}><ToastProvider><GJ /></ToastProvider></AuthCtx.Provider>;
   }
+  // The viewer connects by itself, so only the console's own button opens it: an
+  // address from anywhere else must not start a session on a device.
   const remoteDev = params.get('dev');
-  if (remoteDev) {
-    const RV = window.RemoteViewer;
+  if (remoteDev && tabNote.get(VIEWER_KEY) === remoteDev) {
     let stored = null;
     try { stored = JSON.parse(sessionStorage.getItem(AUTH_KEY) || 'null'); } catch (e) {}
     const permissions = stored?.permissions || stored?.user?.permissions || DEFAULT_ROLE_PERMS[stored?.role] || [];
     const permissionSet = new Set(permissions);
     const ctx = { user: stored?.user || null, role: stored?.role || null, permissions, logout: () => {}, can: (key) => permissionSet.has(PERM_ALIASES[key] || key) };
-    return <AuthCtx.Provider value={ctx}><ToastProvider><RV deviceId={remoteDev} hostname={params.get('host') || 'remote'} os={params.get('os') || ''} onClose={() => window.close()} /></ToastProvider></AuthCtx.Provider>;
+    return <AuthCtx.Provider value={ctx}><ToastProvider><ViewerTab deviceId={remoteDev} hostname={params.get('host') || 'remote'} os={params.get('os') || ''} onClose={() => window.close()} /></ToastProvider></AuthCtx.Provider>;
   }
 
   const [auth, setAuth] = useState(undefined); // undefined=loading, null=logged out
@@ -606,6 +622,8 @@ function App() {
   // the token arrives in the URL with no session behind it.
   const [resetToken, setResetToken] = useState(() => params.get('reset') || '');
   const [verifyToken, setVerifyToken] = useState(() => params.get('verify-email') || '');
+  // Read before the effect below takes them out of the address.
+  const [accountLink] = useState(() => params.has('reset') || params.has('verify-email'));
   const [forgot, setForgot] = useState(false);
 
   // Drop the token from the address bar once it is in state: it should not stay
@@ -619,23 +637,29 @@ function App() {
   }, []);
 
   uE(() => {
-    const expired = () => setAuth(null);
+    // Not while a session is being restored: another one may still be good.
+    const expired = () => setAuth((current) => (current ? null : current));
     window.addEventListener('rmm-auth-expired', expired);
     return () => window.removeEventListener('rmm-auth-expired', expired);
   }, []);
 
   uE(() => {
-    restoreConsoleAuth(api, window, AUTH_KEY, sessionShare).then(setAuth);
+    restoreConsoleAuth(api, window, AUTH_KEY, sessionShare, accountLink).then(setAuth, () => setAuth(null));
   }, []);
 
-  uE(() => { if (auth) sessionStorage.removeItem(SIGNED_OUT_KEY); }, [!!auth]);
+  uE(() => {
+    if (!auth) return;
+    tabNote.drop(SIGNED_OUT_KEY);
+    if (auth.user?.id) tabNote.set(TAB_USER_KEY, auth.user.id);
+  }, [auth]);
 
   const logout = async () => {
-    const token = api.currentSession()?.token;
-    sessionStorage.setItem(SIGNED_OUT_KEY, '1');
+    tabNote.set(SIGNED_OUT_KEY, '1');
     setAuth(undefined);
+    // Before the server is asked: it can be slow or unreachable, and the other
+    // tabs must not stay open meanwhile.
+    sessionShare?.signedOut(api.currentSession()?.token);
     await api.logout();
-    sessionShare?.signedOut(token);
     setAuth(null);
   };
 

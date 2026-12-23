@@ -12,6 +12,7 @@ const types = { '.css': 'text/css', '.html': 'text/html', '.js': 'text/javascrip
 const permissions = ['ai_chat.use', 'alerts.view', 'alerts.manage', 'jobs.view', 'jobs.create', 'jobs.manage', 'checks.view', 'checks.manage', 'tasks.view', 'tasks.manage', 'policies.view', 'policies.manage', 'scripts.view', 'scripts.manage', 'scripts.variables', 'patches.view', 'patches.manage', 'patches.policies.manage', 'devices.view', 'devices.manage', 'devices.delete', 'devices.remote', 'devices.files', 'devices.terminal', 'clients.view', 'clients.manage', 'reports.view', 'audit.view', 'settings.manage', 'enrollment.manage', 'api_tokens.manage', 'users.manage', 'roles.manage'];
 let routingBrowserMode = false;
 let tabSessions = null; // token -> user, while the tab sharing checks run
+let tabLogoutHangs = false;
 const routingUsers = [{ id: 'routing-alice', username: 'Alice', email: 'alice@example.test' }, { id: 'routing-bob', username: 'Bob', email: 'bob@example.test' }];
 const routingSettings = { client: { mode: 'inherit', user_ids: [], version: 0 }, site: { mode: 'inherit', user_ids: [], version: 0 } };
 let routingConflict = true;
@@ -204,7 +205,11 @@ const server = createServer(async (req, res) => {
         }
         if (pathname === '/api/auth/method') return json(res, 200, { method: 'password' });
         if (token && !tabSessions.has(token)) return json(res, 401, { error: 'session ended' });
-        if (pathname === '/api/auth/logout') { tabSessions.delete(token); return json(res, 200, {}); }
+        if (pathname === '/api/auth/logout') {
+          if (tabLogoutHangs) return; // never answered
+          tabSessions.delete(token);
+          return json(res, 200, {});
+        }
         if (pathname === '/api/me') return json(res, 200, tabSessions.get(token));
       }
       if (!token) return json(res, 401, { error: 'missing bearer token' });
@@ -1733,8 +1738,9 @@ async function runSharedSessionBrowserChecks(chrome) {
     }
     throw new Error('Shared session E2E timed out: ' + what);
   };
-  const open = async (address) => {
-    const target = await (await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(baseURL + address)}`, { method: 'PUT' })).json();
+  // An address of the console, or a whole one; or a tab the page itself opened.
+  const open = async (address, opened) => {
+    const target = opened || await (await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(new URL(address, baseURL).href)}`, { method: 'PUT' })).json();
     const socket = new WebSocket(target.webSocketDebuggerUrl);
     sockets.push(socket);
     await new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
@@ -1749,7 +1755,7 @@ async function runSharedSessionBrowserChecks(chrome) {
         resolve(message.result?.result?.value);
       };
       socket.on('message', answer);
-      socket.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }));
+      socket.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true, userGesture: true } }));
     });
     const shows = (text) => until(`${text} on ${address}`, () => evaluate(`document.body?.textContent.includes(${JSON.stringify(text)})`));
     const fill = (selector, value) => evaluate(`(() => { const input = document.querySelector(${JSON.stringify(selector)}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
@@ -1813,13 +1819,73 @@ async function runSharedSessionBrowserChecks(chrome) {
 
     // A refused single sign-on shows its reason instead of another tab's account.
     const refused = await open('/#sso_error=sso_denied');
-    await refused.signedOut();
-    assert.equal(await refused.evaluate(`sessionStorage.getItem('rmm-ai-auth')`), null);
+    await refused.shows('Your identity provider declined the sign-in.');
     const fifth = await open('/');
     await fifth.signedIn('bob');
     assert.equal(logins(), 3);
+
+    // Nor does a tab become someone else after a single sign-on that failed or
+    // an account link, also when it is reloaded.
+    const session = (page) => page.evaluate(`sessionStorage.getItem('rmm-ai-auth')`);
+    const ended = await open('/#sso_code=ended');
+    const reset = await open('/?reset=example-token');
+    const verify = await open('/?verify-email=example-token');
+    await ended.signedOut();
+    await reset.shows('Choose a new password');
+    for (const page of [refused, ended, reset, verify]) {
+      assert.equal(await session(page), null);
+      await page.reload();
+      await page.signedOut();
+      assert.equal(await session(page), null);
+    }
+
+    // Alice's session ends on the server while Bob is signed in elsewhere.
+    await fourth.signIn('alice');
+    for (const [token, { username }] of tabSessions) if (username === 'alice') tabSessions.delete(token);
+    await fourth.reload();
+    await fourth.signedOut();
+    await fourth.reload();
+    await fourth.signedOut();
+
+    // The remote viewer in its own tab. Another site can open the console and
+    // then change the address of that window: it must not start a session.
+    const remotes = () => apiRequests.slice(start).filter((request) => request.method === 'POST' && request.pathname === '/api/devices/dev-1/remote').length;
+    const pages = async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).filter((page) => page.type === 'page');
+    const outside = await open(`http://localhost:${new URL(baseURL).port}/assets/icone_openrmm.png`);
+    await until('the outside page', () => outside.evaluate(`location.hostname === 'localhost' && document.readyState === 'complete'`));
+    const known = new Set((await pages()).map((page) => page.id));
+    assert.equal(await outside.evaluate(`!!(window.opened = window.open(${JSON.stringify(baseURL + '/')}))`), true);
+    const lured = await open('the window the outside page opened', await until('that window', async () => (await pages()).find((page) => !known.has(page.id))));
+    await lured.signedIn('bob');
+    await outside.evaluate(`opened.location = ${JSON.stringify(baseURL + '/?dev=dev-1&host=SMOKE-PC&os=linux')}; true`);
+    await until('the changed address', () => lured.evaluate(`location.search.startsWith('?dev=')`));
+    await lured.signedIn('bob');
+    assert.equal(remotes(), 0, 'an address from outside does not start a remote session');
+
+    // The console's own button does, and signing out ends it.
+    const click = (text) => until(`the button ${text}`, () => fifth.evaluate(`(() => { const button = [...document.querySelectorAll('button')].find((item) => item.textContent.trim().startsWith(${JSON.stringify(text)})); if (!button || button.disabled) return false; button.click(); return true; })()`));
+    await click('Devices');
+    await until('the device', () => fifth.evaluate(`(() => { const row = [...document.querySelectorAll('tbody tr')].find((item) => item.textContent.includes('SMOKE-PC')); row?.click(); return !!row; })()`));
+    await click('Remote');
+    (await pages()).forEach((page) => known.add(page.id));
+    await click('Native — new tab');
+    const viewer = await open('the viewer', await until('the viewer tab', async () => (await pages()).find((page) => !known.has(page.id))));
+    await until('the remote session', () => remotes() > 0);
+    await viewer.reload();
+    assert.match(await viewer.evaluate('location.search'), /^\?dev=dev-1&/, 'the viewer can be reloaded');
+
+    // The other tabs do not wait for a server that does not answer.
+    tabLogoutHangs = true;
+    await fifth.signOut();
+    await viewer.signedOut();
+    assert.equal(await viewer.evaluate('location.search'), '');
+    await second.signedOut();
+    const during = await open('/');
+    await during.signedOut();
+    assert.equal(await session(during), null);
   } finally {
     tabSessions = null;
+    tabLogoutHangs = false;
     for (const socket of sockets) socket.close();
     child.kill('SIGTERM');
     await new Promise((resolve) => child.once('close', resolve));

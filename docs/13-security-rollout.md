@@ -189,15 +189,24 @@ second factor again. The tabs talk over a `BroadcastChannel`, which only pages o
 the console's own origin can use, and nothing is written to disk. The new tab
 checks the session with the server before it opens anything. What follows from it:
 
-- The tabs share one server session. **Sign out** ends it in all of them at once,
-  and a tab that was signed out stays so until someone signs in on it.
+- The tabs share one server session. **Sign out** signs all of them out at once,
+  and a remote session open in a tab of its own ends with them. A tab that was
+  signed out stays so until someone signs in on it.
+- A tab never changes to another person by itself. When its session ends, it takes
+  over only a session of the same person. A refused single sign-on, a password
+  reset link and an e-mail confirmation link lead to the sign-in page.
 - Closing one tab no longer ends the access from that browser: the session lasts
   while any of its tabs is open, or until it expires.
 - When tabs are signed in as different people, a new tab shows the sign-in page
-  instead of choosing one. To use a second account while signed in, use a private
-  window or another browser profile.
+  instead of choosing one. A tab the browser put to sleep cannot answer, so this
+  is not certain: for a second account, use a private window or another browser
+  profile.
 - A script running on the console's origin could ask an open tab for its session.
-  The guest page (`/join`) neither asks for one nor hands one out.
+  Serve the console on an address of its own, never beside another application on
+  the same origin, also when `OPENRMM_BASE_PATH` is set. The guest page (`/join`)
+  neither asks for a session nor hands one out.
+- The address of the remote viewer (`/?dev=…`) connects only in a tab the console
+  opened. From anywhere else it opens the console.
 
 ## Credentials and relay
 

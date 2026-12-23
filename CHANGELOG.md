@@ -8,6 +8,16 @@ tag.
 
 ### Added
 
+- **End-user remote access approval, active session indicator, and chat branding.**
+  - Added a dedicated `devices.remote.approval` permission (granted only to the built-in `admin` role by default) and hierarchical tri-state remote desktop approval (`agent → department → site → client → false`, off by default), configurable from Clients & Sites (Client, Site, and Department 3-dots menus, plus bulk checkbox selection via `POST /api/devices/bulk/remote-approval`) and Device Detail (`PUT /api/{clients|sites|groups|devices}/{id}/remote-approval`). Setting a lower level (`site`, `department`, or `device`) to **Not required** explicitly disables approval for it even when a parent requires it. A restricted user cannot lift a requirement set above their scope, directly or by moving devices, and the console says how many devices stay exempt when a higher level is set to **Required**.
+  - Added human-reviewed AI/MCP proposals (`propose_remote_approval`, migration `053_remote_approval_proposals.sql`) that store pending changes (`GET/POST /api/remote-approval-proposals/{id}/{approve|reject}`) reviewed in **Clients & Sites** and **Devices** — never auto-approved and never covered by AI/MCP autonomy.
+  - Approval-gated native desktop sessions fail closed when no interactive user is signed in (`no_user`) or when the endpoint runs an agent `< 0.15.0` or sidecar `< 0.20.0`, block all capture/clipboard/file/input traffic until the local user clicks **Allow** (10-minute countdown with automatic denial and English timeout message when unanswered), prevent guests from joining while approval is pending, and record tamper-proof `remote.consent` entries from `/ws/agent` (migration `052_remote_approval_and_branding.sql`).
+  - Added a subtle, click-through top-center dark pill (`Remote session active`) on Windows, macOS, and Linux during active native technician desktop sessions, visible both locally and in the technician's stream.
+  - An approval lasts while the person who gave it has the screen. On Windows, macOS, and Linux, the session ends when they sign out, lock the screen, or another user takes it, and the next person is asked for their own approval.
+  - In sessions that required approval, the pill has an **End session** button. It ends the technician's session and those of the guests they let in, the console says the user ended it and does not reconnect by itself, and the audit log records `remote.ended_by_user`. **Lock input** is not available in these sessions, so the technician cannot keep the person from pressing it. **Ctrl+Alt+Delete** is not available in them on Windows.
+  - Added global Admin settings under **Configuration → Remote access → Native** to display the technician's account username in the remote session chat (`remote.show_technician_name`) and upload a custom company PNG/JPEG logo (`PUT/GET/DELETE /api/config/remote-logo`, normalized to a PNG up to 400×96, twice the 200×48 it is shown at, so it stays sharp on high-DPI screens, and cached by SHA-256 outside the macOS `.app` bundle, falling back to OpenRMM default). An optional company name (`remote.company_name`) appears next to the logo.
+  - The chat and approval windows on Windows, macOS, and Linux show the company logo, and the company name when set, on a light background. When neither is configured, both show the OpenRMM mark and name. The approval window shows the request, a countdown, and **Allow** and **Deny** buttons. Escape denies the request. Enter never approves it.
+  - Chat opens at the bottom right without taking focus. Messages show the sender and time, and session notices appear separately. The chat says when a guest joins the session, once the server reports the guest connected. Windows follows display scaling. Linux uses anti-aliased text on TrueColor displays and wraps messages to fit the window.
 - **Each device has a History tab: what it has done, newest first.** OS
   patch installs and failures (with the error the agent reported), failed
   patch scans, scripts and scheduled task runs, alerts raised and resolved,
@@ -15,7 +25,7 @@ tag.
   device, with online/offline on request. Category buttons and "Problems only"
   filter it, and failed entries expand to the error or the end of the job
   output. Before, a failed OS update appeared nowhere: patch installs are not
-  jobs, and each result overwrote the last. Migration 052 adds
+  jobs, and each result overwrote the last. Migration 055 adds
   `device_events` for what is otherwise overwritten; the rest is read from
   jobs, alert events and the audit log. `GET /api/devices/{id}/history`
   serves it, each entry behind the permission that guards its source: those
@@ -48,6 +58,13 @@ tag.
   has no `codesign`, publishes the `.adhoc` name as a copy, so a build without a
   Mac still serves every Mac its update
   ([#402](https://github.com/openrmm-project/openrmm/pull/402)).
+- **Pin, rename or delete assistant conversations from the ⋮ menu.**
+  Chat opens the most recently pinned conversation, or the newest one if
+  none are pinned. A renamed conversation keeps its title. Creating and
+  renaming both accept titles of up to 120 characters. Owners can also
+  rename and pin conversations with `PATCH /api/chat/sessions/{id}`.
+  Migration 054 adds `chat_sessions.pinned_at` and `chat_sessions.title_custom`
+  ([#408](https://github.com/openrmm-project/openrmm/pull/408)).
 
 ### Changed
 
@@ -71,6 +88,14 @@ tag.
 
 ### Fixed
 
+- **The Windows remote chat opens after the user approves the session.** On some
+  sessions Windows refused to register its window, because it reused a brush
+  that Windows had deleted along with the approval window. The chat also opens
+  again when its window is lost, and a new message brings it over other
+  always-on-top windows, without taking the keyboard focus. The remote session
+  log says why when it cannot open.
+- **The Windows remote chat shows every message exactly as it was typed.** A
+  message or a guest name written as RTF could show as formatted text.
 - **Notifications have a solid background.** They asked for a translucent fill
   that the build leaves out, so a notification was see-through over the page
   behind it. They now use the solid fill of menus and tooltips
@@ -117,6 +142,12 @@ tag.
   cross, as the create-user form does. Editing a user's email address also
   checks a new address before saving it
   ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+- **Deleting a script or a patch policy asks first.** Both went at the first
+  click, while policies, tasks and checks ask. They now open the same dialog,
+  with the name of what is being deleted. For a script it also says that the
+  scheduled tasks using it will have nothing to run, and a delete the server
+  refuses shows why instead of doing nothing
+  ([#416](https://github.com/openrmm-project/openrmm/pull/416)).
 
 ## [0.14.2] - 2026-12-16
 

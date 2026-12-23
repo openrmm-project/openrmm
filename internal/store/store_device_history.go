@@ -14,7 +14,7 @@ import (
 // which already keeps its own past:
 //
 //   - device_events: OS patch results, failed patch scans, restarts, agent
-//     version changes, online/offline (migration 052)
+//     version changes, online/offline (migration 055)
 //   - jobs: scripts and scheduled task runs
 //   - alert_events: alerts opened, reopened and resolved on the device
 //   - audit_log: what people asked of the device (patch installs and scans,

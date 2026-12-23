@@ -33,7 +33,7 @@ links to the Jobs screen.
 ## What is recorded
 
 Most of the timeline is read from records that already keep their past. The
-`device_events` table (migration 052) keeps the rest:
+`device_events` table (migration 055) keeps the rest:
 
 - **Patch results.** `ApplyPatchResult` writes one event per result in the
   same transaction that updates `agent_patches`, and only for an install the

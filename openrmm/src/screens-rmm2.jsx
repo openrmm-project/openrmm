@@ -332,7 +332,11 @@ function ScriptEditor({ script, onClose, categories = [] }) {
     try { const b = { name, description: desc, category, shell, body, params, variables }; if (script) await api.updateScript(script.id, b); else await api.createScript(b); toast.success(script ? t('script.saved') : t('script.created')); onClose(); }
     catch (e) { toast.error(t('common.failed'), e.message); } finally { setBusy(false); }
   };
-  const del = async () => { await api.deleteScript(script.id); toast.info(t('script.deleted')); onClose(); };
+  const [confirmDel, setConfirmDel] = useState(false);
+  const del = async () => {
+    try { await api.deleteScript(script.id); toast.info(t('script.deleted')); onClose(); }
+    catch (e) { toast.error(t('common.failed'), e.message); }
+  };
   const pending = !!script?.pending;
   // Approving is reviewed: the stored script, as it will run, is on screen
   // until the person confirms.
@@ -346,7 +350,9 @@ function ScriptEditor({ script, onClose, categories = [] }) {
   };
 
   return (
-    <Drawer open onClose={onClose} width="max-w-[760px]">
+    // Escape reaches the drawer and the dialog over it. While the delete is
+    // being confirmed it only closes the dialog, so an unsaved edit is kept.
+    <Drawer open onClose={() => { if (!confirmDel) onClose(); }} width="max-w-[760px]">
       <div className="px-5 py-4 border-b border-line flex items-center gap-3">
         <div className="h-9 w-9 rounded-xl bg-raised border border-line flex items-center justify-center text-muted"><Icon name="script" size={17} /></div>
         <div className="flex-1"><div className="text-[15px] font-semibold text-ink">{script ? script.name : t('scripts.new')}</div><div className="text-[12px] text-faint">{readOnly ? t('script.readOnly') : runBlocked && can('jobs.create') && !pending ? t('script.saveBeforeRun') : t('script.editing')}</div></div>
@@ -392,10 +398,12 @@ function ScriptEditor({ script, onClose, categories = [] }) {
       </div>
       {!readOnly && (
         <div className="px-5 py-3.5 border-t border-line flex justify-between gap-2">
-          {script ? <Button variant="danger" icon="trash" onClick={del}>{t('action.delete')}</Button> : <span />}
+          {script ? <Button variant="danger" icon="trash" onClick={() => setConfirmDel(true)}>{t('action.delete')}</Button> : <span />}
           <div className="flex gap-2"><Button variant="ghost" onClick={onClose}>{t('action.cancel')}</Button><Button variant="primary" loading={busy} onClick={save} disabled={!name || !body || (shell === 'cmd' && variables.length > 0)}>{script ? t('script.save') : t('script.create')}</Button></div>
         </div>
       )}
+      {script && <ConfirmDialog open={confirmDel} onClose={() => setConfirmDel(false)} onConfirm={del} danger
+        title={t('script.deleteTitle')} body={t('script.deleteBody', { name: script.name })} confirmLabel={t('action.delete')} />}
       {runOpen && <RunOnDevice script={{ id: script.id, name: script.name, shell: script.shell, body: script.body, params: script.params || [], variables: script.variables || [] }} devMap={devMap} onClose={() => setRunOpen(false)} onDone={onClose} />}
       <ReviewModal open={reviewing} onClose={() => setReviewing(false)} busy={approving} onConfirm={approve}
         title={script && t('review.scriptTitle', { name: script.name })} intro={t('review.scriptIntro')} confirmLabel={t('proposal.approve')}>
@@ -1045,6 +1053,7 @@ function ClientsScreen() {
       <Page wide>
         <PageHeader title={t('title.clients')} subtitle={t('clients.subtitle')}
         actions={can('clients.manage') && <Button variant="primary" icon="plus" onClick={() => setCreatingClient(true)}>{t('clients.new')}</Button>} />
+      <RemoteApprovalProposalsPanel />
       <div className="grid lg:grid-cols-[360px_1fr] gap-5">
         <div className="space-y-3">
           <div className="relative">
@@ -1061,11 +1070,237 @@ function ClientsScreen() {
   );
 }
 
+function approvalPolicyLabel(scopeType, required) {
+  if (required === true) return t('approval.required');
+  if (required === false) return t('approval.notRequired');
+  return scopeType === 'client' ? t('approval.offDefault') : t('approval.inherit');
+}
+
+function ApprovalRequiredIcon({ size = 14, source }) {
+  const tip = t('approval.badgeRequired') + (source ? ' (' + tEnum('approval.source', source) + ')' : '');
+  return (
+    <span
+      role="img"
+      title={tip}
+      aria-label={tip}
+      data-approval-required-icon=""
+      className="inline-flex items-center justify-center rounded-sm bg-warnsoft text-warn p-0.5 shrink-0 cursor-help"
+    >
+      <Icon name="consentAsk" size={size} />
+    </span>
+  );
+}
+
+function RemoteApprovalProposalsPanel() {
+  const { can } = useAuth();
+  const q = useQuery(
+    ['remote-approval-proposals'],
+    () => (api.listRemoteApprovalProposals ? api.listRemoteApprovalProposals('awaiting_approval').catch(() => ({ proposals: [] })) : Promise.resolve({ proposals: [] })),
+    { invalidateOn: ['remote-approval-proposals', 'org', 'groups', 'devices'], poll: 15000 },
+  );
+  const [reviewId, setReviewId] = useState(null);
+  const pending = (q.data?.proposals || []).filter((p) => p.status === 'awaiting_approval');
+  const review = reviewId ? pending.find((p) => p.id === reviewId) || null : null;
+  if (!pending.length) return null;
+  const targetLabel = (p) => {
+    if (p.scope_type === 'agent') {
+      return window.DeviceBulk ? window.DeviceBulk.countLabel((p.agent_ids || []).length) : String((p.agent_ids || []).length);
+    }
+    const kind = t('approval.scope.' + p.scope_type);
+    return kind + ': ' + (p.target_name || p.target_id || '');
+  };
+  return (
+    <Card className="mb-4 border-warn/40" data-remote-approval-proposals="">
+      <div className="px-4 py-2.5 border-b border-line flex items-center gap-2 flex-wrap">
+        <Icon name="consentAsk" size={15} className="text-warn" />
+        <span className="text-[13px] font-semibold text-ink">{t('approval.proposals.title')}</span>
+        <span className="text-[12px] text-muted">{t('approval.proposals.hint')}</span>
+      </div>
+      <div className="divide-y divide-line">
+        {pending.map((p) => (
+          <div key={p.id} className="flex items-center gap-3 px-4 py-2.5">
+            <Icon name="consentAsk" size={15} className={p.required === true ? 'text-brandhi shrink-0' : 'text-warn shrink-0'} />
+            <div className="flex-1 min-w-0">
+              <div className="text-[13px] text-ink truncate">
+                {targetLabel(p)} → <span className="font-medium">{approvalPolicyLabel(p.scope_type, p.required)}</span>
+              </div>
+              <div className="text-[11.5px] text-faint truncate">
+                {(window.DeviceBulk ? window.DeviceBulk.proposer(p.proposed_by) : p.proposed_by)} · {timeAgo(p.created_at)}{p.reason ? ' · ' + p.reason : ''}
+              </div>
+            </div>
+            <Button size="sm" onClick={() => setReviewId(p.id)}>{t('action.review')}</Button>
+          </div>
+        ))}
+      </div>
+      <RemoteApprovalProposalReview proposal={review} onClose={() => setReviewId(null)} canDecide={can('devices.remote.approval')} />
+    </Card>
+  );
+}
+
+function RemoteApprovalProposalReview({ proposal, onClose, canDecide }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  if (!proposal) return null;
+  const effectiveProposed = proposal.required === true || (proposal.required == null && !!proposal.ancestor_required);
+  const weakens = !effectiveProposed;
+  const targetTitle = proposal.scope_type === 'agent'
+    ? (window.DeviceBulk ? window.DeviceBulk.countLabel((proposal.agent_ids || []).length) : String((proposal.agent_ids || []).length))
+    : (t('approval.scope.' + proposal.scope_type) + ': ' + (proposal.target_name || proposal.target_id || ''));
+  const agentRows = proposal.agents && proposal.agents.length
+    ? proposal.agents
+    : (proposal.agent_ids || []).map((id, i) => ({
+      id,
+      hostname: (proposal.agent_names && proposal.agent_names[i]) || id,
+      site_name: '',
+      effective_remote_approval: false,
+      missing: false,
+    }));
+  const decide = async (approve) => {
+    setBusy(true);
+    try {
+      if (approve) {
+        await api.approveRemoteApprovalProposal(proposal.id);
+        toast.success(t('approval.proposals.approved'));
+      } else {
+        await api.rejectRemoteApprovalProposal(proposal.id);
+        toast.info(t('approval.proposals.rejected'));
+      }
+      window.dataBus.emit('remote-approval-proposals');
+      window.dataBus.emit('org');
+      window.dataBus.emit('groups');
+      window.dataBus.emit('devices');
+      onClose();
+    } catch (e) {
+      toast.error(t('common.failed'), e.message);
+      window.dataBus.emit('remote-approval-proposals');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal open={!!proposal} onClose={onClose} width="max-w-lg">
+      <div className="p-5 space-y-4">
+        <div className="flex items-start gap-3">
+          <div className={cx('h-9 w-9 rounded-xl flex items-center justify-center shrink-0', weakens ? 'bg-warnsoft text-warn' : 'bg-brandsoft text-brandhi')}><Icon name="consentAsk" size={18} /></div>
+          <div className="min-w-0">
+            <div className="text-[15px] font-semibold text-ink">{t('approval.label')} · {targetTitle}</div>
+            <div className="text-[12.5px] text-muted">{(window.DeviceBulk ? window.DeviceBulk.proposer(proposal.proposed_by) : proposal.proposed_by)} · {timeAgo(proposal.created_at)}</div>
+          </div>
+        </div>
+        {proposal.reason && (
+          <div className="rounded-lg border border-line bg-raised px-3 py-2 space-y-0.5">
+            <div className="text-[11px] font-medium text-faint">{t('approval.proposals.reasonLabel')}</div>
+            <div className="text-[12.5px] text-ink">{proposal.reason}</div>
+          </div>
+        )}
+        <div className="rounded-lg border border-line bg-raised px-3 py-2.5 text-[12.5px] space-y-1">
+          {proposal.scope_type !== 'agent' && (
+            <div className="text-muted">{t('approval.proposals.current')}: <span className="text-ink font-medium">{approvalPolicyLabel(proposal.scope_type, proposal.current_required)}</span></div>
+          )}
+          <div className="text-muted">{t('approval.proposals.proposed')}: <span className="text-ink font-semibold">{approvalPolicyLabel(proposal.scope_type, proposal.required)}</span></div>
+          {proposal.scope_type !== 'agent' && typeof proposal.affected_devices === 'number' && (
+            <div className="text-muted">{t('approval.proposals.affected', { n: proposal.affected_devices })}</div>
+          )}
+        </div>
+        {proposal.scope_type === 'agent' && agentRows.length > 0 && (
+          <div className="rounded-xl border border-line max-h-48 overflow-y-auto scroll-area divide-y divide-line">
+            {agentRows.map((a) => (
+              <div key={a.id} className="flex items-center gap-2 px-3 py-1.5 text-[12.5px]">
+                <div className="min-w-0 flex-1">
+                  <div className="text-ink truncate">{a.hostname || a.id}</div>
+                  {a.site_name && <div className="text-[11px] text-faint truncate">{a.site_name}</div>}
+                </div>
+                {a.missing
+                  ? <span className="text-[10.5px] px-1.5 py-0.5 rounded-sm bg-badsoft text-bad font-medium shrink-0">{t('approval.proposals.deviceMissing')}</span>
+                  : (a.effective_remote_approval
+                    ? <ApprovalRequiredIcon size={14} />
+                    : <span className="text-[10.5px] px-1.5 py-0.5 rounded-sm bg-raised text-muted shrink-0">{t('approval.offDefault')}</span>)}
+              </div>
+            ))}
+          </div>
+        )}
+        {weakens ? (
+          <div className="flex items-start gap-2 rounded-xl border border-warn/25 bg-warnsoft px-3 py-2.5 text-[12px] text-ink">
+            <Icon name="info" size={14} className="mt-0.5 shrink-0 text-warn" />
+            <span>{t('approval.proposals.weakenWarn')}</span>
+          </div>
+        ) : (
+          <div className="flex items-start gap-2 rounded-xl border border-brand/25 bg-brandsoft px-3 py-2.5 text-[12px] text-ink">
+            <Icon name="info" size={14} className="mt-0.5 shrink-0 text-brandhi" />
+            <span>{t('approval.proposals.enableWarn')}</span>
+          </div>
+        )}
+        {!weakens && proposal.lower_level_off > 0 && (
+          <div className="flex items-start gap-2 rounded-xl border border-warn/25 bg-warnsoft px-3 py-2.5 text-[12px] text-ink">
+            <Icon name="info" size={14} className="mt-0.5 shrink-0 text-warn" />
+            <span>{t('approval.proposals.lowerOffNote', { n: proposal.lower_level_off })}</span>
+          </div>
+        )}
+        {!canDecide && <div className="text-[12.5px] text-warn">{t('devices.review.needsPerm', { perm: 'devices.remote.approval' })}</div>}
+        <div className="flex items-center justify-end gap-2">
+          <Button variant="ghost" onClick={onClose} disabled={busy}>{t('action.close')}</Button>
+          {canDecide && <Button variant="ghost" onClick={() => decide(false)} disabled={busy}>{t('action.reject')}</Button>}
+          {canDecide && <Button variant="primary" loading={busy} onClick={() => decide(true)}>{t('approval.proposals.approveBtn')}</Button>}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+window.RemoteApprovalProposalsPanel = RemoteApprovalProposalsPanel;
+
+function RemoteApprovalSelect({ scopeType, scopeId, value, inheritedEffective, canEdit, compact, onUpdated }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const encoded = value === true ? 'true' : value === false ? 'false' : '';
+  const effective = value === null || value === undefined ? !!inheritedEffective : !!value;
+  const save = async (next) => {
+    const required = next === 'true' ? true : next === 'false' ? false : null;
+    setBusy(true);
+    try {
+      const r = await api.setRemoteApproval(scopeType, scopeId, required);
+      window.dataBus.emit('org');
+      window.dataBus.emit('groups');
+      window.dataBus.emit('devices');
+      if (onUpdated) onUpdated();
+      toast.success(t('approval.saved'), r?.lower_level_off > 0 ? t('approval.proposals.lowerOffNote', { n: r.lower_level_off }) : undefined);
+    } catch (e) {
+      toast.error(t('common.failed'), e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!canEdit) {
+    if (compact) {
+      return effective ? <ApprovalRequiredIcon size={14} /> : null;
+    }
+    return <span className="text-ink">{effective ? t('approval.required') : t('approval.offDefault')}</span>;
+  }
+  const inheritedLabel = inheritedEffective ? t('approval.inheritRequired') : t('approval.inheritOff');
+  return (
+    <Select aria-label={t('approval.label')} value={encoded} disabled={busy} onChange={(e) => save(e.target.value)} className={cx('w-auto', compact ? 'h-7 text-[11px] py-0' : '')}>
+      {scopeType === 'client' ? (
+        <>
+          <option value="">{t('approval.offDefault')}</option>
+          <option value="true">{t('approval.required')}</option>
+        </>
+      ) : (
+        <>
+          <option value="">{inheritedLabel}</option>
+          <option value="true">{t('approval.required')}</option>
+          <option value="false">{t('approval.notRequired')}</option>
+        </>
+      )}
+    </Select>
+  );
+}
+
 function ClientNode({ client, sites, groups, devices, sel, setSel, selDept, setSelDept, siteCount, clientCount }) {
   const { can } = useAuth();
   const toast = useToast();
   const [open, setOpen] = useState(true);
   const [routing, setRouting] = useState(false);
+  const [approvalOpen, setApprovalOpen] = useState(false);
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState('');
   const [renaming, setRenaming] = useState(false);
@@ -1077,21 +1312,23 @@ function ClientNode({ client, sites, groups, devices, sel, setSel, selDept, setS
   return (
     <Card className="overflow-hidden">
       <Modal open={routing} onClose={() => setRouting(false)} width="max-w-xl"><div className="p-5 space-y-4"><div className="flex items-center justify-between"><h2 className="font-semibold">{t('routing.title')} · {client.name}</h2><Button variant="ghost" onClick={() => setRouting(false)}>{t('action.close')}</Button></div>{routing && <window.NotificationRoutingPanel key={'client:' + client.id} scopeType="client" scopeId={client.id} />}</div></Modal>
+      <Modal open={approvalOpen} onClose={() => setApprovalOpen(false)} width="max-w-md"><div className="p-5 space-y-4"><div className="flex items-center justify-between"><h2 className="font-semibold">{t('approval.label')} · {client.name}</h2><Button variant="ghost" onClick={() => setApprovalOpen(false)}>{t('action.close')}</Button></div><p className="text-[12.5px] text-muted">{t('approval.clientHint')}</p><Field label={t('approval.label')}><RemoteApprovalSelect scopeType="client" scopeId={client.id} value={client.remote_approval_required} inheritedEffective={false} canEdit={can('devices.remote.approval')} onUpdated={() => setApprovalOpen(false)} /></Field></div></Modal>
       <div className="flex items-center gap-2 px-3.5 py-3">
         <button onClick={() => setOpen((o) => !o)} className="text-faint hover:text-ink"><Icon name={open ? 'chevdown' : 'chevright'} size={15} /></button>
         <Icon name="building" size={16} className="text-muted" />
         <div className="flex-1 min-w-0">
           {renaming
             ? <div className="flex items-center gap-1.5"><Input value={rename} onChange={(e) => setRename(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') saveRename(); if (e.key === 'Escape') setRenaming(false); }} className="h-7" autoFocus /><Button size="sm" variant="primary" onClick={saveRename}>{t('action.save')}</Button><Button size="sm" variant="ghost" onClick={() => setRenaming(false)}>{t('action.cancel')}</Button></div>
-            : <div className="text-[13.5px] font-semibold text-ink truncate">{client.name}</div>}
+            : <div className="flex items-center gap-2 min-w-0"><span className="text-[13.5px] font-semibold text-ink truncate">{client.name}</span>{client.remote_approval_required === true && <ApprovalRequiredIcon size={14} />}</div>}
         </div>
         {!renaming && <span className="text-[11px] text-faint">{t('clients.devices', { n: clientCount(client.id) })}</span>}
-        {can('clients.manage') && !renaming && (
-          <Dropdown align="right" width="w-48" trigger={<button data-routing-actions={'client:' + client.id} className="text-faint hover:text-ink p-1 rounded-lg hover:bg-elevated"><Icon name="dots" size={16} fill /></button>}>
-            {can('alerts.manage') && <MenuItem icon="mail" onClick={() => setRouting(true)}>{t('routing.title')}</MenuItem>}
-            <MenuItem icon="edit" onClick={() => { setRename(client.name); setRenaming(true); }}>{t('clients.rename')}</MenuItem>
-            <div className="my-1 border-t border-line" />
-            <MenuItem icon="trash" onClick={() => setConfirmDel(true)}>{t('clients.delete')}</MenuItem>
+        {(can('clients.manage') || can('devices.remote.approval')) && !renaming && (
+          <Dropdown align="right" width="w-60" trigger={<button data-routing-actions={'client:' + client.id} className="text-faint hover:text-ink p-1 rounded-lg hover:bg-elevated"><Icon name="dots" size={16} fill /></button>}>
+            {can('devices.remote.approval') && <MenuItem icon="consentAsk" onClick={() => setApprovalOpen(true)}>{t('approval.label')}</MenuItem>}
+            {can('clients.manage') && can('alerts.manage') && <MenuItem icon="mail" onClick={() => setRouting(true)}>{t('routing.title')}</MenuItem>}
+            {can('clients.manage') && <MenuItem icon="edit" onClick={() => { setRename(client.name); setRenaming(true); }}>{t('clients.rename')}</MenuItem>}
+            {can('clients.manage') && <div className="my-1 border-t border-line" />}
+            {can('clients.manage') && <MenuItem icon="trash" onClick={() => setConfirmDel(true)}>{t('clients.delete')}</MenuItem>}
           </Dropdown>
         )}
       </div>
@@ -1261,6 +1498,8 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
   const toast = useToast();
   const [enrollToken, setEnrollToken] = useState(null);
   const [routing, setRouting] = useState(false);
+  const [siteApprovalOpen, setSiteApprovalOpen] = useState(false);
+  const [deptApprovalId, setDeptApprovalId] = useState(null);
   const [busy, setBusy] = useState(false);
   const groupsQ = useQuery(['groups'], () => api.listGroups(), { invalidateOn: ['groups'] });
   const depts = (groupsQ.data?.groups || []).filter((g) => g.site_id === site.id);
@@ -1280,7 +1519,7 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
   const [enrollDays, setEnrollDays] = useState('30');
   const [enrollMinted, setEnrollMinted] = useState(null); // the minted token's record: its bounds
   const [selected, setSelected] = useState(null); // device id -> open the full detail drawer (same as the Devices tab)
-  useEffect(() => { setRenaming(false); setRename(site.name); setCreatingDept(false); setNewDept(''); setRenamingDept(null); setEnrollDept(''); }, [site.id]);
+  useEffect(() => { setRenaming(false); setRename(site.name); setCreatingDept(false); setNewDept(''); setRenamingDept(null); setEnrollDept(''); setSiteApprovalOpen(false); setDeptApprovalId(null); setBulkApprovalOpen(false); }, [site.id]);
   // Clear a generated enrollment command when the selected site/department changes.
   useEffect(() => { setEnrollToken(null); setEnrollMinted(null); }, [site.id, focusDept]);
   // Move / delete of this site's devices, one or many: tick them, and the two
@@ -1288,10 +1527,14 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
   // same for a single device.
   const canMoveDevices = can('clients.manage');
   const canDeleteDevices = can('devices.delete');
-  const canBulk = canMoveDevices || canDeleteDevices;
+  const canRemoteApproval = can('devices.remote.approval');
+  const canBulk = canMoveDevices || canDeleteDevices || canRemoteApproval;
   const [picked, setPicked] = useState([]);
   const [bulkMoveOpen, setBulkMoveOpen] = useState(false);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [bulkApprovalOpen, setBulkApprovalOpen] = useState(false);
+  const [bulkApprovalChoice, setBulkApprovalChoice] = useState('true');
+  const [bulkApprovalBusy, setBulkApprovalBusy] = useState(false);
   useEffect(() => { setPicked([]); }, [site.id]);
   const deptIds = new Set(depts.map((g) => g.id));
   const filtering = !!query;
@@ -1334,6 +1577,18 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
       setPicked([]); window.dataBus.emit('devices'); window.dataBus.emit('org');
     } catch (e) { toast.error(t('site.nothingDeleted'), e.message); }
   };
+  const applyBulkApproval = async () => {
+    setBulkApprovalBusy(true);
+    try {
+      const required = bulkApprovalChoice === 'true' ? true : bulkApprovalChoice === 'false' ? false : null;
+      const r = await api.bulkSetRemoteApproval(activePicked, required);
+      toast.success(t('approval.saved'), window.DeviceBulk.countLabel(r.updated));
+      setBulkApprovalOpen(false);
+      setPicked([]);
+      window.dataBus.emit('devices');
+    } catch (e) { toast.error(t('common.failed'), e.message); }
+    finally { setBulkApprovalBusy(false); }
+  };
 
   const saveRename = async () => { const n = rename.trim(); if (!n || n === site.name) { setRenaming(false); return; } try { await api.updateSite(site.id, n); window.dataBus.emit('org'); toast.success(t('site.renamed')); setRenaming(false); } catch (e) { toast.error(t('common.failed'), e.message); } };
   const addDept = async () => { if (!newDept.trim()) return; try { await api.createGroup({ name: newDept.trim(), site_id: site.id }); setNewDept(''); setCreatingDept(false); window.dataBus.emit('groups'); toast.success(t('site.deptCreated')); } catch (e) { toast.error(t('common.failed'), e.message); } };
@@ -1373,30 +1628,35 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
       {canBulk && <input type="checkbox" aria-label={t('site.selectDevice', { host: d.hostname })} className="h-4 w-4 accent-brand cursor-pointer"
         checked={activePicked.includes(d.id)} onClick={(e) => e.stopPropagation()} onChange={() => setPicked((cur) => window.DeviceBulk.toggle(window.DeviceBulk.prune(cur, orderedIds), d.id))} />}
       <span className={cx('h-2 w-2 rounded-full', d.status === 'online' ? 'bg-ok' : 'bg-bad')} />
-      <div className="min-w-0 flex items-center gap-2"><OsIcon os={d.os} size={14} className="text-muted shrink-0" /><span className="text-[12.5px] text-ink truncate">{d.hostname}</span></div>
+      <div className="min-w-0 flex items-center gap-2"><OsIcon os={d.os} size={14} className="text-muted shrink-0" /><span className="text-[12.5px] text-ink truncate">{d.hostname}</span>{d.effective_remote_approval && <ApprovalRequiredIcon size={14} source={d.remote_approval_source && d.remote_approval_source !== 'agent' && d.remote_approval_source !== 'default' ? d.remote_approval_source : null} />}</div>
       <div className="text-[12px] text-muted truncate">{d.description || <span className="text-faint">{t('site.noDescription')}</span>}</div>
       <span className="text-[11px] text-faint whitespace-nowrap">{timeAgo(d.last_seen)}</span>
     </div>
   );
+  const approvalDept = deptApprovalId ? depts.find((g) => g.id === deptApprovalId) || null : null;
+  const siteEffectiveApproval = site.remote_approval_required != null ? !!site.remote_approval_required : !!client?.remote_approval_required;
   return (
     <>
     <Modal open={routing} onClose={() => setRouting(false)} width="max-w-xl"><div className="p-5 space-y-4"><div className="flex items-center justify-between"><h2 className="font-semibold">{t('routing.title')} · {site.name}</h2><Button variant="ghost" onClick={() => setRouting(false)}>{t('action.close')}</Button></div>{routing && <window.NotificationRoutingPanel key={'site:' + site.id} scopeType="site" scopeId={site.id} />}</div></Modal>
+    <Modal open={siteApprovalOpen} onClose={() => setSiteApprovalOpen(false)} width="max-w-md"><div className="p-5 space-y-4"><div className="flex items-center justify-between"><h2 className="font-semibold">{t('approval.label')} · {site.name}</h2><Button variant="ghost" onClick={() => setSiteApprovalOpen(false)}>{t('action.close')}</Button></div><p className="text-[12.5px] text-muted">{t('approval.siteHint')}</p><Field label={t('approval.label')}><RemoteApprovalSelect scopeType="site" scopeId={site.id} value={site.remote_approval_required} inheritedEffective={!!client?.remote_approval_required} canEdit={can('devices.remote.approval')} onUpdated={() => setSiteApprovalOpen(false)} /></Field></div></Modal>
+    <Modal open={!!approvalDept} onClose={() => setDeptApprovalId(null)} width="max-w-md">{approvalDept && <div className="p-5 space-y-4"><div className="flex items-center justify-between"><h2 className="font-semibold">{t('approval.label')} · {approvalDept.name}</h2><Button variant="ghost" onClick={() => setDeptApprovalId(null)}>{t('action.close')}</Button></div><p className="text-[12.5px] text-muted">{t('approval.deptHint')}</p><Field label={t('approval.label')}><RemoteApprovalSelect scopeType="group" scopeId={approvalDept.id} value={approvalDept.remote_approval_required} inheritedEffective={siteEffectiveApproval} canEdit={can('devices.remote.approval')} onUpdated={() => setDeptApprovalId(null)} /></Field></div>}</Modal>
     <Card className="p-5">
       <div className="flex items-start gap-3 mb-4">
         <div className="h-10 w-10 rounded-xl bg-raised border border-line flex items-center justify-center text-muted"><Icon name="pin" size={19} /></div>
         <div className="flex-1 min-w-0">
           {renaming
             ? <div className="flex items-center gap-2"><Input value={rename} onChange={(e) => setRename(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') saveRename(); if (e.key === 'Escape') setRenaming(false); }} className="h-8" autoFocus /><Button size="sm" variant="primary" onClick={saveRename}>{t('action.save')}</Button><Button size="sm" variant="ghost" onClick={() => setRenaming(false)}>{t('action.cancel')}</Button></div>
-            : <h2 className="text-[16px] font-semibold text-ink truncate">{site.name}</h2>}
+            : <div className="flex items-center gap-2 min-w-0 flex-wrap"><h2 className="text-[16px] font-semibold text-ink truncate">{site.name}</h2>{siteEffectiveApproval && <ApprovalRequiredIcon size={14} source={site.remote_approval_required == null ? 'client' : null} />}</div>}
           <div className="text-[12px] text-muted">{t('site.summary', { client: client?.name || '—', n: devices.length })}</div>
         </div>
-        {can('clients.manage') && !renaming && (
-          <Dropdown align="right" width="w-52" trigger={<button data-routing-actions={'site:' + site.id} className="text-faint hover:text-ink p-1.5 -mr-1 rounded-lg hover:bg-elevated"><Icon name="dots" size={18} fill /></button>}>
-            {can('alerts.manage') && <MenuItem icon="mail" onClick={() => setRouting(true)}>{t('routing.title')}</MenuItem>}
-            <MenuItem icon="edit" onClick={() => { setRename(site.name); setRenaming(true); }}>{t('site.rename')}</MenuItem>
-            <MenuItem icon="building" onClick={() => setCreatingDept(true)}>{t('site.createDept')}</MenuItem>
-            <div className="my-1 border-t border-line" />
-            <MenuItem icon="trash" onClick={() => setConfirmDelSite(true)}>{t('site.delete')}</MenuItem>
+        {(can('clients.manage') || can('devices.remote.approval')) && !renaming && (
+          <Dropdown align="right" width="w-60" trigger={<button data-routing-actions={'site:' + site.id} className="text-faint hover:text-ink p-1.5 -mr-1 rounded-lg hover:bg-elevated"><Icon name="dots" size={18} fill /></button>}>
+            {can('devices.remote.approval') && <MenuItem icon="consentAsk" onClick={() => setSiteApprovalOpen(true)}>{t('approval.label')}</MenuItem>}
+            {can('clients.manage') && can('alerts.manage') && <MenuItem icon="mail" onClick={() => setRouting(true)}>{t('routing.title')}</MenuItem>}
+            {can('clients.manage') && <MenuItem icon="edit" onClick={() => { setRename(site.name); setRenaming(true); }}>{t('site.rename')}</MenuItem>}
+            {can('clients.manage') && <MenuItem icon="building" onClick={() => setCreatingDept(true)}>{t('site.createDept')}</MenuItem>}
+            {can('clients.manage') && <div className="my-1 border-t border-line" />}
+            {can('clients.manage') && <MenuItem icon="trash" onClick={() => setConfirmDelSite(true)}>{t('site.delete')}</MenuItem>}
           </Dropdown>
         )}
       </div>
@@ -1408,6 +1668,7 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
             {canBulk && activePicked.length > 0 && <span className="text-ink font-normal"> · {t('site.selected', { n: activePicked.length })} <button onClick={() => setPicked([])} className="text-faint hover:text-ink underline-offset-2 hover:underline">{t('site.clear')}</button></span>}
           </div>
           <div className="flex-1" />
+          {canRemoteApproval && activePicked.length > 0 && <Button size="sm" icon="consentAsk" disabled={tooMany} onClick={() => { setBulkApprovalChoice('true'); setBulkApprovalOpen(true); }}>{t('site.approvalN', { n: activePicked.length })}</Button>}
           {canMoveDevices && activePicked.length > 0 && <Button size="sm" icon="pin" disabled={tooMany} onClick={() => setBulkMoveOpen(true)}>{t('site.moveN', { n: activePicked.length })}</Button>}
           {canDeleteDevices && activePicked.length > 0 && <Button size="sm" variant="danger" icon="trash" disabled={tooMany} onClick={() => setBulkDeleteOpen(true)}>{t('site.deleteN', { n: activePicked.length })}</Button>}
           {can('clients.manage') && !creatingDept && <button onClick={() => setCreatingDept(true)} className="text-[11.5px] text-faint hover:text-ink flex items-center gap-1"><Icon name="plus" size={12} />{t('site.department')}</button>}
@@ -1439,6 +1700,7 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
                 const items = deptItemsMap.get(g.id) || [];
                 const pageItems = items.filter((d) => pageSet.has(d.id));
                 if (pageItems.length === 0 && !(items.length === 0 && onLastPage)) return null;
+                const deptEffectiveApproval = g.remote_approval_required != null ? !!g.remote_approval_required : siteEffectiveApproval;
                 return (
                   <div key={g.id} className="space-y-1.5">
                     <div className="flex items-center gap-1.5 px-0.5">
@@ -1449,12 +1711,21 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
                           onKeyDown={(e) => { if (e.key === 'Enter') renameDept(); if (e.key === 'Escape') setRenamingDept(null); }}
                           onBlur={renameDept} />
                       ) : (
-                        <span className="text-[11px] uppercase tracking-wide text-faint font-semibold flex-1">{g.name} <span className="font-normal text-faint/70">· {items.length}</span></span>
+                        <div className="flex items-center gap-2 flex-1 min-w-0">
+                          <span className="text-[11px] uppercase tracking-wide text-faint font-semibold truncate">{g.name} <span className="font-normal text-faint/70">· {items.length}</span></span>
+                          {deptEffectiveApproval && <ApprovalRequiredIcon size={14} source={g.remote_approval_required == null ? (site.remote_approval_required != null ? 'site' : 'client') : null} />}
+                        </div>
                       )}
                       {/* Renaming used to mean deleting and rebuilding, which unfiles
                           every device under it. Only the label moves now. */}
-                      {can('clients.manage') && renamingDept?.id !== g.id && <button onClick={() => setRenamingDept({ id: g.id, name: g.name, value: g.name })} title={t('site.renameNamed', { name: g.name })} className="text-faint hover:text-ink p-0.5"><Icon name="edit" size={12} /></button>}
-                      {can('clients.manage') && <button onClick={() => setConfirmDelDept(g)} title={t('site.deleteDept')} className="text-faint hover:text-bad p-0.5"><Icon name="trash" size={12} /></button>}
+                      {(can('clients.manage') || can('devices.remote.approval')) && renamingDept?.id !== g.id && (
+                        <Dropdown align="right" width="w-60" trigger={<button data-dept-actions={g.id} title={g.name} className="text-faint hover:text-ink p-1 rounded-lg hover:bg-elevated"><Icon name="dots" size={16} fill /></button>}>
+                          {can('devices.remote.approval') && <MenuItem icon="consentAsk" onClick={() => setDeptApprovalId(g.id)}>{t('approval.label')}</MenuItem>}
+                          {can('clients.manage') && <MenuItem icon="edit" onClick={() => setRenamingDept({ id: g.id, name: g.name, value: g.name })}>{t('action.edit')}</MenuItem>}
+                          {can('clients.manage') && <div className="my-1 border-t border-line" />}
+                          {can('clients.manage') && <MenuItem icon="trash" onClick={() => setConfirmDelDept(g)}>{t('action.delete')}</MenuItem>}
+                        </Dropdown>
+                      )}
                     </div>
                     {pageItems.length ? pageItems.map(renderDevice) : <div className="text-[12px] text-faint px-0.5 py-1">{t('site.noDevicesDept')}</div>}
                   </div>
@@ -1522,6 +1793,29 @@ function SiteDetail({ site, client, devices, siteDeviceTotal, clients, sites, qu
           : t('site.deleteBody', { site: site.name })}
         confirmLabel={t('site.delete')} />
       <ConfirmDialog open={!!confirmDelDept} onClose={() => setConfirmDelDept(null)} onConfirm={delDept} danger title={t('site.deleteDeptTitle')} body={t('site.deleteDeptBody', { name: confirmDelDept?.name || '' })} confirmLabel={t('site.deleteDept')} />
+      <Modal open={bulkApprovalOpen} onClose={() => setBulkApprovalOpen(false)} width="max-w-md">
+        <div className="p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="font-semibold">{t('approval.label')} · {window.DeviceBulk.countLabel(pickedDevices.length)}</h2>
+            <Button variant="ghost" onClick={() => setBulkApprovalOpen(false)}>{t('action.close')}</Button>
+          </div>
+          <p className="text-[12.5px] text-muted">{t('approval.bulkHint')}</p>
+          <div data-bulk-approval-devices className="rounded-lg border border-line bg-raised px-3 py-2 text-[12px] text-muted max-h-32 overflow-y-auto scroll-area">
+            {pickedDevices.slice(0, 12).map((d) => d.hostname).join(', ')}{pickedDevices.length > 12 ? ' +' + (pickedDevices.length - 12) : ''}
+          </div>
+          <Field label={t('approval.label')}>
+            <Select aria-label={t('approval.label')} value={bulkApprovalChoice} disabled={bulkApprovalBusy} onChange={(e) => setBulkApprovalChoice(e.target.value)}>
+              <option value="true">{t('approval.required')}</option>
+              <option value="false">{t('approval.notRequired')}</option>
+              <option value="">{t('approval.inherit')}</option>
+            </Select>
+          </Field>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setBulkApprovalOpen(false)} disabled={bulkApprovalBusy}>{t('action.cancel')}</Button>
+            <Button variant="primary" loading={bulkApprovalBusy} disabled={activePicked.length === 0 || tooMany} onClick={applyBulkApproval}>{t('action.save')}</Button>
+          </div>
+        </div>
+      </Modal>
       <DeviceMoveModal open={bulkMoveOpen} onClose={() => setBulkMoveOpen(false)} bulkCount={activePicked.length} bulkDevices={pickedDevices}
         device={{ id: 'bulk', hostname: window.DeviceBulk.countLabel(activePicked.length), site_id: '', group_id: '' }}
         clients={clients} sites={sites} groups={groupsQ.data?.groups || []} onSave={moveSelected} />
@@ -2929,6 +3223,78 @@ function ConfigItem({ label, value, mono }) {
 const rustdeskDefaultDisabled = (form) => form.remote_default === 'rustdesk' && !form.rustdesk_enabled;
 // Form values belong to ConfigPanel so changing the visible provider never
 // discards unsaved settings (including the write-only token).
+function RemoteChatLogoControl({ remote, canManage }) {
+  const toast = useToast();
+  const [previewUrl, setPreviewUrl] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const sha = remote?.chat_logo_sha256 || '';
+  const logoSet = !!remote?.chat_logo_set;
+  useEffect(() => {
+    if (!logoSet || !api.getRemoteLogoBlob || typeof URL === 'undefined') { setPreviewUrl(null); return; }
+    let active = true;
+    let objUrl = null;
+    api.getRemoteLogoBlob().then((blob) => {
+      if (!active) return;
+      if (blob) { objUrl = URL.createObjectURL(blob); setPreviewUrl(objUrl); }
+      else setPreviewUrl(null);
+    }).catch(() => { if (active) setPreviewUrl(null); });
+    return () => { active = false; if (objUrl) URL.revokeObjectURL(objUrl); };
+  }, [logoSet, sha]);
+  const onFile = async (e) => {
+    const file = e.target.files?.[0];
+    if (e.target) e.target.value = '';
+    if (!file) return;
+    if (file.size > 512 * 1024) { toast.error(t('cfg.remoteLogoFailed'), t('cfg.remoteLogoTooLarge')); return; }
+    setBusy(true);
+    try {
+      await api.uploadRemoteLogo(file);
+      toast.success(t('cfg.remoteLogoSaved'));
+    } catch (err) {
+      toast.error(t('cfg.remoteLogoFailed'), err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const onReset = async () => {
+    setBusy(true);
+    try {
+      await api.deleteRemoteLogo();
+      toast.info(t('cfg.remoteLogoRemoved'));
+    } catch (err) {
+      toast.error(t('cfg.remoteLogoFailed'), err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <Field label={t('cfg.remoteChatLogo')} hint={t('cfg.remoteChatLogoHint')}>
+        <div className="flex items-center gap-3 flex-wrap">
+          <div className="h-11 w-11 rounded-xl border border-line bg-raised flex items-center justify-center overflow-hidden shrink-0">
+            {previewUrl
+              ? <img src={previewUrl} alt={t('cfg.remoteChatLogo')} className="max-h-9 max-w-9 object-contain" />
+              : <Icon name="remote" size={18} className="text-brandhi" />}
+          </div>
+          <div className="text-[12px] text-muted min-w-[140px]">
+            {logoSet ? t('cfg.remoteLogoCustom') : t('cfg.remoteLogoDefault')}
+          </div>
+          {canManage && (
+            <div className="flex items-center gap-2">
+              <input id="remote-chat-logo-input" type="file" accept="image/png,image/jpeg" className="hidden" onChange={onFile} />
+              <Button size="sm" variant="secondary" icon="upload" loading={busy} onClick={() => { if (typeof document !== 'undefined') document.getElementById('remote-chat-logo-input')?.click(); }}>{t('cfg.remoteLogoUpload')}</Button>
+              {logoSet && <Button size="sm" variant="ghost" icon="trash" disabled={busy} onClick={() => setConfirmReset(true)}>{t('cfg.remoteLogoReset')}</Button>}
+            </div>
+          )}
+        </div>
+      </Field>
+      {/* Outside the Field: it is a label, and a click in it opens the file picker. */}
+      <ConfirmDialog open={confirmReset} onClose={() => setConfirmReset(false)} onConfirm={onReset} danger
+        title={t('cfg.remoteLogoResetTitle')} body={t('cfg.remoteLogoResetBody')} confirmLabel={t('cfg.remoteLogoReset')} />
+    </>
+  );
+}
+
 function RemoteProviderSettings({ form, onChange, remote, canManage }) {
   // The default provider comes first: it is the choice that matters most, and
   // the one an operator comes here to change.
@@ -2963,6 +3329,9 @@ function RemoteProviderSettings({ form, onChange, remote, canManage }) {
           <p className="text-[12px] text-muted">{t('cfg.nativeHint')}</p>
           <Field label={t('cfg.remoteEncryption')}><Select value={form.e2e_policy} disabled={!canManage} onChange={(e) => onChange('e2e_policy', e.target.value)}><option value="preferred">{t('cfg.remoteEncryptionPreferred')}</option><option value="required">{t('cfg.remoteEncryptionRequired')}</option></Select></Field>
           <Field label={t('cfg.guestAccess')} hint={t('cfg.guestAccessHint')}><Select value={form.guest_access ? 'on' : 'off'} disabled={!canManage} onChange={(e) => onChange('guest_access', e.target.value === 'on')}><option value="off">{t('cfg.disabled')}</option><option value="on">{t('cfg.enabled')}</option></Select></Field>
+          <Field label={t('cfg.showTechnicianName')} hint={t('cfg.showTechnicianNameHint')}><Select value={form.show_technician_name ? 'on' : 'off'} disabled={!canManage} onChange={(e) => onChange('show_technician_name', e.target.value === 'on')}><option value="off">{t('cfg.disabled')}</option><option value="on">{t('cfg.enabled')}</option></Select></Field>
+          <RemoteChatLogoControl remote={remote} canManage={canManage} />
+          <Field label={t('cfg.remoteCompanyName')} hint={t('cfg.remoteCompanyNameHint')}><Input value={form.company_name} disabled={!canManage} maxLength={60} onChange={(e) => onChange('company_name', e.target.value)} placeholder={t('cfg.remoteCompanyNamePlaceholder')} /></Field>
         </>}
         {item.key === 'meshcentral' && <div className="grid sm:grid-cols-2 gap-4">
           <Field label="MeshCentral" hint={t('cfg.meshHint')}><Select value={form.meshcentral_enabled ? 'on' : 'off'} disabled={!canManage} onChange={(e) => onChange('meshcentral_enabled', e.target.value === 'on')}><option value="on">{t('cfg.enabled')}</option><option value="off">{t('cfg.disabled')}</option></Select></Field>
@@ -3010,6 +3379,8 @@ function ConfigPanel() {
       rustdesk_enabled: !!c.remote.rustdesk_enabled,
       guest_access: !!c.remote.guest_access,
       e2e_policy: c.remote.e2e_policy || 'preferred',
+      show_technician_name: !!c.remote.show_technician_name,
+      company_name: c.remote.company_name || '',
       autonomy_paused: !!c.ai.autonomy_paused,
       // An older server sends only server.allow_unapproved_jobs.
       allow_unapproved: !!(c.jobs ? c.jobs.allow_unapproved : c.server?.allow_unapproved_jobs),
@@ -3024,7 +3395,7 @@ function ConfigPanel() {
     try {
       await api.updateConfig({
         ai: { provider: form.ai_provider, base_url: form.ai_base_url, model: form.ai_model, api_key: form.ai_api_key, autonomy_paused: form.autonomy_paused },
-        remote: { default: form.remote_default, meshcentral_url: form.meshcentral_url, meshcentral_user: form.meshcentral_user, meshcentral_token_key: form.meshcentral_token_key, meshcentral_enabled: form.meshcentral_enabled, meshcentral_match_hostname: form.meshcentral_match_hostname, meshcentral_shared_account: form.meshcentral_shared_account, rustdesk_enabled: form.rustdesk_enabled, guest_access: form.guest_access, e2e_policy: form.e2e_policy },
+        remote: { default: form.remote_default, meshcentral_url: form.meshcentral_url, meshcentral_user: form.meshcentral_user, meshcentral_token_key: form.meshcentral_token_key, meshcentral_enabled: form.meshcentral_enabled, meshcentral_match_hostname: form.meshcentral_match_hostname, meshcentral_shared_account: form.meshcentral_shared_account, rustdesk_enabled: form.rustdesk_enabled, guest_access: form.guest_access, e2e_policy: form.e2e_policy, show_technician_name: form.show_technician_name, company_name: form.company_name.trim() },
         jobs: { allow_unapproved: form.allow_unapproved },
         ...(c.devices ? { devices: { macos_name: form.macos_name } } : {}),
       });

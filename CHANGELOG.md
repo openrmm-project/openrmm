@@ -100,6 +100,11 @@ tag.
 
 ### Fixed
 
+- **The console opens in a browser that blocks site data.** It read the saved
+  theme before drawing anything, which such a browser refuses, and the page
+  stayed blank. It now works without remembering the theme, the columns or the
+  sign-in after a reload. Encrypted remote sessions still need site data: the
+  browser has to remember each device's key to notice when it changes.
 - **The Windows remote chat opens after the user approves the session.** On some
   sessions Windows refused to register its window, because it reused a brush
   that Windows had deleted along with the approval window. The chat also opens

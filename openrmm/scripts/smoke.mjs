@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1725,9 +1725,14 @@ async function tailwindCompatBrowserFlow() {
 
 // Real tabs of one browser: a tab opened from outside (a ticket's link) uses the
 // sign-in of one already open, and signing out closes them together.
-async function runSharedSessionBrowserChecks(chrome) {
+// A browser whose tabs share one profile, as a person's do.
+async function startTabs(chrome, preferences) {
   const port = await freePort();
   const profile = await mkdtemp(path.join(os.tmpdir(), 'openrmm-smoke-'));
+  if (preferences) {
+    await mkdir(path.join(profile, 'Default'));
+    await writeFile(path.join(profile, 'Default', 'Preferences'), JSON.stringify(preferences));
+  }
   const child = spawn(chrome, ['--headless', '--no-sandbox', '--disable-gpu', '--lang=en-US', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore', env: chromeEnv });
   const sockets = [];
   const until = async (what, check) => {
@@ -1762,7 +1767,7 @@ async function runSharedSessionBrowserChecks(chrome) {
     const fill = (selector, value) => evaluate(`(() => { const input = document.querySelector(${JSON.stringify(selector)}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
     const submit = () => until('an enabled button', () => evaluate(`(() => { const button = document.querySelector('button[type="submit"]'); if (!button || button.disabled) return false; button.click(); return true; })()`));
     return {
-      evaluate, shows,
+      evaluate, shows, fill,
       // From its next load on, the page notes whether it ever showed a text.
       async watchFor(text) {
         await send('Page.enable');
@@ -1784,9 +1789,61 @@ async function runSharedSessionBrowserChecks(chrome) {
       },
     };
   };
-  tabSessions = new Map();
+  const stop = async () => {
+    for (const socket of sockets) socket.close();
+    child.kill('SIGTERM');
+    await new Promise((resolve) => child.once('close', resolve));
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  };
   try {
     await until('Chrome DevTools', async () => { try { return (await fetch(`http://127.0.0.1:${port}/json/version`)).ok; } catch { return false; } });
+  } catch (error) { await stop(); throw error; }
+  return { port, open, until, stop };
+}
+
+// With site data blocked, every access to localStorage or sessionStorage throws.
+// The console opened blank; now it works, and remembers nothing.
+async function runBlockedStorageBrowserChecks(chrome) {
+  const { open, until, stop } = await startTabs(chrome, { profile: { default_content_setting_values: { cookies: 2 } } });
+  tabSessions = new Map();
+  try {
+    const start = apiRequests.length;
+    const page = await open('/');
+    await until('the page', () => page.evaluate(`document.readyState === 'complete'`));
+    for (const storage of ['localStorage', 'sessionStorage']) {
+      assert.equal(await page.evaluate(`(() => { try { return typeof ${storage}.length; } catch (error) { return error.name; } })()`), 'SecurityError', 'the browser blocks ' + storage);
+    }
+    await page.signIn('alice');
+    const click = (label) => until(`the button ${label}`, () => page.evaluate(`(() => { const button = [...document.querySelectorAll('button')].find((item) => item.textContent.trim() === ${JSON.stringify(label)} && !item.disabled); button?.click(); return !!button; })()`));
+
+    await click('Reports');
+    await page.shows('Download CSV');
+    const dark = `document.documentElement.classList.contains('dark')`;
+    assert.equal(await page.evaluate(dark), true);
+    await page.evaluate(`document.querySelector('button[aria-label="Light mode"]').click()`);
+    await until('the light theme', async () => !(await page.evaluate(dark)));
+
+    await click('Dashboard');
+    await page.shows('Fleet health at a glance');
+    await page.fill('input[placeholder^="Ask the AI"]', 'Which devices are offline?');
+    await click('Ask');
+    const asked = await until('the question in the chat', () => apiRequests.slice(start).find((request) => request.method === 'POST' && request.pathname.endsWith('/messages')));
+    assert.equal(asked.payload.content, 'Which devices are offline?');
+
+    await page.signOut();
+    await page.signedOut();
+    await page.reload();
+    await page.signedOut();
+  } finally {
+    tabSessions = null;
+    await stop();
+  }
+}
+
+async function runSharedSessionBrowserChecks(chrome) {
+  const { port, open, until, stop } = await startTabs(chrome);
+  tabSessions = new Map();
+  try {
     const start = apiRequests.length;
     const logins = () => apiRequests.slice(start).filter((request) => request.pathname === '/api/auth/login').length;
 
@@ -1940,10 +1997,7 @@ async function runSharedSessionBrowserChecks(chrome) {
   } finally {
     tabSessions = null;
     tabLogoutHangs = false;
-    for (const socket of sockets) socket.close();
-    child.kill('SIGTERM');
-    await new Promise((resolve) => child.once('close', resolve));
-    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    await stop();
   }
 }
 
@@ -1990,6 +2044,7 @@ try {
 
     assertBrowser(await runChrome(chrome, baseURL + '/expired/'), /Sign in to your instance/);
     await runSharedSessionBrowserChecks(chrome);
+    await runBlockedStorageBrowserChecks(chrome);
     const rules = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: alertRulesBrowserFlow });
     assertBrowser(rules, /data-alert-rules-e2e="passed"/);
     const created = apiRequests.find((r) => r.method === 'POST' && r.pathname === '/api/checks');

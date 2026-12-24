@@ -4,8 +4,13 @@ const { useState: uS, useEffect: uE, useContext: uC, createContext: cCtx } = Rea
 // Apply the persisted theme at module load so every entry point matches the
 // user's choice — including the standalone remote tab (?dev=…), which renders
 // before the console's theme effect runs and would otherwise fall back to dark.
+// A browser set to block site data throws on every access to storage: the
+// choice then lasts as long as the page.
+function storedTheme() {
+  try { return localStorage.getItem('rmm-theme') || 'dark'; } catch (e) { return 'dark'; }
+}
 (function applyStoredTheme() {
-  const stored = localStorage.getItem('rmm-theme') || 'dark';
+  const stored = storedTheme();
   document.documentElement.classList.toggle('dark', stored === 'dark');
   document.documentElement.classList.toggle('light', stored !== 'dark');
 })();
@@ -497,14 +502,14 @@ function SupportBanner() {
 function Shell() {
   const { can } = useAuth();
   const [route, setRoute] = useState({ name: 'dashboard', params: {} });
-  const [theme, setTheme] = useState(() => localStorage.getItem('rmm-theme') || 'dark');
+  const [theme, setTheme] = useState(storedTheme);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const navigate = (name, params = {}) => { setRoute({ name, params }); setMobileNavOpen(false); };
 
   uE(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
     document.documentElement.classList.toggle('light', theme === 'light');
-    localStorage.setItem('rmm-theme', theme);
+    try { localStorage.setItem('rmm-theme', theme); } catch (e) {}
   }, [theme]);
 
   uE(() => {

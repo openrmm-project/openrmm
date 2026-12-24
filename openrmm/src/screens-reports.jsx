@@ -156,7 +156,7 @@ function ReportsScreen() {
   const [q, setQ] = useState('');
   // A fleet report is thousands of rows; rendering every one of them at once
   // made the tab unusable and gave no way to work through it.
-  const [pageSize, setPageSize] = useState(() => Number(localStorage.getItem('rmm-report-page-size')) || 100);
+  const [pageSize, setPageSize] = useState(() => { try { return Number(localStorage.getItem('rmm-report-page-size')) || 100; } catch (e) { return 100; } });
   const [page, setPage] = useState(0);
   useEffect(() => { try { localStorage.setItem('rmm-report-page-size', String(pageSize)); } catch (e) {} }, [pageSize]);
   // Hidden columns, persisted per report tab across sessions.

@@ -132,9 +132,9 @@ function ChatScreen({ navigate }) {
 
   // initialize selection + handle dashboard "ask the AI" handoff
   useEffect(() => {
-    const prompt = sessionStorage.getItem('rmm-ask');
+    const prompt = window.pendingAsk;
     if (prompt) {
-      sessionStorage.removeItem('rmm-ask');
+      window.pendingAsk = null;
       api.createSession(prompt.slice(0, 48)).then((s) => { setActive(s.id); setTimeout(() => api.sendMessage(s.id, prompt), 120); });
       return;
     }

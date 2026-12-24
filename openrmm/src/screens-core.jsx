@@ -173,7 +173,7 @@ function DashboardScreen({ navigate }) {
   const openAlerts = alerts.filter((a) => a.status === 'new' || a.status === 'acked');
   const openAlertCount = alertsQ.data?.counts?.open ?? openAlerts.length;
 
-  const submitAsk = () => { if (ask.trim()) { sessionStorage.setItem('rmm-ask', ask.trim()); navigate('chat', { prompt: ask.trim() }); } };
+  const submitAsk = () => { if (ask.trim()) { window.pendingAsk = ask.trim(); navigate('chat', { prompt: ask.trim() }); } };
 
   return (
     <Page wide>

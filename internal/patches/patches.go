@@ -113,6 +113,9 @@ func (s *Service) sendInstall(ctx context.Context, agentID string, claimed proto
 
 // requeue returns the patches of an undelivered install request to approved.
 func (s *Service) requeue(ctx context.Context, agentID string, claimed protocol.PatchInstallMsg) error {
+	if len(claimed.Identifiers) == 0 {
+		return nil // nothing was claimed for it
+	}
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	return s.store.RequeueClaimedPatches(cleanupCtx, agentID, claimed.RequestID)

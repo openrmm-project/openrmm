@@ -89,6 +89,34 @@ tag.
 
 ### Fixed
 
+- **A patch policy no longer approves Windows feature updates.** A feature
+  update (a new Windows version, or the move from Windows 10 to 11) has no
+  MSRC severity, so it was classified `other`, and a policy that auto-approves
+  `other` approved it. It now has a classification of its own, `upgrade`,
+  which installs only once a person approves it: a policy cannot list it,
+  automatic approval skips it, and the install claims it only with a recorded
+  approval. Feature updates a policy had already approved go back to pending.
+  An approved feature update is sent to the agent in a request of its own,
+  which the agent allows 6 hours instead of 45 minutes: the download of
+  several gigabytes plus an install that Windows Update runs at low priority.
+  The agent checks the category again and refuses a feature update in any
+  other request. The console shows the new classification, and the
+  auto-approve hint says feature updates are never approved automatically.
+- **Windows security updates are classified `security` on any display
+  language.** The agent matched the English category name "Security Updates",
+  which a Windows in another language reports translated, so its security
+  updates were classified by severity instead and a policy that auto-approves
+  only `security` skipped them. Windows categories are now matched by their
+  IDs.
+- **An install that reaches its time limit says so.** The agent stops the
+  package manager at the limit, and the result read only "exit status 1"; it
+  now says the install did not finish within the limit.
+- **A running patch install holds back the agent's own update and the policy's
+  restart.** An agent that updated itself during an install lost its result. A
+  policy restart sent meanwhile waited on the device and could happen hours
+  later, outside the maintenance window. The result of an install that ends
+  while the connection is down is also no longer lost, and a program that a
+  package started no longer keeps an install from ending.
 - **The Windows remote chat opens after the user approves the session.** On some
   sessions Windows refused to register its window, because it reused a brush
   that Windows had deleted along with the approval window. The chat also opens

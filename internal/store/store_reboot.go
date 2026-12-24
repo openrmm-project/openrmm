@@ -69,7 +69,7 @@ func (s *Store) claimRebootRequest(ctx context.Context, id string, automatic boo
  reboot_requested_at=GREATEST(clock_timestamp(), COALESCE(reboot_pending_since, '-infinity'::timestamptz), COALESCE(reboot_patch_required_at, '-infinity'::timestamptz)),
  reboot_request_id=$2
  WHERE id=$1 AND revoked_at IS NULL AND (reboot_requested_at IS NULL OR reboot_requested_at<clock_timestamp()-interval '15 minutes')
- AND (NOT $3 OR (reboot_pending AND (reboot_patch_required OR (reboot_status='required' AND reboot_checked_at>clock_timestamp()-interval '2 minutes')) AND (reboot_requested_at IS NULL OR reboot_requested_at<GREATEST(reboot_pending_since,reboot_patch_required_at))))`, id, token, automatic)
+ AND (NOT $3 OR (reboot_pending AND (reboot_patch_required OR (reboot_status='required' AND reboot_checked_at>clock_timestamp()-interval '2 minutes')) AND (reboot_requested_at IS NULL OR reboot_requested_at<GREATEST(reboot_pending_since,reboot_patch_required_at)) AND `+noPatchInstallSQL+`))`, id, token, automatic)
 	if err != nil {
 		return "", err
 	}
@@ -84,11 +84,23 @@ func (s *Store) ReleaseRebootRequest(ctx context.Context, id, token string) erro
 	return err
 }
 
+// noPatchInstallSQL is true for an "agents" row with no patch install running:
+// none of its patches is installing under a request whose result is still due.
+// The agent holds a restart until its install ends, which for a Windows feature
+// update can be hours later and outside the maintenance window, so an automatic
+// restart is not sent meanwhile. Seven hours cover the agent's limits for one
+// request of patches and one of feature updates; an older request is from an
+// agent that never answered.
+const noPatchInstallSQL = `NOT EXISTS (SELECT 1 FROM agent_patches ap
+  JOIN agent_reboot_patch_results r ON r.agent_id=ap.agent_id AND r.request_id=ap.install_request_id
+  WHERE ap.agent_id=agents.id AND ap.status='installing' AND r.recorded_at IS NULL
+  AND r.dispatched_at>clock_timestamp()-interval '7 hours')`
+
 // Automatic reboot accepts a fresh positive OS observation or a patch result.
 // Neither source permits repeated requests for the same observation/result.
 func (s *Store) RebootEligibleAgents(ctx context.Context) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `SELECT id FROM agents WHERE revoked_at IS NULL AND reboot_pending AND (reboot_patch_required OR (reboot_status='required' AND reboot_checked_at>clock_timestamp()-interval '2 minutes'))
- AND (reboot_requested_at IS NULL OR reboot_requested_at<GREATEST(reboot_pending_since,reboot_patch_required_at))`)
+ AND (reboot_requested_at IS NULL OR reboot_requested_at<GREATEST(reboot_pending_since,reboot_patch_required_at)) AND `+noPatchInstallSQL)
 	if err != nil {
 		return nil, err
 	}

@@ -297,6 +297,9 @@ func (s *Scheduler) patchTick(ctx context.Context, agents []models.Agent, now ti
 			_, _ = s.patches.DispatchScan(ctx, id, false)
 		}
 	}
+	if _, err := s.store.ResetAutomaticFeatureUpdateApprovals(ctx); err != nil {
+		log.Printf("patch feature update approvals: %v", err)
+	}
 	pendingReboot := map[string]bool{}
 	if ids, err := s.store.RebootEligibleAgents(ctx); err == nil {
 		for _, id := range ids {

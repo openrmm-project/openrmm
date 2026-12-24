@@ -55,6 +55,28 @@ const decisionStatusSQL = `COALESCE((
 	ORDER BY CASE pa.scope_type WHEN 'agent' THEN 0 WHEN 'site' THEN 1 WHEN 'client' THEN 2 ELSE 3 END
 	LIMIT 1), 'missing')`
 
+// explicitlyApprovedSQL is true when the decision decisionStatusSQL would pick
+// for the agent_patches row "ap" is an approval a person recorded. Automatic
+// approval only sets the row's status and records no decision, so a feature
+// update approved that way is never installed: it must be approved explicitly.
+const explicitlyApprovedSQL = `COALESCE((
+	SELECT pa.decision = 'approve' AND pa.source = 'manual'
+	FROM patch_approvals pa
+	LEFT JOIN agents da ON da.id = ap.agent_id
+	LEFT JOIN sites ds ON ds.id = da.site_id
+	WHERE pa.patch_id = ap.patch_id AND (
+	  pa.scope_type = ''
+	  OR (pa.scope_type = 'agent'  AND lower(pa.scope_id) = da.id::text)
+	  OR (pa.scope_type = 'site'   AND lower(pa.scope_id) = da.site_id::text)
+	  OR (pa.scope_type = 'client' AND lower(pa.scope_id) = ds.client_id::text))
+	ORDER BY CASE pa.scope_type WHEN 'agent' THEN 0 WHEN 'site' THEN 1 WHEN 'client' THEN 2 ELSE 3 END
+	LIMIT 1), false)`
+
+// installableSQL is true for an approved agent_patches row "ap" of patch "p"
+// that may be installed: any patch but a feature update, which needs a
+// person's approval (see explicitlyApprovedSQL).
+const installableSQL = `(p.classification <> '` + models.PatchClassUpgrade + `' OR ` + explicitlyApprovedSQL + `)`
+
 // UpsertPatchReport stores an agent's current set of missing patches: it upserts
 // the catalog, puts each newly reported patch in the state its recorded decision
 // calls for (approved, excluded, or missing when undecided), keeps the approved/
@@ -147,19 +169,24 @@ func (s *Store) UpsertPatchReport(ctx context.Context, agentID string, rep *prot
 			}
 		}
 		class := normalizeClass(p.Classification)
+		if class == models.PatchClassUpgrade && rep.OS != "windows" {
+			class = models.PatchClassOther // only Windows has feature updates
+		}
 		var patchID string
 		err := tx.QueryRow(ctx, `
 			INSERT INTO patches (id, os, identifier, title, classification, kb, cves, reboot_required, first_seen, last_seen)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now(), now())
 			ON CONFLICT (os, identifier) DO UPDATE SET
 			    title=CASE WHEN $9 OR patches.title='' OR (patches.os='darwin' AND patches.title LIKE 'Title: %') THEN EXCLUDED.title ELSE patches.title END,
-                classification=CASE WHEN NOT $9 AND patches.classification IN ('security','critical') THEN patches.classification ELSE EXCLUDED.classification END,
+                classification=CASE WHEN NOT $9 AND patches.classification IN ('security','critical') THEN patches.classification
+                                    WHEN patches.classification='upgrade' AND EXCLUDED.classification='other' AND NOT $10 THEN 'upgrade'
+                                    ELSE EXCLUDED.classification END,
                 kb=CASE WHEN $9 OR patches.kb='' THEN EXCLUDED.kb ELSE patches.kb END,
                 cves=CASE WHEN $9 OR cardinality(patches.cves)=0 THEN EXCLUDED.cves ELSE patches.cves END,
                 reboot_required=CASE WHEN $9 THEN EXCLUDED.reboot_required ELSE patches.reboot_required OR EXCLUDED.reboot_required END,
                 last_seen=now()
 			RETURNING id`,
-			newID(), rep.OS, p.Identifier, p.Title, class, p.KB, emptyToArr(p.CVEs), p.RebootRequired, authoritative).Scan(&patchID)
+			newID(), rep.OS, p.Identifier, p.Title, class, p.KB, emptyToArr(p.CVEs), p.RebootRequired, authoritative, rep.ClassifiesUpgrades).Scan(&patchID)
 		if err != nil {
 			return err
 		}
@@ -215,7 +242,7 @@ func (s *Store) UpsertPatchReport(ctx context.Context, agentID string, rep *prot
 func normalizeClass(c string) string {
 	switch c {
 	case models.PatchClassSecurity, models.PatchClassCritical, models.PatchClassImportant,
-		models.PatchClassModerate, models.PatchClassOptional:
+		models.PatchClassModerate, models.PatchClassOptional, models.PatchClassUpgrade:
 		return c
 	default:
 		return models.PatchClassOther
@@ -487,7 +514,8 @@ func itoa(n int) string { return fmt.Sprintf("%d", n) }
 // device (ready to install).
 func (s *Store) ApprovedIdentifiers(ctx context.Context, agentID string) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `SELECT p.identifier FROM agent_patches ap
-		JOIN patches p ON p.id=ap.patch_id WHERE ap.agent_id=$1 AND ap.status='approved'`, agentID)
+		JOIN patches p ON p.id=ap.patch_id WHERE ap.agent_id=$1 AND ap.status='approved'
+		AND `+installableSQL, agentID)
 	if err != nil {
 		return nil, err
 	}
@@ -504,25 +532,56 @@ func (s *Store) ApprovedIdentifiers(ctx context.Context, agentID string) ([]stri
 }
 
 // ClaimApprovedPatches reserves exactly the approved identifiers and registers
-// the request for reboot tracking in the same statement. Never send an empty list.
-func (s *Store) ClaimApprovedPatches(ctx context.Context, agentID string, identifiers []string) (protocol.PatchInstallMsg, error) {
-	msg := protocol.PatchInstallMsg{RequestID: newID()}
+// the install requests for reboot tracking in the same statement. Windows
+// feature updates come in a request of their own, and only those a person
+// approved: one approved automatically stays where it is. Never send a request
+// with an empty list.
+func (s *Store) ClaimApprovedPatches(ctx context.Context, agentID string, identifiers []string) (patches, featureUpdates protocol.PatchInstallMsg, err error) {
+	patches.RequestID = newID()
+	featureUpdates.RequestID, featureUpdates.FeatureUpdates = newID(), true
 	rows, err := s.pool.Query(ctx, `WITH claimed AS (
-		UPDATE agent_patches ap SET status='installing', error='', install_claimed_at=now(), install_request_id=$3
+		UPDATE agent_patches ap SET status='installing', error='', install_claimed_at=now(),
+			install_request_id=CASE WHEN p.classification='`+models.PatchClassUpgrade+`' THEN $4 ELSE $3 END
 		FROM patches p WHERE p.id=ap.patch_id AND ap.agent_id=$1 AND ap.status='approved'
 		AND EXISTS (SELECT 1 FROM agents WHERE id=$1 AND revoked_at IS NULL)
 		AND ($2::text[] IS NULL OR p.identifier = ANY($2))
-		RETURNING p.identifier
+		AND `+installableSQL+`
+		RETURNING ap.agent_id, p.identifier, ap.install_request_id
 	), registered AS (
 		INSERT INTO agent_reboot_patch_results (agent_id, request_id, dispatched_at)
-		SELECT $1, $3, now() WHERE EXISTS (SELECT 1 FROM claimed)
-	) SELECT identifier FROM claimed`, agentID, nilIfEmpty(identifiers), msg.RequestID)
+		SELECT DISTINCT agent_id, install_request_id, now() FROM claimed
+	) SELECT identifier, install_request_id FROM claimed`,
+		agentID, nilIfEmpty(identifiers), patches.RequestID, featureUpdates.RequestID)
 	if err != nil {
-		return protocol.PatchInstallMsg{}, err
+		return protocol.PatchInstallMsg{}, protocol.PatchInstallMsg{}, err
 	}
 	defer rows.Close()
-	msg.Identifiers, err = scanStrings(rows)
-	return msg, err
+	for rows.Next() {
+		var identifier, requestID string
+		if err := rows.Scan(&identifier, &requestID); err != nil {
+			return protocol.PatchInstallMsg{}, protocol.PatchInstallMsg{}, err
+		}
+		if requestID == featureUpdates.RequestID {
+			featureUpdates.Identifiers = append(featureUpdates.Identifiers, identifier)
+		} else {
+			patches.Identifiers = append(patches.Identifiers, identifier)
+		}
+	}
+	return patches, featureUpdates, rows.Err()
+}
+
+// ResetAutomaticFeatureUpdateApprovals returns to missing the feature updates a
+// patch policy approved, on any device, before they had a classification of
+// their own (they were "other"). Nothing installs them, so left approved they
+// would only look ready to install. Approvals a person recorded are kept.
+func (s *Store) ResetAutomaticFeatureUpdateApprovals(ctx context.Context) (int, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE agent_patches ap SET status='missing'
+		FROM patches p WHERE p.id=ap.patch_id AND ap.status='approved'
+		AND p.classification = '`+models.PatchClassUpgrade+`' AND NOT `+explicitlyApprovedSQL)
+	if err != nil {
+		return 0, err
+	}
+	return int(tag.RowsAffected()), nil
 }
 
 // RequeueClaimedPatches releases only this undelivered attempt. A concurrent
@@ -942,7 +1001,9 @@ func (s *Store) PatchPoliciesForAgent(ctx context.Context, agentID string) ([]mo
 
 // AutoApproveForAgent approves an agent's eligible missing patches per a policy:
 // classification in auto_approve, old enough (first_seen <= now-age), not excluded
-// or manually-declined. Returns how many it approved.
+// or manually-declined. Returns how many it approved. A feature update is never
+// approved here, even by a policy saved with "upgrade" before validation refused
+// it: a new Windows version installs only on a person's approval.
 func (s *Store) AutoApproveForAgent(ctx context.Context, agentID string, p *models.PatchPolicy) (int, error) {
 	if len(p.AutoApprove) == 0 {
 		return 0, nil
@@ -951,6 +1012,7 @@ func (s *Store) AutoApproveForAgent(ctx context.Context, agentID string, p *mode
 	tag, err := s.pool.Exec(ctx, `UPDATE agent_patches ap SET status='approved'
 		FROM patches pt WHERE pt.id=ap.patch_id AND ap.agent_id=$1 AND ap.status='missing'
 		AND pt.classification = ANY($2) AND pt.first_seen <= $3
+		AND pt.classification <> '`+models.PatchClassUpgrade+`'
 		AND pt.classification <> ALL($4) AND pt.identifier <> ALL($4)`,
 		agentID, p.AutoApprove, cutoff, emptyToArr(p.Exclusions))
 	if err != nil {

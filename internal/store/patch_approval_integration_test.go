@@ -157,7 +157,7 @@ func TestApprovedPatchStaysApprovedThroughItsInstallIntegration(t *testing.T) {
 	}
 	wantApproval(t, f, "openssl", PatchApprovalApproved)
 
-	claimed, err := f.st.ClaimApprovedPatches(f.ctx, a1, nil)
+	claimed, _, err := f.st.ClaimApprovedPatches(f.ctx, a1, nil)
 	if err != nil || len(claimed.Identifiers) != 1 {
 		t.Fatalf("claim = %v, %v", claimed, err)
 	}
@@ -232,7 +232,7 @@ func TestRescanAfterInstallKeepsTheApprovalIntegration(t *testing.T) {
 	f.report(t, a1, "openssl", "zlib")
 	f.decide(t, "openssl", "", "", "approve")
 	f.decide(t, "zlib", "", "", "approve")
-	if _, err := f.st.ClaimApprovedPatches(f.ctx, a1, nil); err != nil {
+	if _, _, err := f.st.ClaimApprovedPatches(f.ctx, a1, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.st.ApplyPatchResult(f.ctx, a1, &protocol.PatchResultMsg{Results: []protocol.PatchResultItem{

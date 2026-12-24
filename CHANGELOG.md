@@ -95,7 +95,8 @@ tag.
   its own. With different accounts in different tabs, a new one shows the sign-in
   page. The address of the remote viewer connects only when the console opened it.
   See
-  [docs/13-security-rollout.md](docs/13-security-rollout.md#frontend-csp).
+  [docs/13-security-rollout.md](docs/13-security-rollout.md#frontend-csp)
+  ([#423](https://github.com/openrmm-project/openrmm/pull/423)).
 
 ### Fixed
 

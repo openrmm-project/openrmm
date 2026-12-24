@@ -105,7 +105,7 @@ test('a browser without the channel still signs in tab by tab', async () => {
   assert.doesNotThrow(() => share.signedOut('token-a'));
 });
 
-async function restore({ url = '/', stored = {}, offered = [], valid = [], ended = [], accountLink = false, storage = true } = {}) {
+async function restore({ url = '/', stored = {}, offered = [], valid = [], ended = [], accountLink = false, storage = true, keep = false } = {}) {
   const source = appSource.slice(appSource.indexOf('async function restoreConsoleAuth('), appSource.indexOf('\nfunction App()'));
   const notes = new Map(Object.entries(stored));
   const tabNote = { get: (key) => notes.get(key) ?? null, set: (key, value) => { if (storage) notes.set(key, value); } };
@@ -113,13 +113,13 @@ async function restore({ url = '/', stored = {}, offered = [], valid = [], ended
   const { href, hash, pathname, search } = new URL(url, 'https://console.example.test');
   const checked = [];
   const asked = [];
-  const browser = { location: { href, hash, pathname, search }, history: { replaceState() {} }, get sessionStorage() { if (!storage) throw new Error('blocked'); return { getItem: tabNote.get }; } };
+  const browser = { location: { href, hash, pathname, search }, history: { replaceState() {} }, get sessionStorage() { if (!storage) throw new Error('blocked'); return { getItem: tabNote.get, setItem: tabNote.set }; } };
   const transport = {
     exchangeSSO: async (code) => { if (code !== 'one-use') throw new Error('401'); return { token: 'from-sso' }; },
-    loginWithToken: async (token) => { checked.push(token); if (!valid.includes(token)) throw new Error('401'); return { token }; },
+    loginWithToken: async (token) => { checked.push(token); if (!valid.includes(token)) { notes.delete('auth'); throw new Error('401'); } return { token }; },
   };
   const result = await fn(transport, browser, 'auth', { ask: async (only) => { asked.push(only); return offered; }, hasEnded: (token) => ended.includes(token) }, accountLink);
-  return { token: result?.token ?? null, checked, asked, staysOut: notes.has(SIGNED_OUT_KEY) };
+  return { token: result?.token ?? null, checked, asked, staysOut: notes.has(SIGNED_OUT_KEY), ...(keep && { notes: Object.fromEntries(notes) }) };
 }
 
 test("another tab's session opens nothing until the server accepts it", async () => {
@@ -133,8 +133,11 @@ test("a tab's own session comes first, and only the same person is asked for whe
   assert.deepEqual(await restore({ stored, offered: ['other'], valid: ['other'] }), { token: 'other', checked: ['own', 'other'], asked: ['user-a'], staysOut: false });
   // Refused by the server while the tab was open: its session is gone, who it was is not.
   assert.deepEqual((await restore({ stored: { [TAB_USER_KEY]: 'user-a' } })).asked, ['user-a']);
-  // Signed in before the console kept that note.
-  assert.deepEqual((await restore({ stored: { auth: JSON.stringify({ token: 'own', user: { id: 'user-a' } }) } })).asked, ['user-a']);
+  // Signed in before the console kept that note: on this load and the next ones.
+  const first = await restore({ stored: { auth: JSON.stringify({ token: 'own', user: { id: 'user-a' } }) }, keep: true });
+  assert.deepEqual(first.asked, ['user-a']);
+  assert.equal(first.notes.auth, undefined);
+  assert.deepEqual((await restore({ stored: first.notes })).asked, ['user-a']);
 });
 
 test('a session signed out while the one before it was checked is skipped', async () => {
@@ -165,7 +168,9 @@ test('a tab where someone is signing in does not take over a session, not even l
   // What the tab itself holds still opens it.
   const stored = { auth: JSON.stringify({ token: 'own' }) };
   assert.equal((await restore({ url: '/#sso_code=ended', stored, valid: ['own'] })).token, 'own');
-  assert.equal((await restore({ url: '/#sso_code=one-use', ...offer })).token, 'from-sso');
+  const signedIn = await restore({ url: '/#sso_code=one-use', ...offer, keep: true });
+  assert.equal(signedIn.token, 'from-sso');
+  assert.equal(JSON.parse(signedIn.notes.auth).token, 'from-sso');
 });
 
 test('a tab drops only the session that was signed out', async () => {
@@ -202,14 +207,45 @@ test('a session signed out while the server is checking it does not come back', 
   assert.equal(stored, null);
 });
 
+test('an answer to an earlier session neither ends nor uses the present one', async () => {
+  let stored = JSON.stringify(alice);
+  const sent = [];
+  const answers = [];
+  let expired = 0;
+  const page = { dispatchEvent() { expired++; } };
+  const sessionStorage = { getItem: () => stored, setItem(key, value) { stored = value; }, removeItem() { stored = null; } };
+  const fetch = (url, options) => new Promise((resolve) => { sent.push(options.headers.Authorization); answers.push((status, body = {}) => resolve(new Response(JSON.stringify(body), { status, headers: { 'Retry-After': '0.001' } }))); });
+  vm.runInNewContext(clientSource, { window: page, location: { origin: 'https://console.example.test', href: 'https://console.example.test/' }, sessionStorage, fetch, Response, URL, URLSearchParams, Event, setTimeout, t: (key) => key });
+  const limited = assert.rejects(page.api.listDevices());
+  const late = assert.rejects(page.api.listDevices());
+  page.api.dropSession('token-a');
+  const login = page.api.login('bob', 'example-password');
+  answers[2](200, { token: 'token-b', user: bob.user, role: 'admin' });
+  await login;
+  expired = 0;
+  answers[0](429);
+  answers[1](401);
+  await limited;
+  await late;
+  assert.equal(page.api.currentSession().token, 'token-b');
+  assert.equal(expired, 0);
+  assert.deepEqual(sent, ['Bearer token-a', 'Bearer token-a', undefined], 'nothing is sent again as Bob');
+  const refused = assert.rejects(page.api.listDevices());
+  answers[3](401);
+  await refused;
+  assert.equal(page.api.currentSession(), null);
+  assert.equal(expired, 1, 'the present session does end when it is refused');
+});
+
 test('signing out forgets the session before the server answers, and still ends it there', async () => {
   let stored = JSON.stringify(alice);
   const requests = [];
   const answers = [429, 200];
+  const waits = [];
   const page = { dispatchEvent() {} };
   const sessionStorage = { getItem: () => stored, setItem(key, value) { stored = value; }, removeItem() { stored = null; } };
-  const fetch = async (url, options) => { requests.push({ url, ...options }); return new Response('{}', { status: answers.shift() }); };
-  vm.runInNewContext(clientSource, { window: page, location: { origin: 'https://console.example.test', href: 'https://console.example.test/' }, sessionStorage, fetch, Response, URL, Event, setTimeout: (fn) => setTimeout(fn, 1), t: (key) => key });
+  const fetch = async (url, options) => { requests.push({ url, ...options }); return new Response(JSON.stringify({ token: 'token-a', user: alice.user }), { status: answers.shift(), headers: { 'Retry-After': '2' } }); };
+  vm.runInNewContext(clientSource, { window: page, location: { origin: 'https://console.example.test', href: 'https://console.example.test/' }, sessionStorage, fetch, Response, URL, Event, setTimeout: (fn, ms) => { waits.push(ms); setTimeout(fn, 1); }, t: (key) => key });
   const done = page.api.logout();
   assert.equal(page.api.currentSession(), null);
   assert.equal(stored, null);
@@ -220,6 +256,15 @@ test('signing out forgets the session before the server answers, and still ends 
     assert.equal(request.headers.Authorization, 'Bearer token-a');
     assert.equal(request.keepalive, true);
   }
+  assert.deepEqual(waits, [2000], 'waits as long as the server asked');
+
+  // It gives up in the end, without waiting for nothing.
+  answers.push(200);
+  await page.api.login('alice', 'example-password');
+  requests.length = waits.length = 0;
+  answers.push(429, 429, 429, 429, 429);
+  await page.api.logout();
+  assert.deepEqual([requests.length, waits.length], [5, 4]);
 });
 
 test('blocked browser storage does not break the notes a tab keeps', () => {

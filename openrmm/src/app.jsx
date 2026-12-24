@@ -576,6 +576,8 @@ async function restoreConsoleAuth(transport, browser, authKey, share, accountLin
   let own = null;
   try {
     own = JSON.parse(browser.sessionStorage.getItem(authKey) || 'null');
+    // Kept for the next reload too: a refused session is forgotten below.
+    if (own?.user?.id) tabNote.set(TAB_USER_KEY, own.user.id);
     if (own?.token) return await transport.loginWithToken(own.token);
   } catch (e) { /* No longer valid: another tab may hold one that is. */ }
   if (!share) return null;
@@ -629,6 +631,9 @@ function App() {
   // Read before the effect below takes them out of the address.
   const [accountLink] = useState(() => params.has('reset') || params.has('verify-email'));
   const [forgot, setForgot] = useState(false);
+
+  // This tab is a console now, no longer the viewer it may have been opened as.
+  uE(() => { tabNote.drop(VIEWER_KEY); }, []);
 
   // Drop the token from the address bar once it is in state: it should not stay
   // in history, or be re-sent as a Referer when the page loads anything.

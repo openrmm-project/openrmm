@@ -51,10 +51,16 @@ function apiError(status, message) { const e = new Error(message); e.status = st
 /* ------------------------------- transport ------------------------------- */
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// How long to wait before trying again after a 429, honoring Retry-After.
+function retryWait(res, attempt) {
+  const ra = parseFloat(res.headers.get('Retry-After'));
+  return Math.min(Number.isFinite(ra) && ra > 0 ? ra * 1000 : 350 * (attempt + 1) + Math.random() * 250, 4000);
+}
+
 async function request(method, path, body, attempt = 0, invalidate = true) {
-  const hadSession = !!session?.token;
+  const token = session?.token;
   const headers = { 'Content-Type': 'application/json' };
-  if (session && session.token) headers.Authorization = 'Bearer ' + session.token;
+  if (token) headers.Authorization = 'Bearer ' + token;
   let res;
   try {
     res = await fetch(API_BASE + path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
@@ -65,14 +71,17 @@ async function request(method, path, body, attempt = 0, invalidate = true) {
   // navigation, so retry a few times with backoff (honoring Retry-After) before
   // surfacing the error — this is what kept tabs occasionally rendering empty.
   if (res.status === 429 && attempt < 4) {
-    const ra = parseFloat(res.headers.get('Retry-After'));
-    const wait = Number.isFinite(ra) && ra > 0 ? ra * 1000 : 350 * (attempt + 1) + Math.random() * 250;
-    await sleep(Math.min(wait, 4000));
+    await sleep(retryWait(res, attempt));
+    // Signed out meanwhile: not to be sent again, least of all as someone else.
+    if (session?.token !== token) throw apiError(401, t('api.unauthorized'));
     return request(method, path, body, attempt + 1, invalidate);
   }
   if (res.status === 401) {
-    setSession(null);
-    if (hadSession && !path.startsWith('/api/auth/')) window.dispatchEvent(new Event('rmm-auth-expired'));
+    // A late answer to an earlier session says nothing about the present one.
+    if (session?.token === token) {
+      setSession(null);
+      if (token && !path.startsWith('/api/auth/')) window.dispatchEvent(new Event('rmm-auth-expired'));
+    }
     let j = {}; try { j = await res.json(); } catch (e) {}
     const err = apiError(401, j.error || t('api.unauthorized'));
     if (j.totp_required) err.totpRequired = true;
@@ -299,10 +308,10 @@ const api = {
     setSession(null);
     if (!token) return;
     try {
-      for (let attempt = 1; attempt <= 5; attempt++) {
+      for (let attempt = 0; ; attempt++) {
         const res = await fetch(API_BASE + '/api/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + token }, keepalive: true });
-        if (res.status !== 429) return;
-        await sleep(1000 * attempt); // the API limiter, see request()
+        if (res.status !== 429 || attempt === 4) return;
+        await sleep(retryWait(res, attempt));
       }
     } catch (e) {}
   },

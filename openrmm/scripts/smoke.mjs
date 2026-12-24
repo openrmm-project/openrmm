@@ -1846,6 +1846,13 @@ async function runSharedSessionBrowserChecks(chrome) {
       assert.equal(await session(page), null);
     }
 
+    // A browser that has no room to keep the session can still sign in.
+    await ended.evaluate(`const keep = Storage.prototype.setItem; Storage.prototype.setItem = function (key, value) { if (this === sessionStorage) throw new DOMException('full', 'QuotaExceededError'); keep.call(this, key, value); }; true`);
+    await ended.signIn('bob');
+    assert.equal(await session(ended), null);
+    await ended.signOut();
+    await ended.signedOut();
+
     // Alice's session ends on the server while Bob is signed in elsewhere.
     await fourth.signIn('alice');
     for (const [token, { username }] of tabSessions) if (username === 'alice') tabSessions.delete(token);
@@ -1892,14 +1899,23 @@ async function runSharedSessionBrowserChecks(chrome) {
     assert.equal(await fifth.evaluate(`sessionStorage.getItem('rmm-viewer-device')`), null, 'only the new tab may connect');
     const connected = remotes();
     await viewer.reload();
+    await until('the viewer after a reload', () => viewer.evaluate(`!!document.querySelector('canvas.remote-canvas')`));
     await until('the viewer connecting again after a reload', () => remotes() > connected);
 
     // A blocked pop-up is explained instead of doing nothing.
-    await fifth.evaluate(`window.realOpen = window.open; window.open = () => null; true`);
+    await fifth.evaluate(`window.realOpen = window.open; window.open = (url) => { window.blocked = url; return null; }; true`);
     await click('Remote');
     await click('Native — new tab');
     await fifth.shows('The browser blocked the new tab.');
+    assert.match(await fifth.evaluate('window.blocked'), /\/\?dev=dev-1&/, 'allowing it opens an address, not a blank tab');
+    assert.equal(await fifth.evaluate(`sessionStorage.getItem('rmm-viewer-device')`), null);
     await fifth.evaluate('window.open = window.realOpen; true');
+
+    // Nor is a tab that went from the viewer to the console a viewer any more.
+    await fourth.evaluate(`sessionStorage.setItem('rmm-viewer-device', 'dev-1'); true`);
+    await fourth.reload();
+    await fourth.signedOut();
+    assert.equal(await fourth.evaluate(`sessionStorage.getItem('rmm-viewer-device')`), null);
 
     // No tab waits for a server that does not answer, nor comes back on a reload.
     tabLogoutHangs = true;

@@ -45,7 +45,7 @@ test('the catalog shows the approval the server worked out, and offers what it l
   assert.doesNotMatch(catalog, /approved_count >= p\.missing_count/);
   assert.match(catalog, /p\.approval !== 'approved'\s*\? <Button[^>]*onClick=\{\(\) => decide\(p, 'approve'\)\}/,
     'anything not approved everywhere can be approved');
-  assert.match(catalog, /n0\(p\.failed_count\) > 0 && <Button[^>]*onClick=\{\(\) => decide\(p, 'approve'\)\}>\{t\('patches\.retry'\)\}/,
+  assert.match(catalog, /n0\(p\.failed_count\) > 0 && <Button[^>]*onClick=\{\(\) => decide\(p, 'approve', true\)\}>\{t\('patches\.retry'\)\}/,
     'an approved patch whose install failed can be retried');
   assert.match(catalog, /p\.approval !== 'declined' && <Button[^>]*onClick=\{\(\) => decide\(p, 'decline'\)\}/,
     'a declined patch is not offered the decline again');

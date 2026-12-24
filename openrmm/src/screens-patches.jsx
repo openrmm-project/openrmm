@@ -379,7 +379,7 @@ function CatalogTab() {
   const [osFamily, setOsFamily] = useState('all');
   const [pageSize, setPageSize] = useState(() => readPageSize(CATALOG_PAGE_SIZE_KEY));
   const [page, setPage] = useState(0);
-  const [deciding, setDeciding] = useState(null); // { patch, decision }
+  const [deciding, setDeciding] = useState(null); // { patch, decision, retry }
   const all = q.data?.patches || [];
   const inList = (p) => (PATCH_LISTS[list] || PATCH_LISTS.all)(p);
   // The list counts follow the chosen system, so they add up to what it shows.
@@ -396,11 +396,7 @@ function CatalogTab() {
   const pageRows = rows.slice(current * pageSize, (current + 1) * pageSize);
   const firstShown = rows.length ? current * pageSize + 1 : 0;
   const lastShown = Math.min(rows.length, (current + 1) * pageSize);
-  const decide = async (p, decision) => {
-    if (asksWhom(p, q.data)) { setDeciding({ patch: p, decision }); return; }
-    try { await api.approvePatch(p.id, { scope_type: '', scope_id: '', decision }); toast.success(decision === 'approve' ? t('patches.approved') : t('patches.declined'), decision === 'approve' ? t('patches.approvedHint') : undefined); window.dataBus.emit('patches'); }
-    catch (e) { toast.error(t('common.failed'), e.message); }
-  };
+  const decide = (patch, decision, retry = false) => setDeciding({ patch, decision, retry });
   return (
     <Card className="overflow-hidden">
       <div className="flex items-start gap-2.5 px-4 py-2.5 border-b border-line bg-brandsoft/40 text-[12px] text-muted">
@@ -453,7 +449,7 @@ function CatalogTab() {
                             {/* Approving again is also how a failed install is retried. */}
                             {p.approval !== 'approved'
                               ? <Button size="sm" variant="success" icon="approve" onClick={() => decide(p, 'approve')}>{t('action.approve')}</Button>
-                              : n0(p.failed_count) > 0 && <Button size="sm" variant="secondary" icon="refresh" title={t('patches.retryHint')} onClick={() => decide(p, 'approve')}>{t('patches.retry')}</Button>}
+                              : n0(p.failed_count) > 0 && <Button size="sm" variant="secondary" icon="refresh" title={t('patches.retryHint')} onClick={() => decide(p, 'approve', true)}>{t('patches.retry')}</Button>}
                             {p.approval !== 'declined' && <Button size="sm" variant="ghost" icon="reject" title={p.approval === 'approved' ? t('patches.revoke') : t('patches.decline')} onClick={() => decide(p, 'decline')}>{t('patches.decline')}</Button>}
                           </span>
                         )}
@@ -465,99 +461,184 @@ function CatalogTab() {
             </div>
             <PatchPager name="catalog" pageSize={pageSize} onPageSize={changePageSize} info={{ total: rows.length, first: firstShown, last: lastShown, current, pageCount }} onPage={setPage} />
           </>)}
-      {deciding && <PatchDecisionModal patch={deciding.patch} decision={deciding.decision} onClose={() => setDeciding(null)} />}
+      {deciding && <PatchDecisionModal {...deciding} onClose={() => setDeciding(null)} />}
     </Card>
   );
 }
 
-// One click decides for the whole fleet. That suits a fix, not a new version of
-// Windows, and a restricted user may not do it at all: in both cases the
-// console asks whom the decision is for.
-function asksWhom(patch, catalog) { return patch.classification === 'upgrade' || catalog?.decide_fleet === false; }
-
-// The scopes a decision on a patch can be for, each with the devices it changes
-// now. A device already in that state, installing or installed keeps its state,
-// as on the server. A fleet, client or site where nothing changes now is still
-// offered, because the decision also covers devices that get the patch later.
-function decisionScopes(devices, decideFleet, decision) {
-  const target = decision === 'approve' ? 'approved' : 'excluded';
-  const changes = (d) => ['missing', 'approved', 'excluded', 'failed'].includes(d.status) && d.status !== target;
+// The scopes a decision on a patch can be for, each with the devices it reaches.
+// A device where the patch is installing or installed keeps its state, as on the
+// server; retrying is about the devices where the install failed. A fleet,
+// client, site or department without any such device is still offered, because
+// the decision also covers devices that get the patch later.
+function decisionScopes(devices, decideFleet, retry) {
+  const reaches = (d) => (retry ? ['failed'] : ['missing', 'approved', 'excluded', 'failed']).includes(d.status);
   const scopes = new Map();
-  const add = (type, id, name, device) => {
+  const add = (type, id, name, where, device) => {
     const value = type + ':' + id;
-    if (!scopes.has(value)) scopes.set(value, { value, type, id, name, devices: [] });
-    if (changes(device)) scopes.get(value).devices.push(device);
+    if (!scopes.has(value)) scopes.set(value, { value, type, id, name, where: where.filter(Boolean).join(' · '), devices: [] });
+    if (reaches(device)) scopes.get(value).devices.push(device);
   };
-  for (const d of devices) {
-    if (decideFleet) add('', '', t('patches.decide.fleet'), d);
-    if (d.client_id && d.decide_client) add('client', d.client_id, d.client, d);
-    if (d.site_id && d.decide_site) add('site', d.site_id, t('pol.groupInSite', { name: d.site, site: d.client }), d);
-    if (changes(d)) add('agent', d.agent_id, d.hostname, d);
+  // A device declined by itself comes first, where it is seen.
+  for (const d of [...devices].sort((a, b) => !!b.declined - !!a.declined)) {
+    if (decideFleet) add('', '', t('patches.decide.fleet'), [], d);
+    if (d.client_id && d.decide_client) add('client', d.client_id, d.client, [], d);
+    if (d.site_id && d.decide_site) add('site', d.site_id, d.site, [d.client], d);
+    if (d.group_id && d.decide_group) add('group', d.group_id, d.group, [d.client, d.site], d);
+    if (reaches(d)) add('agent', d.agent_id, d.hostname, [d.client, d.site, d.group], d);
   }
-  const order = ['', 'client', 'site', 'agent'];
-  return [...scopes.values()].sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type) || String(a.name).localeCompare(String(b.name)));
+  const order = ['', 'client', 'site', 'group', 'agent'];
+  return [...scopes.values()].filter((s) => !retry || s.devices.length)
+    .sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type) || String(a.name).localeCompare(String(b.name)));
 }
 
-// Up to eight hostnames, then how many are left.
-function hostnames(devices) {
+// Up to eight devices, then how many are left. The client tells apart two
+// devices with the same name.
+function deviceNames(devices) {
   const names = devices.map((d) => d.hostname);
-  return names.length <= 8 ? names.join(', ') : t('site.andMore', { list: names.slice(0, 8).join(', '), n: names.length - 8 });
+  const list = devices.slice(0, 8).map((d) => (names.filter((n) => n === d.hostname).length > 1 && d.client ? t('pol.groupInSite', { name: d.hostname, site: [d.client, d.site].filter(Boolean).join(' · ') }) : d.hostname)).join(', ');
+  return devices.length > 8 ? t('site.andMore', { list, n: devices.length - 8 }) : list;
 }
 
-// Asks whom an approval or decline is for, and shows the devices it changes
-// before it is made. Nothing is chosen beforehand.
-function PatchDecisionModal({ patch, decision, onClose }) {
+const DECISION_ROWS = 100; // rows a list draws before "Show more"
+const MAX_LEFT_OUT = 500; // maxPatchExceptions on the server
+
+// Asks where a patch is approved or declined. An approval for more than one
+// device can leave some of them out: the patch is declined there.
+function PatchDecisionModal({ patch, decision, retry = false, onClose }) {
   const toast = useToast();
   const q = useQuery(['patch-devices', patch.id], () => api.patchDevices(patch.id), { invalidateOn: ['patches'] });
-  const [value, setValue] = useState('');
+  const approving = decision === 'approve';
+  const fleet = q.data?.decide_fleet === true;
+  const scopes = useMemo(() => decisionScopes(q.data?.devices || [], fleet, retry), [q.data, retry]);
+  const [picked, setPicked] = useState(''); // nothing: the person says where, every time
+  const [kept, setKept] = useState({}); // agent id -> kept in or left out by hand
+  const [search, setSearch] = useState('');
+  const [deviceSearch, setDeviceSearch] = useState('');
+  const [rows, setRows] = useState(DECISION_ROWS);
+  const [deviceRows, setDeviceRows] = useState(DECISION_ROWS);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const approving = decision === 'approve';
-  const scopes = decisionScopes(q.data?.devices || [], q.data?.decide_fleet === true, decision);
-  const scope = scopes.find((s) => s.value === value);
+  const title = useRef(null);
+  useEffect(() => { title.current?.focus(); }, []);
+  const scope = scopes.find((s) => s.value === picked);
+  const pick = (value) => { setPicked(value); setDeviceSearch(''); setDeviceRows(DECISION_ROWS); };
   const count = (list) => tn('bulk.devices', list.length);
-  const group = { '': t('pol.group.global'), client: t('patchpol.clients'), site: t('patchpol.sites'), agent: t('patches.decide.devices') };
-  const options = scopes.map((s) => ({ value: s.value, group: group[s.type], label: s.type === 'agent' ? s.name : s.name + ' · ' + count(s.devices) }));
-  const declined = approving && scope ? scope.devices.filter((d) => d.status === 'excluded') : [];
+  const kind = { client: t('sup.scope.client'), site: t('sup.scope.site'), group: t('sup.scope.group'), agent: t('sup.scope.agent') };
+  const matches = (text, term) => String(text).toLowerCase().includes(term.trim().toLowerCase());
+  // The chosen scope is always on screen, whatever the search or its place.
+  const found = scopes.filter((s) => s === scope || matches(s.name, search));
+  const listed = found.slice(0, rows);
+  if (scope && !listed.includes(scope)) listed.unshift(scope);
+  const canLeaveOut = approving && !!scope && scope.type !== 'agent';
+  // A device where the patch was declined by itself stays out until it is
+  // selected again: someone had a reason.
+  const isIn = (d) => !canLeaveOut || (kept[d.agent_id] ?? !d.declined);
+  const reached = scope ? scope.devices.filter(isIn) : [];
+  const leftOut = scope ? scope.devices.filter((d) => !isIn(d)) : [];
+  const shown = scope ? scope.devices.filter((d) => matches(d.hostname, deviceSearch)) : [];
+  // The devices whose earlier decision this one turns around.
+  const reversed = reached.filter((d) => d.status === (approving ? 'excluded' : 'approved'));
+  const problem = leftOut.length > MAX_LEFT_OUT ? t('patches.decide.tooMany', { n: MAX_LEFT_OUT })
+    : leftOut.length && !reached.length ? t('patches.decide.keepOne') : '';
   const confirm = async () => {
-    if (!scope) return;
+    if (!scope || problem || busy) return;
     setBusy(true); setError('');
     try {
-      const r = await api.approvePatch(patch.id, { scope_type: scope.type, scope_id: scope.id, decision });
-      toast.success(approving ? t('patches.approved') : t('patches.declined'), tn('bulk.devices', Number(r?.devices) || 0));
+      const r = await api.approvePatch(patch.id, { scope_type: scope.type, scope_id: scope.id, decision,
+        ...(approving && !scope.type ? { confirm_fleet: true } : {}),
+        ...(leftOut.length ? { except_agent_ids: leftOut.map((d) => d.agent_id) } : {}) });
+      const changed = t('patches.decide.changed', { devices: tn('bulk.devices', Number(r?.devices) || 0) });
+      toast.success(approving ? t('patches.approved') : t('patches.declined'), approving ? changed + ' ' + t('patches.approvedHint') : changed);
       window.dataBus.emit('patches'); onClose();
     } catch (e) { setError(e.message); setBusy(false); }
   };
-  const patchName = patch.title || patch.identifier;
+  const say = retry ? ['patches.decide.retryTitle', 'patches.decide.retryFor', 'patches.retry']
+    : approving ? ['patches.decide.approveTitle', 'patches.decide.approveFor', 'action.approve']
+      : ['patches.decide.declineTitle', 'patches.decide.declineFor', 'patches.decline'];
+  const listCls = 'h-[26vh] md:h-[34vh] min-h-[150px] overflow-y-auto scroll-area rounded-xl border border-line divide-y divide-line';
+  const rowCls = 'flex items-center gap-3 px-3.5 py-2.5';
+  const empty = (text) => <div className="px-3.5 py-3 text-[12.5px] text-muted">{text}</div>;
+  const more = (left, show) => left > 0 && <div className="p-2 text-center"><Button size="sm" variant="ghost" onClick={() => show((n) => n + DECISION_ROWS)}>{t('inv.showMore', { n: Math.min(left, DECISION_ROWS) })}</Button></div>;
+  const searchBox = (value, onChange, label) => (
+    <div className="relative">
+      <Icon name="search" size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+      <Input value={value} onChange={(e) => onChange(e.target.value)} placeholder={t('ui.search')} aria-label={label} className="pl-9 h-9" />
+    </div>
+  );
   return (
-    <Modal open onClose={busy ? () => {} : onClose}>
-      <div role="dialog" aria-label={patchName} className="p-5 space-y-4">
-        <div>
-          <div className="text-[15px] font-semibold text-ink break-words">{t(approving ? 'patches.decide.approveTitle' : 'patches.decide.declineTitle', { name: patchName })}</div>
-          {approving && patch.classification === 'upgrade' && <div className="text-[13px] text-muted mt-1 leading-relaxed">{t('patches.decide.upgradeNote')}</div>}
-        </div>
-        {q.loading ? <Skeleton className="h-16 w-full" />
-          : q.error ? <div role="alert" className="text-[12.5px] text-bad">{q.error.message}</div>
-            : !scopes.length ? <p className="text-[12.5px] text-muted">{t('patches.decide.nothing')}</p>
-              : (<>
-                <Field label={t('patches.decide.scope')}>
-                  <Combobox value={value} onChange={setValue} placeholder={t('patches.decide.choose')} options={options} />
-                </Field>
-                {scope && (
-                  <div data-decision-scope={scope.value} className="rounded-xl border border-line bg-elevated/50 p-3 space-y-1.5 text-[12.5px]">
-                    <div className="font-semibold text-ink">{count(scope.devices)}</div>
-                    <div className="text-muted break-words">{scope.devices.length ? hostnames(scope.devices) : t('patches.decide.nothing')}</div>
-                    {declined.length > 0 && <div className="text-warn">{t('patches.decide.wasDeclined', { list: hostnames(declined) })}</div>}
-                    {scope.type !== 'agent' && <div className="text-faint">{t('patches.decide.later')}</div>}
+    <Modal open onClose={busy ? () => {} : onClose} width="max-w-4xl">
+      <div role="dialog" aria-modal="true" aria-labelledby="patch-decision-title" aria-describedby="patch-decision-note">
+        <fieldset disabled={busy} className="p-4 sm:p-6 pb-4 space-y-5 min-w-0">
+          <div>
+            <h2 id="patch-decision-title" ref={title} tabIndex={-1} className="text-[16px] font-semibold text-ink break-words focus:outline-hidden">{t(say[0], { name: patch.title || patch.identifier })}</h2>
+            <div id="patch-decision-note" className="text-[13px] text-muted mt-1.5 leading-relaxed empty:hidden">{approving && patch.os_version ? t(patch.os === 'darwin' ? 'patches.decide.macosNote' : 'patches.decide.upgradeNote') : null}</div>
+          </div>
+          {q.loading ? <Skeleton className="h-[34vh] w-full" />
+            : q.error ? <div role="alert" className="text-[12.5px] text-bad">{q.error.message}</div>
+              : !scopes.length ? <p className="text-[12.5px] text-muted">{t('patches.decide.nothing')}</p>
+                : (
+                  <div className="grid gap-5 md:grid-cols-2">
+                    <div className="space-y-2 min-w-0">
+                      <div className="text-[12px] font-medium text-muted">{t('patches.decide.scope')}</div>
+                      {searchBox(search, (v) => { setSearch(v); setRows(DECISION_ROWS); }, t('patches.decide.scope'))}
+                      <div role="radiogroup" aria-label={t('patches.decide.scope')} className={listCls}>
+                        {!listed.length && empty(t('ui.noMatches'))}
+                        {listed.map((s) => (
+                          <label key={s.value} className={cx(rowCls, 'cursor-pointer transition', s === scope ? 'bg-brandsoft' : 'hover:bg-elevated/60')}>
+                            <input type="radio" name="patch-decision-scope" value={s.value} checked={s === scope} onChange={() => pick(s.value)} className="h-4 w-4 accent-brand shrink-0" />
+                            <span className="min-w-0 flex-1 break-words">
+                              <span className="block text-[13px] text-ink">{s.name}</span>
+                              {s.type && <span className="block text-[11.5px] text-muted">{[kind[s.type], s.where].filter(Boolean).join(' · ')}</span>}
+                            </span>
+                            {s.type !== 'agent' && <span className="shrink-0 text-[11.5px] text-muted tabular">{count(s.devices)}</span>}
+                          </label>
+                        ))}
+                        {more(found.length - rows, setRows)}
+                      </div>
+                    </div>
+                    <div className="space-y-2 min-w-0">
+                      <div className="flex justify-between gap-3 text-[12px] font-medium text-muted">
+                        <span>{t('nav.devices')}</span>
+                        {scope && shown.length < scope.devices.length && <span className="tabular">{shown.length} / {scope.devices.length}</span>}
+                      </div>
+                      {searchBox(deviceSearch, (v) => { setDeviceSearch(v); setDeviceRows(DECISION_ROWS); }, t('nav.devices'))}
+                      <div role="group" aria-label={t('nav.devices')} aria-describedby="patch-decision-summary" data-decision-scope={scope?.value || ''} className={listCls}>
+                        {!scope ? empty(t('patches.decide.choose')) : !shown.length && empty(t(scope.devices.length ? 'ui.noMatches' : 'patches.decide.nothing'))}
+                        {shown.slice(0, deviceRows).map((d) => (
+                          <label key={d.agent_id} className={cx(rowCls, canLeaveOut && 'cursor-pointer hover:bg-elevated/60 transition')}>
+                            {canLeaveOut && <input type="checkbox" value={d.agent_id} checked={isIn(d)} onChange={() => setKept({ ...kept, [d.agent_id]: !isIn(d) })} className="h-4 w-4 accent-brand shrink-0" />}
+                            <span className="min-w-0 flex-1 break-words">
+                              <span className={cx('block text-[13px]', isIn(d) ? 'text-ink' : 'text-muted')}>{d.hostname}</span>
+                              <span className="block text-[11.5px] text-muted">{[d.client, d.site, d.group].filter(Boolean).join(' · ')}</span>
+                            </span>
+                            <span className={cx('shrink-0 text-[11.5px]', isIn(d) ? 'text-muted' : 'text-warn font-medium')}>{isIn(d) ? tEnum('patch.status', d.status) : t('patches.decide.willDecline')}</span>
+                          </label>
+                        ))}
+                        {more(shown.length - deviceRows, setDeviceRows)}
+                      </div>
+                    </div>
                   </div>
                 )}
-              </>)}
-        {error && <div role="alert" className="rounded-xl border border-bad/30 bg-badsoft p-3 text-[12.5px] text-bad">{error}</div>}
-        <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={onClose} disabled={busy}>{t('action.cancel')}</Button>
-          <Button variant={approving ? 'primary' : 'danger'} icon={approving ? 'approve' : 'reject'} loading={busy} disabled={!scope} onClick={confirm}>
-            {scope?.devices.length ? t(approving ? 'patches.decide.approveFor' : 'patches.decide.declineFor', { devices: count(scope.devices) }) : t(approving ? 'action.approve' : 'patches.decline')}
-          </Button>
+          <div id="patch-decision-summary" aria-live="polite" className="space-y-1 text-[12.5px] text-muted break-words">
+            {scope && <>
+              {leftOut.length > 0 ? <div className="text-warn">{t('patches.decide.leftOut', { list: deviceNames(leftOut) })}</div>
+                : canLeaveOut && scope.devices.length > 1 && <div>{t('patches.decide.leaveOut')}</div>}
+              {reversed.length > 0 && <div className="text-warn">{t(approving ? 'patches.decide.wasDeclined' : 'patches.decide.wasApproved', { list: deviceNames(reversed) })}</div>}
+              {problem ? <div className="text-bad">{problem}</div>
+                : scope.type !== 'agent' && <div>{t(approving ? 'patches.decide.laterApprove' : 'patches.decide.laterDecline')}</div>}
+            </>}
+          </div>
+        </fieldset>
+        <div className="sticky bottom-0 border-t border-line bg-panel px-4 sm:px-6 py-3.5 space-y-3">
+          {error && <div role="alert" className="rounded-xl border border-bad/30 bg-badsoft p-3 text-[12.5px] text-bad break-words">{error}</div>}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {scope && <div className="mr-auto min-w-0 text-[12.5px] text-muted break-words">{t('patches.decide.scope')}: <span className="font-medium text-ink">{scope.where ? t('pol.groupInSite', { name: scope.name, site: scope.where }) : scope.name}</span></div>}
+            <Button variant="ghost" onClick={onClose} disabled={busy}>{t('action.cancel')}</Button>
+            <Button variant={approving ? 'primary' : 'danger'} icon={retry ? 'refresh' : approving ? 'approve' : 'reject'} loading={busy} disabled={!scope || !!problem || busy} onClick={confirm}>
+              {reached.length ? t(say[1], { devices: count(reached) }) : t(say[2])}
+            </Button>
+          </div>
         </div>
       </div>
     </Modal>

@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -341,8 +343,8 @@ func TestApprovalScopeIsValidatedAndCanonicalIntegration(t *testing.T) {
 	wantStatus(t, f, a1, "openssl", models.PatchStatusMissing)
 
 	id := f.patchID(t, "openssl")
-	if _, err := f.st.SetApproval(f.ctx, id, "group", f.siteA, "approve", "manual", "operator"); err == nil {
-		t.Fatal("a group-scoped approval was accepted")
+	if _, err := f.st.SetApproval(f.ctx, id, "department", f.siteA, "approve", "manual", "operator"); err == nil {
+		t.Fatal("an unknown scope was accepted")
 	}
 	if _, err := f.st.SetApproval(f.ctx, id, "site", "not-a-uuid", "approve", "manual", "operator"); err == nil {
 		t.Fatal("a malformed scope id was accepted")
@@ -351,4 +353,143 @@ func TestApprovalScopeIsValidatedAndCanonicalIntegration(t *testing.T) {
 	if _, err := f.st.PatchCatalog(f.ctx, ReportFilter{}, "partial"); err == nil {
 		t.Fatal("an unknown catalog filter was accepted")
 	}
+}
+
+func (f patchApprovalFixture) department(t *testing.T, name, siteID string, agentIDs ...string) string {
+	t.Helper()
+	g, err := f.st.CreateGroup(f.ctx, name, &siteID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range agentIDs {
+		if err := f.st.SetAgentGroup(f.ctx, id, &g.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return g.ID
+}
+
+// A department sits between its site and its devices: it outranks the site, a
+// device outranks it, and a newer decision for the site replaces it.
+func TestDepartmentApprovalIntegration(t *testing.T) {
+	f := newPatchApprovalFixture(t)
+	a1, a2, a3 := f.agent(t, "a1", f.siteA), f.agent(t, "a2", f.siteA), f.agent(t, "a3", f.siteA)
+	b1 := f.agent(t, "b1", f.siteB)
+	all := []string{a1, a2, a3, b1}
+	for _, id := range all {
+		f.report(t, id, "openssl")
+	}
+	want := func(statuses ...string) {
+		t.Helper()
+		// Now, and again after each device's next scan.
+		for range 2 {
+			for i, id := range all {
+				wantStatus(t, f, id, "openssl", statuses[i])
+				f.report(t, id, "openssl")
+			}
+		}
+	}
+	const missing, approved, excluded = models.PatchStatusMissing, models.PatchStatusApproved, models.PatchStatusExcluded
+	finance := f.department(t, "finance", f.siteA, a1, a2)
+
+	if n := f.decide(t, "openssl", "group", finance, "approve"); n != 2 {
+		t.Fatalf("the department approval changed %d devices, want 2", n)
+	}
+	want(approved, approved, missing, missing)
+
+	f.decide(t, "openssl", "agent", a1, "decline")
+	want(excluded, approved, missing, missing)
+
+	// Approving the department again replaces the decision of its device only.
+	f.decide(t, "openssl", "agent", a3, "decline")
+	f.decide(t, "openssl", "group", finance, "approve")
+	want(approved, approved, excluded, missing)
+
+	// The site takes over the department and every device in it.
+	f.decide(t, "openssl", "site", f.siteA, "decline")
+	want(excluded, excluded, excluded, missing)
+	f.decide(t, "openssl", "group", finance, "approve")
+	want(approved, approved, excluded, missing)
+
+	// The fleet takes over all of them.
+	f.decide(t, "openssl", "", "", "decline")
+	want(excluded, excluded, excluded, excluded)
+}
+
+// An approval can leave devices out: they are declined by themselves, and stay
+// declined when they scan again.
+func TestApprovalLeavesDevicesOutIntegration(t *testing.T) {
+	f := newPatchApprovalFixture(t)
+	a1, a2 := f.agent(t, "a1", f.siteA), f.agent(t, "a2", f.siteA)
+	b1, b2 := f.agent(t, "b1", f.siteB), f.agent(t, "b2", f.siteB)
+	all := []string{a1, a2, b1, b2}
+	for _, id := range all {
+		f.report(t, id, "openssl")
+	}
+	id := f.patchID(t, "openssl")
+	want := func(statuses ...string) {
+		t.Helper()
+		for range 2 {
+			for i, agent := range all {
+				wantStatus(t, f, agent, "openssl", statuses[i])
+				f.report(t, agent, "openssl")
+			}
+		}
+	}
+	const missing, approved, excluded = models.PatchStatusMissing, models.PatchStatusApproved, models.PatchStatusExcluded
+
+	// A device outside the scope, or that does not exist, refuses the whole
+	// approval.
+	for _, out := range []string{b1, uuid.NewString()} {
+		if _, err := f.st.SetApprovalExcept(f.ctx, id, "site", f.siteA, "approve", "manual", "operator", []string{a1, out}); !errors.Is(err, ErrPatchExceptionScope) {
+			t.Fatalf("leaving out %s: %v", out, err)
+		}
+	}
+	for _, bad := range []struct{ scope, id, decision, out string }{
+		{"site", f.siteA, "decline", a1},
+		{"agent", a1, "approve", a1},
+		{"site", f.siteA, "approve", "not-a-uuid"},
+	} {
+		if _, err := f.st.SetApprovalExcept(f.ctx, id, bad.scope, bad.id, bad.decision, "manual", "operator", []string{bad.out}); err == nil {
+			t.Fatalf("accepted %+v", bad)
+		}
+	}
+	want(missing, missing, missing, missing)
+
+	// The same device twice, in two spellings, is one device.
+	n, err := f.st.SetApprovalExcept(f.ctx, id, "", "", "approve", "manual", "operator", []string{a1, strings.ToUpper(a1), b1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("the approval changed %d devices, want 2", n)
+	}
+	want(excluded, approved, excluded, approved)
+	wantApproval(t, f, "openssl", PatchApprovalPartial)
+	devices, err := f.st.PatchDevices(f.ctx, "", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range devices {
+		if out := d.AgentID == a1 || d.AgentID == b1; d.Declined != out {
+			t.Errorf("%s declined by itself = %v, want %v", d.Hostname, d.Declined, out)
+		}
+	}
+
+	// A device declined with its whole site was not declined by itself.
+	f.decide(t, "openssl", "site", f.siteA, "decline")
+	want(excluded, excluded, excluded, approved)
+	devices, err = f.st.PatchDevices(f.ctx, "", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range devices {
+		if d.Declined != (d.AgentID == b1) {
+			t.Errorf("%s declined by itself = %v after the site's decline", d.Hostname, d.Declined)
+		}
+	}
+
+	// Approving without exceptions brings every device back.
+	f.decide(t, "openssl", "", "", "approve")
+	want(approved, approved, approved, approved)
 }

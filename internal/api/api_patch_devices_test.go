@@ -95,7 +95,7 @@ func TestPatchDecisionForOneClientIntegration(t *testing.T) {
 			want = there
 		}
 		if d.AgentID != want.agent.ID || d.Hostname != want.agent.Hostname || d.ClientID != want.client.ID || d.Client != want.client.Name ||
-			d.SiteID != want.site.ID || d.Site != "Main" || d.Status != models.PatchStatusMissing || !d.DecideClient || !d.DecideSite {
+			d.SiteID != want.site.ID || d.Site != "Main" || d.GroupID != "" || d.Status != models.PatchStatusMissing || d.Declined || !d.DecideClient || !d.DecideSite || d.DecideGroup {
 			t.Errorf("device = %+v", d)
 		}
 	}
@@ -158,5 +158,173 @@ func TestPatchDecisionForOneClientIntegration(t *testing.T) {
 	outsider := as(models.UserScope{ScopeType: models.ScopeClient, ScopeID: empty.ID})
 	if rec := outsider(http.MethodGet, target+"/devices", ""); rec.Code != http.StatusForbidden {
 		t.Errorf("an outsider lists the devices: %d %s", rec.Code, rec.Body)
+	}
+
+	// Restricted to a department: it decides for the department and its devices,
+	// and can leave out only a device of the department.
+	department, err := f.store.CreateGroup(ctx, "Finance", &here.site.ID)
+	must(err)
+	must(f.store.SetAgentGroup(ctx, here.agent.ID, &department.ID))
+	departmentUser := as(models.UserScope{ScopeType: models.ScopeGroup, ScopeID: department.ID})
+	mine = list(departmentUser)
+	if len(mine.Devices) != 1 {
+		t.Fatalf("a department user sees %+v", mine)
+	}
+	if d := mine.Devices[0]; d.GroupID != department.ID || d.Group != "Finance" || !d.DecideGroup || d.DecideSite || d.DecideClient {
+		t.Fatalf("a department user sees %+v", d)
+	}
+	if rec := departmentUser(http.MethodPost, target+"/approve", `{"scope_type":"site","scope_id":"`+here.site.ID+`","decision":"approve"}`); rec.Code != http.StatusForbidden {
+		t.Errorf("a department user approves for the site: %d %s", rec.Code, rec.Body)
+	}
+	except := func(agentID string) string {
+		return `{"scope_type":"group","scope_id":"` + department.ID + `","decision":"approve","except_agent_ids":["` + agentID + `"]}`
+	}
+	if rec := departmentUser(http.MethodPost, target+"/approve", except(there.agent.ID)); rec.Code != http.StatusBadRequest {
+		t.Errorf("a department user leaves out a device of another client: %d %s", rec.Code, rec.Body)
+	}
+	if rec := departmentUser(http.MethodPost, target+"/approve", except(here.agent.ID)); rec.Code != http.StatusOK {
+		t.Errorf("a department user leaves out its device: %d %s", rec.Code, rec.Body)
+	}
+	for _, d := range list(f.do).Devices {
+		if want := d.AgentID == here.agent.ID; d.Declined != want {
+			t.Errorf("%s declined by itself = %v, want %v", d.Hostname, d.Declined, want)
+		}
+	}
+}
+
+// A new version of Windows or macOS is approved for the whole fleet only when
+// the request says so: a console page opened before the server was updated
+// sends the approval with one click. Other updates, and declining, do not ask.
+func TestFleetApprovalOfAnOSVersionIsConfirmedIntegration(t *testing.T) {
+	f := newPolicyAPIFixture(t)
+	ctx := context.Background()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	client, err := f.store.CreateClient(ctx, "os-version-"+uuid.NewString()[:8])
+	must(err)
+	site, err := f.store.CreateSite(ctx, client.ID, "Main")
+	must(err)
+	suffix := uuid.NewString()[:8]
+	report := func(os string, items ...protocol.PatchItem) *models.Agent {
+		agent, err := f.store.CreateAgent(ctx, os+"-"+uuid.NewString()[:8], os, "amd64", "0.15.0", "tok-"+uuid.NewString(), &site.ID, nil)
+		must(err)
+		must(f.store.UpsertPatchReport(ctx, agent.ID, &protocol.PatchReportMsg{OS: os, Patches: items}))
+		return agent
+	}
+	upgrade, fix := "KB-upgrade-"+suffix, "KB-fix-"+suffix
+	macos, safari := "macOS Tahoe 26.7.5-"+suffix, "Safari26.7-"+suffix
+	windows := report("windows",
+		protocol.PatchItem{Identifier: upgrade, Title: "Windows 11, version 26H2", Classification: protocol.PatchUpgrade},
+		protocol.PatchItem{Identifier: fix, Title: "Cumulative Update", Classification: protocol.PatchSecurity})
+	spare := report("windows", protocol.PatchItem{Identifier: fix, Title: "Cumulative Update", Classification: protocol.PatchSecurity})
+	mac := report("darwin",
+		protocol.PatchItem{Identifier: macos, Title: "macOS Tahoe 26.7.5", Classification: protocol.PatchOther},
+		protocol.PatchItem{Identifier: safari, Title: "Safari", Classification: protocol.PatchOther})
+
+	rec := f.do(http.MethodGet, "/api/patches", "")
+	var catalog struct {
+		Patches []store.PatchCatalogRow `json:"patches"`
+	}
+	must(json.Unmarshal(rec.Body.Bytes(), &catalog))
+	target := map[string]string{}
+	for _, p := range catalog.Patches {
+		for identifier, osVersion := range map[string]bool{upgrade: true, fix: false, macos: true, safari: false} {
+			if p.Identifier == identifier {
+				target[identifier] = "/api/patches/" + p.ID + "/approve"
+				if p.OSVersion != osVersion {
+					t.Errorf("%s: os_version = %v", identifier, p.OSVersion)
+				}
+			}
+		}
+	}
+	if len(target) != 4 {
+		t.Fatalf("the catalog lists %v", target)
+	}
+	status := func(agent *models.Agent, identifier string) string {
+		t.Helper()
+		rows, err := f.store.ListAgentPatches(ctx, agent.ID)
+		must(err)
+		for _, r := range rows {
+			if r.Identifier == identifier {
+				return r.Status
+			}
+		}
+		t.Fatalf("%s is not reported", identifier)
+		return ""
+	}
+
+	for identifier, agent := range map[string]*models.Agent{upgrade: windows, macos: mac} {
+		rec := f.do(http.MethodPost, target[identifier], `{"scope_type":"","scope_id":"","decision":"approve"}`)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "fleet_confirmation_required") {
+			t.Errorf("%s for the fleet without the confirmation: %d %s", identifier, rec.Code, rec.Body)
+		}
+		if got := status(agent, identifier); got != models.PatchStatusMissing {
+			t.Errorf("%s is %s after a refused approval", identifier, got)
+		}
+		for _, body := range []string{
+			`{"decision":"decline"}`,
+			`{"decision":"approve","confirm_fleet":true}`,
+			`{"scope_type":"client","scope_id":"` + client.ID + `","decision":"approve"}`,
+		} {
+			if rec := f.do(http.MethodPost, target[identifier], body); rec.Code != http.StatusOK {
+				t.Errorf("%s with %s: %d %s", identifier, body, rec.Code, rec.Body)
+			}
+		}
+	}
+	if rec := f.do(http.MethodPost, target[safari], `{"decision":"approve"}`); rec.Code != http.StatusOK {
+		t.Errorf("Safari for the fleet: %d %s", rec.Code, rec.Body)
+	}
+
+	// An ordinary update for every device but one, and the audit log names it.
+	rec = f.do(http.MethodPost, target[fix], `{"decision":"approve","except_agent_ids":["`+spare.ID+`"]}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"devices":1`) {
+		t.Fatalf("approve without one device: %d %s", rec.Code, rec.Body)
+	}
+	if a, b := status(windows, fix), status(spare, fix); a != models.PatchStatusApproved || b != models.PatchStatusExcluded {
+		t.Errorf("approved device is %s, the one left out is %s", a, b)
+	}
+	entry := f.audit("patch.approve")
+	if entry == nil || !strings.Contains(string(entry.Detail), spare.Hostname) || strings.Contains(string(entry.Detail), windows.Hostname) {
+		t.Errorf("audit entry = %+v", entry)
+	}
+	for _, body := range []string{
+		`{"decision":"decline","except_agent_ids":["` + spare.ID + `"]}`,
+		`{"scope_type":"agent","scope_id":"` + spare.ID + `","decision":"approve","except_agent_ids":["` + spare.ID + `"]}`,
+		`{"decision":"approve","except_agent_ids":["` + uuid.NewString() + `"]}`,
+		`{"decision":"approve","except_agent_ids":["PC-1"]}`,
+	} {
+		if rec := f.do(http.MethodPost, target[fix], body); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestCheckPatchExceptions(t *testing.T) {
+	id := uuid.NewString()
+	many := make([]string, maxPatchExceptions+1)
+	for i := range many {
+		many[i] = id
+	}
+	for _, c := range []struct {
+		name, decision, scope string
+		except                []string
+		ok                    bool
+	}{
+		{"none", "decline", "", nil, true},
+		{"fleet", "approve", "", []string{id}, true},
+		{"department", "approve", models.ScopeGroup, []string{id}, true},
+		{"as many as allowed", "approve", "", many[1:], true},
+		{"too many", "approve", "", many, false},
+		{"decline", "decline", "", []string{id}, false},
+		{"one device", "approve", models.ScopeAgent, []string{id}, false},
+		{"not an id", "approve", "", []string{id, "PC-1"}, false},
+	} {
+		if msg := checkPatchExceptions(c.decision, c.scope, c.except); (msg == "") != c.ok {
+			t.Errorf("%s: %q", c.name, msg)
+		}
 	}
 }

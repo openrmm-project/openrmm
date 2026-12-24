@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // Edit proposals: an edit the AI assistant proposes to an existing object. It
@@ -204,11 +207,61 @@ func ValidEditKind(kind string) bool {
 // ErrEmptyEdit refuses a proposal that changes nothing.
 var ErrEmptyEdit = errors.New("the proposal changes nothing")
 
+// canonicalIDs gives every id of a proposal the one spelling the database
+// returns, and refuses what is not an id. PostgreSQL also accepts an id in
+// uppercase, in braces or without its dashes: the review compares ids as text,
+// so it would not show a change that applying the proposal makes.
+func (c *EditChanges) canonicalIDs() error {
+	var err error
+	fix := func(id string) string {
+		u, bad := uuid.Parse(strings.TrimSpace(id))
+		if bad != nil {
+			err = fmt.Errorf("%q is not an id", id)
+			return id
+		}
+		return u.String()
+	}
+	for _, list := range [][]Attachment{c.Attach, c.Detach} {
+		for i := range list {
+			for _, id := range []**string{&list[i].PolicyID, &list[i].AgentID} {
+				if *id != nil {
+					fixed := fix(**id)
+					*id = &fixed
+				}
+			}
+		}
+	}
+	for _, list := range [][]EditAssignment{c.AddAssignments, c.RemoveAssignments} {
+		for i := range list {
+			// Either can be empty: an assignment is named by its id or by its
+			// scope, and every device has no scope id.
+			if list[i].ID != "" {
+				list[i].ID = fix(list[i].ID)
+			}
+			if list[i].ScopeID != "" {
+				list[i].ScopeID = fix(list[i].ScopeID)
+			}
+		}
+	}
+	for _, list := range [][]string{c.ExcludeDevices, c.IncludeDevices} {
+		for i := range list {
+			list[i] = fix(list[i])
+		}
+	}
+	for _, list := range [][]ScopeRef{c.ExcludeScopes, c.IncludeScopes} {
+		for i := range list {
+			list[i].ScopeID = fix(list[i].ScopeID)
+		}
+	}
+	return err
+}
+
 // ValidateEditChanges checks a proposal's shape for its kind: only editable
 // fields, only the list changes the kind has, bounded lists, and something to
 // change. A policy is switched on only through its activation review, so an
 // edit may switch one off but never on. The values themselves are validated
-// when the edit is applied, by the same code as an edit by hand.
+// when the edit is applied, by the same code as an edit by hand. It also
+// rewrites the proposal's ids to one spelling (canonicalIDs).
 func ValidateEditChanges(kind string, c *EditChanges) error {
 	allowed, ok := EditableFields[kind]
 	if !ok {
@@ -260,7 +313,7 @@ func ValidateEditChanges(kind string, c *EditChanges) error {
 		len(c.RemoveAssignments) == 0 && exclude == 0 && include == 0 {
 		return ErrEmptyEdit
 	}
-	return nil
+	return c.canonicalIDs()
 }
 
 // ProposedView is the view as the proposal would leave it: fields replaced,

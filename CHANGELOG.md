@@ -203,6 +203,11 @@ tag.
   search and CSV export and shows a button to restore all columns for that
   report. The selection is remembered across reloads
   ([#414](https://github.com/openrmm-project/openrmm/pull/414)).
+- **The review of a proposed edit shows every change it makes.** An edit that
+  AI Chat or MCP proposed could name a device or policy by an id in uppercase or
+  without dashes. The review compared ids as text and left that change out,
+  while applying it worked. Ids are now brought to one form first, and a value
+  that is not an id is refused when the edit is proposed.
 
 ## [0.14.2] - 2026-12-16
 

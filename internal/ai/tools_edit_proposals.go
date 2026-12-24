@@ -351,15 +351,6 @@ func proposeEdit(ctx context.Context, tc ToolContext, kind string, args json.Raw
 	if err := models.ValidateEditChanges(kind, &in.EditChanges); err != nil {
 		return nil, err
 	}
-	for name, list := range map[string][]models.ScopeRef{"exclude_scopes": in.ExcludeScopes, "include_scopes": in.IncludeScopes} {
-		for i := range list {
-			ref, err := canonicalException(list[i])
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", name, err)
-			}
-			list[i] = ref
-		}
-	}
 	changes, err := json.Marshal(in.EditChanges)
 	if err != nil {
 		return nil, err

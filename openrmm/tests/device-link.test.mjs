@@ -140,6 +140,6 @@ test('the auth-expired handler clears a pending id', () => {
   b.sessionStorage.setItem(key, validId);
   const handler = source.match(/const expired = \(\) => \{[^\n]+\}/)?.[0];
   assert.ok(handler, 'auth-expired handler is present');
-  vm.runInNewContext(`const DEVICE_LINK_KEY = '${key}'; ${handler}; expired();`, { window: b, setAuth() {} });
+  vm.runInNewContext(`const DEVICE_LINK_KEY = '${key}'; ${handler}; expired();`, { tabNote: { drop: (name) => b.sessionStorage.removeItem(name) }, setAuth() {} });
   assert.equal(b.sessionStorage.getItem(key), undefined);
 });

@@ -105,7 +105,7 @@ test('a browser without the channel still signs in tab by tab', async () => {
   assert.doesNotThrow(() => share.signedOut('token-a'));
 });
 
-async function restore({ url = '/', stored = {}, offered = [], valid = [], ended = [], accountLink = false, storage = true, keep = false } = {}) {
+async function restore({ url = '/', stored = {}, offered = [], valid = [], ended = [], marked = [], accountLink = false, storage = true, keep = false } = {}) {
   const source = appSource.slice(appSource.indexOf('async function restoreConsoleAuth('), appSource.indexOf('\nfunction App()'));
   const notes = new Map(Object.entries(stored));
   const tabNote = { get: (key) => notes.get(key) ?? null, set: (key, value) => { if (storage) notes.set(key, value); } };
@@ -116,6 +116,7 @@ async function restore({ url = '/', stored = {}, offered = [], valid = [], ended
   let exchanging = null; // whether a reload during the exchange would stay out
   const browser = { location: { href, hash, pathname, search }, history: { replaceState() {} }, get sessionStorage() { if (!storage) throw new Error('blocked'); return { getItem: tabNote.get, setItem: tabNote.set }; } };
   const transport = {
+    signedOutHere: (token) => marked.includes(token),
     exchangeSSO: async (code) => { exchanging = notes.has(SIGNED_OUT_KEY); if (code !== 'one-use') throw new Error('401'); return { token: 'from-sso' }; },
     loginWithToken: async (token) => { checked.push(token); if (!valid.includes(token)) { notes.delete('auth'); throw new Error('401'); } return { token }; },
   };
@@ -132,6 +133,8 @@ test("a tab's own session comes first, and only the same person is asked for whe
   const stored = { auth: JSON.stringify({ token: 'own' }), [TAB_USER_KEY]: 'user-a' };
   assert.deepEqual(await restore({ stored, offered: ['other'], valid: ['own', 'other'] }), { token: 'own', checked: ['own'], asked: [], staysOut: false });
   assert.deepEqual(await restore({ stored, offered: ['other'], valid: ['other'] }), { token: 'other', checked: ['own', 'other'], asked: ['user-a'], staysOut: false });
+  // Signed out in another tab as this one was checking it: this tab was signed out too.
+  assert.deepEqual(await restore({ stored, marked: ['own'], offered: ['other'], valid: ['other'] }), { token: null, checked: ['own'], asked: [], staysOut: true });
   // Refused by the server while the tab was open: its session is gone, who it was is not.
   assert.deepEqual((await restore({ stored: { [TAB_USER_KEY]: 'user-a' } })).asked, ['user-a']);
   // Signed in before the console kept that note: on this load and the next ones.
@@ -285,12 +288,137 @@ test('signing out forgets the session before the server answers, and still ends 
   assert.deepEqual([requests.length, waits.length], [5, 4], 'a server in trouble is asked again too');
 });
 
+test('a session signed out in this browser is not used again, not even when the server never heard of it', async () => {
+  const kept = new Map();
+  const localStorage = { getItem: (key) => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value) };
+  const start = appSource.indexOf('function leaveSession(');
+  const leaving = appSource.slice(start, appSource.indexOf('\n\n', start));
+  // A tab as the console starts in it: the client, its notes and the check above.
+  const open = (stored, storage, fetch, GUEST_PAGE = false) => {
+    const listeners = {};
+    const page = { dispatchEvent() {}, addEventListener(type, fn) { listeners[type] = fn; } };
+    const tab = { stored: stored && JSON.stringify(stored), waits: 0, page, listeners, reloads: 0, notes: {} };
+    const sessionStorage = {
+      getItem: (key) => (key === 'rmm-ai-auth' ? tab.stored : tab.notes[key] ?? null),
+      setItem(key, value) { if (tab.full) throw new Error('full'); if (key === 'rmm-ai-auth') tab.stored = value; else tab.notes[key] = value; },
+      removeItem(key) { if (key === 'rmm-ai-auth') tab.stored = null; else delete tab.notes[key]; },
+    };
+    const context = { window: page, location: { origin: 'https://console.example.test', href: 'https://console.example.test/', reload() { tab.reloads++; } }, GUEST_PAGE, sessionStorage, fetch, Response, URL, Event, setTimeout: (fn) => { tab.waits++; setTimeout(fn, 1); }, t: (key) => key };
+    Object.defineProperty(context, 'localStorage', { get() { if (!storage) throw new Error('blocked'); return storage; } });
+    tab.run = (code) => vm.runInContext(code, vm.createContext(context));
+    tab.run(`${clientSource}\n{ ${shareSource} }\nconst { tabNote, SIGNED_OUT_KEY } = window.SessionShare;\n${leaving}`);
+    return tab;
+  };
+  let sent = 0;
+  const offline = async () => { sent++; throw new TypeError('Failed to fetch'); };
+  const answers = async () => { sent++; return new Response(JSON.stringify(alice.user)); };
+
+  // Two pages the Back button shows again later.
+  const earlier = open(alice, localStorage, offline);
+  const slow = open(alice, localStorage, async () => new Response('{}', { status: 401 }));
+  const signingOut = open(alice, localStorage, offline);
+  await signingOut.page.api.logout();
+  assert.deepEqual([sent, signingOut.waits], [5, 4], 'without a network it tries again, and gives up in the end');
+  assert.doesNotMatch(JSON.stringify([...kept]), /token-a/);
+
+  // A tab that comes back with the same session, and one that is offered it.
+  sent = 0;
+  const back = open(alice, localStorage, answers);
+  assert.deepEqual([back.page.api.currentSession(), back.stored], [null, null]);
+  assert.equal(back.notes[SIGNED_OUT_KEY], '1', 'as a tab that was told: it takes over nobody');
+  await assert.rejects(back.page.api.loginWithToken('token-a'));
+  assert.equal(back.page.api.signedOutHere('token-a'), true);
+  assert.equal(sent, 0, 'the server is not even asked');
+  assert.equal((await back.page.api.loginWithToken('token-b')).token, 'token-b');
+  assert.equal(open(bob, localStorage, answers).page.api.currentSession().token, 'token-b', 'other sessions are left alone');
+
+  // A page from before: this tab signed in again since then, or did not.
+  earlier.stored = JSON.stringify({ token: 'token-b', user: alice.user });
+  earlier.listeners.visibilitychange();
+  assert.deepEqual([earlier.reloads, JSON.parse(earlier.stored).token, earlier.notes[SIGNED_OUT_KEY]], [1, 'token-b', undefined], 'the newer sign-in is kept');
+  earlier.stored = JSON.stringify(alice);
+  earlier.listeners.pageshow();
+  assert.deepEqual([earlier.reloads, earlier.stored, earlier.notes[SIGNED_OUT_KEY]], [1, null, '1']);
+
+  // Another sign-in since, without a sign-out in between; or since the sign-in page.
+  for (const before of [{ token: 'token-e', user: alice.user }, null]) {
+    const page = open(before, localStorage, answers);
+    page.listeners.pageshow();
+    assert.equal(page.reloads, 0, 'nothing changed');
+    page.stored = JSON.stringify({ token: 'token-b', user: alice.user });
+    page.listeners.pageshow();
+    assert.deepEqual([page.reloads, JSON.parse(page.stored).token], [1, 'token-b'], 'it shows who is signed in now');
+    await page.page.api.logout();
+    assert.equal(page.stored, null, 'signing out leaves no session on this tab, whichever it shows');
+  }
+  // The guest page would lose its invitation, and the reset form its link: neither
+  // is in the address any more.
+  assert.deepEqual(open(null, localStorage, answers, true).listeners, {});
+  const reset = open(null, localStorage, answers);
+  reset.run('resetOpen = true');
+  reset.stored = JSON.stringify({ token: 'token-b', user: alice.user });
+  reset.listeners.pageshow();
+  assert.equal(reset.reloads, 0);
+  // Leaving that form leads to the sign-in page, also when the tab comes back into view.
+  const from = appSource.indexOf('  const leaveReset = () => {');
+  reset.run('{ const setResetToken = () => { resetOpen = false; }, setAuth = () => {};' + appSource.slice(from, appSource.indexOf('\n  };', from) + 5) + ' leaveReset(); }');
+  reset.listeners.visibilitychange();
+  assert.deepEqual([reset.stored, reset.reloads, reset.notes[SIGNED_OUT_KEY]], [null, 0, '1']);
+  assert.match(appSource, /uE\(\(\) => \{ resetOpen = !!resetToken; \}, \[resetToken\]\);/);
+
+  // Refused by the server before the reload got anywhere.
+  slow.stored = JSON.stringify({ token: 'token-b', user: alice.user });
+  slow.listeners.pageshow();
+  await assert.rejects(slow.page.api.me());
+  assert.deepEqual([slow.reloads, slow.page.api.currentSession(), JSON.parse(slow.stored).token], [1, null, 'token-b']);
+
+  // The sign-in page from before, where a wrong password is tried.
+  const form = open(null, localStorage, async () => new Response('{}', { status: 401 }));
+  form.stored = JSON.stringify({ token: 'token-b', user: alice.user });
+  await assert.rejects(form.page.api.login('alice', 'wrong'));
+  assert.equal(JSON.parse(form.stored).token, 'token-b');
+
+  // With no room for the new session, the one it replaces does not stay behind.
+  const full = open(bob, localStorage, answers);
+  full.full = true;
+  assert.equal((await full.page.api.loginWithToken('token-d')).token, 'token-d');
+  assert.equal(full.stored, null);
+
+  // Signed out in another tab while the server was confirming the session.
+  let confirm;
+  const late = open(null, localStorage, () => new Promise((resolve) => { confirm = resolve; }));
+  const confirming = late.page.api.loginWithToken('token-c');
+  await open({ token: 'token-c', user: alice.user }, localStorage, offline).page.api.logout();
+  confirm(new Response(JSON.stringify(alice.user)));
+  await assert.rejects(confirming);
+  assert.deepEqual([late.page.api.currentSession(), late.stored], [null, null]);
+
+  // Signing out keeps working where the browser refuses to remember.
+  const blocked = open(alice, null, offline);
+  assert.equal(blocked.page.api.currentSession().token, 'token-a');
+  await blocked.page.api.logout();
+  assert.equal(blocked.page.api.currentSession(), null);
+
+  // The list does not grow for ever.
+  for (let i = 0; i < 60; i++) await open({ token: 'token-' + i, user: alice.user }, localStorage, answers).page.api.logout();
+  assert.equal(JSON.parse([...kept.values()][0]).length, 50);
+});
+
 test('blocked browser storage does not break the notes a tab keeps', () => {
   const page = {};
   vm.runInNewContext(shareSource + '\nObject.defineProperty(globalThis, "sessionStorage", { get() { throw new Error("blocked"); } });', { window: page, setTimeout, clearTimeout });
   const { tabNote } = page.SessionShare;
   assert.equal(tabNote.get('any'), null);
   assert.doesNotThrow(() => { tabNote.set('any', '1'); tabNote.drop('any'); });
+  // Nor is a sign-out cut short, whether made on this tab or on another one.
+  const calls = [];
+  const step = (name) => () => { calls.push(name); };
+  const context = { tabNote, DEVICE_LINK_KEY: 'link', SIGNED_OUT_KEY, sessionShare: { signedOut: step('told') }, api: { currentSession: () => null, logout: step('ended') }, setAuth: step('left') };
+  Object.defineProperty(context, 'window', { value: { get sessionStorage() { throw new Error('blocked'); } } });
+  const start = appSource.indexOf('  const logout = () => {');
+  vm.runInNewContext(appSource.slice(start, appSource.indexOf('\n  };', start) + 5) + ' logout();', context);
+  vm.runInNewContext(/const expired = .*/.exec(appSource)[0] + ' expired();', context);
+  assert.deepEqual(calls, ['told', 'ended', 'left', 'left']);
   assert.match(appSource, /restoreConsoleAuth\([^)]*\)\.then\(restored, \(\) => restored\(null\)\)/, 'a failed restore ends at the sign-in page');
 });
 

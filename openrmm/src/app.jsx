@@ -22,8 +22,25 @@ const GUEST_PAGE = /\/join\/?$/.test(location.pathname);
 const sessionShare = GUEST_PAGE ? null : window.SessionShare.create({
   scope: api.API_BASE,
   current: () => api.currentSession(),
-  onSignOut: (token) => { if (api.dropSession(token)) tabNote.set(SIGNED_OUT_KEY, '1'); },
+  onSignOut: leaveSession,
 });
+function leaveSession(token) { if (api.dropSession(token)) tabNote.set(SIGNED_OUT_KEY, '1'); }
+// A tab that was on another page, asleep or closed may have missed the message:
+// it looks for itself when it loads, when it comes into view and when another
+// tab writes the mark.
+let resetOpen = false; // the password form of a reset link, which a reload would lose
+function leaveIfSignedOut() {
+  const token = api.currentSession()?.token;
+  let stored = null;
+  try { stored = JSON.parse(tabNote.get(AUTH_KEY))?.token; } catch (e) {}
+  // The Back button can show a page from before this tab signed in again.
+  if (stored && stored !== token) { if (!resetOpen) location.reload(); }
+  else if (token && api.signedOutHere(token)) leaveSession(token);
+}
+if (!GUEST_PAGE) {
+  leaveIfSignedOut();
+  for (const type of ['visibilitychange', 'pageshow', 'storage']) window.addEventListener(type, leaveIfSignedOut);
+}
 
 /* -------------------------------- Login ----------------------------------- */
 // People sign in as themselves: a password (with its second factor) or SSO.
@@ -645,6 +662,8 @@ async function restoreConsoleAuth(transport, browser, authKey, share, accountLin
     if (own?.user?.id) tabNote.set(TAB_USER_KEY, own.user.id);
     if (own?.token) return await transport.loginWithToken(own.token);
   } catch (e) { /* No longer valid: another tab may hold one that is. */ }
+  // Unless it was signed out in another tab: then this one was too.
+  if (own?.token && transport.signedOutHere(own.token)) tabNote.set(SIGNED_OUT_KEY, '1');
   if (!share || signingIn || tabNote.get(SIGNED_OUT_KEY)) return null;
   for (const token of await share.ask(own?.user?.id || tabNote.get(TAB_USER_KEY))) {
     if (share.hasEnded(token)) continue; // while the one before it was checked
@@ -689,6 +708,8 @@ function App() {
   const [accountLink] = useState(() => params.has('reset') || params.has('verify-email'));
   const [forgot, setForgot] = useState(false);
 
+  uE(() => { resetOpen = !!resetToken; }, [resetToken]);
+
   // This tab is a console now, no longer the viewer it may have been opened as.
   uE(() => { tabNote.drop(VIEWER_KEY); }, []);
 
@@ -709,7 +730,7 @@ function App() {
   // page opens leaves a device link in place for the sign-in that follows.
   uE(() => {
     if (!auth) return;
-    const expired = () => { window.sessionStorage.removeItem(DEVICE_LINK_KEY); setAuth(null); };
+    const expired = () => { tabNote.drop(DEVICE_LINK_KEY); setAuth(null); };
     window.addEventListener('rmm-auth-expired', expired);
     if (!api.currentSession()) expired(); // signed out while this screen was opening
     return () => window.removeEventListener('rmm-auth-expired', expired);
@@ -733,7 +754,7 @@ function App() {
 
   // Every tab leaves at once: none of them waits for the server to answer.
   const logout = () => {
-    window.sessionStorage.removeItem(DEVICE_LINK_KEY);
+    tabNote.drop(DEVICE_LINK_KEY);
     tabNote.set(SIGNED_OUT_KEY, '1');
     sessionShare?.signedOut(api.currentSession()?.token);
     api.logout();
@@ -744,6 +765,7 @@ function App() {
   // The other tabs keep theirs.
   const leaveReset = () => {
     api.dropSession(api.currentSession()?.token);
+    tabNote.drop(AUTH_KEY); // or one from after this form, which the Back button brought back
     tabNote.set(SIGNED_OUT_KEY, '1');
     setResetToken('');
     setAuth(null);

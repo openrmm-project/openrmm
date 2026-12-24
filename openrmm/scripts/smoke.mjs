@@ -2254,8 +2254,36 @@ async function runSharedSessionBrowserChecks(chrome) {
 
     // No tab waits for a server that does not answer, nor comes back on a reload.
     tabLogoutHangs = true;
+    // Two tabs that cannot be told: one is on another page, the other asleep.
+    const away = await open('/');
+    await away.signedIn('bob');
+    await away.evaluate(`location.href = '/assets/icone_openrmm.png'`);
+    await until('the other page', () => away.evaluate(`location.pathname.startsWith('/assets/') && document.readyState === 'complete'`));
+    const asleep = await open('/');
+    await asleep.signedIn('bob');
+    await asleep.preload(`(() => { window.addEventListener('storage', (event) => { if (window.asleep) event.stopImmediatePropagation(); }); const Channel = window.BroadcastChannel; window.BroadcastChannel = function (name) { return window.heard = new Channel(name); }; })()`);
+    await asleep.reload();
+    await asleep.signedIn('bob');
+    await asleep.evaluate(`window.heard.onmessage = null; window.asleep = true`);
+    const deaf = await open('/'); // misses the message, but not the mark
+    await deaf.signedIn('bob');
+    await deaf.preload(`(() => { const Channel = window.BroadcastChannel; window.BroadcastChannel = function (name) { return window.heard = new Channel(name); }; })()`);
+    await deaf.reload();
+    await deaf.signedIn('bob');
+    await deaf.evaluate('window.heard.onmessage = null; true');
     await fifth.signOut();
     await fifth.signedOut();
+    await deaf.signedOut();
+    // The server still accepts their session: the browser is what remembers.
+    assert.ok(tabSessions.has(JSON.parse(await session(away)).token));
+    await away.evaluate(`location.href = '/'`);
+    await away.signedOut();
+    assert.equal(await session(away), null);
+    assert.notEqual(await session(asleep), null, 'nobody told it yet');
+    await asleep.evaluate(`document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))`);
+    await asleep.signedOut();
+    assert.equal(await session(asleep), null);
+    assert.equal(await away.evaluate(`Object.values(localStorage).some((value) => value.includes('tab-token'))`), false, 'the mark is not the session');
     assert.equal(await session(fifth), null);
     await fifth.reload();
     await fifth.signedOut();
@@ -2272,6 +2300,20 @@ async function runSharedSessionBrowserChecks(chrome) {
     await until('the viewer leaving', () => during.evaluate(`document.readyState === 'complete' && location.search === '' && sessionStorage.getItem('rmm-viewer-device') === null`));
     await during.signedOut();
     assert.ok(remotes() <= tried + 1);
+
+    // The Back button, to a page from before this tab signed in again.
+    await during.signIn('bob');
+    await during.evaluate(`location.href = '/assets/icone_openrmm.png'`);
+    await until('the page in between', () => during.evaluate(`location.pathname.startsWith('/assets/') && document.readyState === 'complete'`));
+    await during.evaluate(`location.href = '/'`);
+    await during.signedIn('bob');
+    await during.signOut();
+    await during.signIn('bob');
+    const newer = await session(during);
+    await during.evaluate('history.go(-2); true');
+    await delay(500);
+    await during.signedIn('bob');
+    assert.equal(await session(during), newer);
   } finally {
     tabSessions = null;
     tabLogoutHangs = false;

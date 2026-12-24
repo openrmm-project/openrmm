@@ -186,12 +186,19 @@ does not make a bearer safe if same-origin script execution is compromised.
 A new console tab takes over the sign-in of one already open in the same browser
 profile, so a link opened from another system does not ask for the password and
 second factor again. The tabs talk over a `BroadcastChannel`, which only pages of
-the console's own origin can use, and nothing is written to disk. The new tab
+the console's own origin can use, and the session is not written to disk. The new tab
 checks the session with the server before it opens anything. What follows from it:
 
 - The tabs share one server session. **Sign out** signs all of them out at once,
   and a remote session open in a tab of its own ends with them. A tab that was
   signed out stays so until someone signs in on it.
+- The browser remembers the last 50 sessions signed out in it, as short checksums
+  in `localStorage` that open nothing. A tab that was on another page, asleep or
+  closed at that moment asks for the password when it comes back, also when the
+  server could not be reached to end the session. In that case the session stays
+  valid on the server until it expires; disabling the account, or changing its
+  password, ends it. A browser whose storage is blocked, full or cleared does not
+  remember.
 - A tab never changes to another person by itself. When its session ends, it takes
   over only a session of the same person. A refused single sign-on, a password
   reset link and an e-mail confirmation link lead to the sign-in page.

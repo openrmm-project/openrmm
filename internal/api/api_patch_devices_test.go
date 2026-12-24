@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +73,7 @@ func TestPatchDecisionForOneClientIntegration(t *testing.T) {
 	}
 	type listing struct {
 		Devices     []store.PatchDeviceRow `json:"devices"`
+		Decisions   []store.PatchDecision  `json:"decisions"`
 		DecideFleet bool                   `json:"decide_fleet"`
 	}
 	list := func(do func(string, string, string) *httptest.ResponseRecorder) listing {
@@ -113,6 +115,9 @@ func TestPatchDecisionForOneClientIntegration(t *testing.T) {
 			t.Errorf("%s is %s, want %s", d.Hostname, d.Status, want)
 		}
 	}
+	if got := list(f.do).Decisions; !slices.Equal(got, []store.PatchDecision{{ScopeType: "client", ScopeID: here.client.ID, Name: here.client.Name, Decision: "approve"}}) {
+		t.Errorf("decisions = %+v", got)
+	}
 	entry := f.audit("patch.approve")
 	var detail struct {
 		Scope, Name string
@@ -131,6 +136,9 @@ func TestPatchDecisionForOneClientIntegration(t *testing.T) {
 	mine := list(siteUser)
 	if mine.DecideFleet || len(mine.Devices) != 1 || mine.Devices[0].AgentID != there.agent.ID || mine.Devices[0].DecideClient || !mine.Devices[0].DecideSite {
 		t.Fatalf("a site user sees %+v", mine)
+	}
+	if mine.Decisions == nil || len(mine.Decisions) != 0 {
+		t.Fatalf("a site user sees the decision for another client: %+v", mine.Decisions)
 	}
 	for _, body := range []string{
 		`{"scope_type":"","scope_id":"","decision":"approve"}`,

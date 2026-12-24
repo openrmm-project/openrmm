@@ -40,7 +40,8 @@ test('a patch is listed under each state its devices are in', () => {
 });
 
 test('the catalog shows the approval the server worked out, and offers what it lacks', () => {
-  assert.match(catalog, /<ApprovalBadge a=\{p\.approval\} \/>/);
+  assert.match(source.slice(source.indexOf('function PatchApprovalSummary('), source.indexOf('function ComplianceBadge(')), /<ApprovalBadge a=\{p\.approval\} \/>/);
+  assert.equal(catalog.match(/\{summary\(p\)\}/g).length, 2, 'under the title on a phone, in its column otherwise');
   // The old test compared counts that dropped every row being installed.
   assert.doesNotMatch(catalog, /approved_count >= p\.missing_count/);
   assert.match(catalog, /p\.approval !== 'approved'\s*\? <Button[^>]*onClick=\{\(\) => decide\(p, 'approve'\)\}/,

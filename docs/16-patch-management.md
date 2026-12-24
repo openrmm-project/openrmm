@@ -291,7 +291,8 @@ software on it does not work with the update yet.
 `GET /api/patches/{id}/devices` is what the dialog reads: the devices that have
 the patch, with the client, site, department and state of each, whether it was
 declined by itself (`declined`), and which scopes the caller may decide for
-(`decide_client`, `decide_site`, `decide_group`, `decide_fleet`).
+(`decide_client`, `decide_site`, `decide_group`, `decide_fleet`). `decisions`
+lists the recorded decisions that cover a device the caller sees.
 
 `os_version` in the catalog marks an update that installs a version of the
 operating system: a Windows feature update (`upgrade`), or a macOS update. Apple
@@ -317,6 +318,20 @@ Each catalog row counts the in-scope devices in every state (`pending_count`,
 - `declined`: declined on every device that reports it;
 - `partial`: a mix, such as approved for one client and declined for another,
   or undecided on some devices.
+
+`approval` covers the devices that report the patch today, so an approval for
+one client reads `approved` while no other client has the patch. The recorded
+decisions say whom it is for: `fleet_decision` (`approve`, `decline` or empty),
+and `approved_for` and `declined_for`, the number of clients, sites,
+departments and devices with a decision of their own, with the name when there
+is one. `without_decision_count` is the devices past pending that no recorded
+decision covers, because a policy approved the patch there or it was installed
+already.
+
+The console shows this under the badge: how many devices are undecided or
+declined, or whom the decision is for ("Acme only"). Clicking it opens the
+recorded decisions and the clients and devices that are undecided, declined and
+approved. Anyone with `patches.view` can open it, within their access scope.
 
 `?approval=` lists the patches with at least one device in that state, so a
 partial patch appears in each list it has devices in. The console's Catalog tab

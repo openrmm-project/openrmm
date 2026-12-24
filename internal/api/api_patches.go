@@ -209,7 +209,12 @@ func (s *Server) listPatchDevices(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"devices": rows, "decide_fleet": s.decidesForFleet(r)})
+	decisions, err := s.store.PatchDecisions(r.Context(), s.scopeUserID(r), patchID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"devices": rows, "decisions": decisions, "decide_fleet": s.decidesForFleet(r)})
 }
 
 func (s *Server) approvePatch(w http.ResponseWriter, r *http.Request) {

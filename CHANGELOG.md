@@ -20,6 +20,10 @@ tag.
   - Restricted users choose among the scopes they may decide for. Their
     approvals from the Catalog were refused before, because they were sent for
     the whole fleet.
+  - The Catalog says what an approval leaves open. "Approved" also showed for a
+    patch approved for one client, as if it were for everybody. Under the badge
+    there is now how many devices are undecided or declined, or whom the
+    decision is for, and clicking it lists the clients and devices on each side.
   - The audit log records where each decision applies and the devices left out.
     In the API, `POST /api/patches/{id}/approve` accepts the scope `group`
     (department), `except_agent_ids` and `confirm_fleet`.

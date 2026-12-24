@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -492,4 +493,95 @@ func TestApprovalLeavesDevicesOutIntegration(t *testing.T) {
 	// Approving without exceptions brings every device back.
 	f.decide(t, "openssl", "", "", "approve")
 	want(approved, approved, approved, approved)
+}
+
+// The catalog tells an approval for one client from one for everybody, although
+// both read "approved" while only that client reports the patch, and lists the
+// recorded decisions a user may see.
+func TestCatalogSaysWhomADecisionIsForIntegration(t *testing.T) {
+	f := newPatchApprovalFixture(t)
+	b1, b2 := f.agent(t, "b1", f.siteB), f.agent(t, "b2", f.siteB)
+	finance := f.department(t, "finance", f.siteB, b1)
+	for _, id := range []string{b1, b2} {
+		f.report(t, id, "openssl")
+	}
+	id := f.patchID(t, "openssl")
+	type summary struct {
+		fleet              string
+		approved, declined PatchDecisionScope
+		without            int
+	}
+	want := func(approval string, want summary) {
+		t.Helper()
+		r := wantApproval(t, f, "openssl", approval)
+		if got := (summary{r.FleetDecision, r.ApprovedFor, r.DeclinedFor, r.WithoutDecisionCount}); got != want {
+			t.Fatalf("the catalog says %+v, want %+v", got, want)
+		}
+	}
+	decisions := func(userID string, want ...PatchDecision) {
+		t.Helper()
+		got, err := f.st.PatchDecisions(f.ctx, userID, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("decisions for %q = %+v, want %+v", userID, got, want)
+		}
+	}
+	user := func(scopeType, scopeID string) string {
+		t.Helper()
+		u, err := f.st.CreateUserWithScopes(f.ctx, "tech-"+uuid.NewString(), "hash", models.RoleTech, []models.UserScope{{ScopeType: scopeType, ScopeID: scopeID}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u.ID
+	}
+
+	want(PatchApprovalPending, summary{})
+	decisions("")
+
+	// A policy approved it: devices are approved and nothing is recorded.
+	if _, err := f.st.pool.Exec(f.ctx, `UPDATE agent_patches SET status='approved' WHERE patch_id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	want(PatchApprovalApproved, summary{without: 2})
+
+	f.decide(t, "openssl", "group", finance, "approve")
+	want(PatchApprovalApproved, summary{approved: PatchDecisionScope{Count: 1, Name: "finance", Where: "client-b · site-b"}, without: 1})
+
+	f.decide(t, "openssl", "client", f.clientB, "approve")
+	want(PatchApprovalApproved, summary{approved: PatchDecisionScope{Count: 1, Name: "client-b"}})
+
+	f.decide(t, "openssl", "agent", b1, "decline")
+	f.decide(t, "openssl", "agent", b2, "decline")
+	want(PatchApprovalDeclined, summary{approved: PatchDecisionScope{Count: 1, Name: "client-b"}, declined: PatchDecisionScope{Count: 2}})
+	client := PatchDecision{ScopeType: "client", ScopeID: f.clientB, Name: "client-b", Decision: "approve"}
+	device := func(id, name string) PatchDecision {
+		return PatchDecision{ScopeType: "agent", ScopeID: id, Name: name, Where: "client-b · site-b", Decision: "decline"}
+	}
+	decisions("", client, device(b1, "b1"), device(b2, "b2"))
+
+	// A user sees the decisions that cover its devices, not the others.
+	decisions(user(models.ScopeGroup, finance), client, device(b1, "b1"))
+	decisions(user(models.ScopeSite, f.siteA))
+	rows, err := f.st.PatchCatalog(f.ctx, ReportFilter{ScopeUserID: user(models.ScopeGroup, finance)}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].DeclinedFor != (PatchDecisionScope{Count: 1, Name: "b1", Where: "client-b · site-b"}) {
+		t.Fatalf("the department's catalog = %+v", rows)
+	}
+
+	f.decide(t, "openssl", "", "", "approve")
+	f.decide(t, "openssl", "agent", b1, "decline")
+	want(PatchApprovalPartial, summary{fleet: "approve", declined: PatchDecisionScope{Count: 1, Name: "b1", Where: "client-b · site-b"}})
+	decisions(user(models.ScopeSite, f.siteA), PatchDecision{Decision: "approve"})
+	decisions("", PatchDecision{Decision: "approve"}, device(b1, "b1"))
+
+	// The decision for a device that is gone covers nothing.
+	if _, err := f.st.pool.Exec(f.ctx, `INSERT INTO patch_approvals (id, patch_id, scope_type, scope_id, decision) VALUES ($1, $2, 'agent', $3, 'decline')`,
+		uuid.NewString(), id, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	decisions("", PatchDecision{Decision: "approve"}, device(b1, "b1"))
 }

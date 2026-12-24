@@ -196,6 +196,9 @@ has a classification of its own, `upgrade`:
   auto-approve classes (the API, the console and AI Chat/MCP refuse it), and
   automatic approval skips it even for a policy saved before that check.
 - It installs only once a person approves it, at any scope, in Patches. The
+  Catalog asks whom the approval is for (the fleet, a client, a site or a
+  device) and lists the devices it changes before it is made; nothing is chosen
+  beforehand. Declining asks the same. The
   install claims a feature update only when the most specific recorded decision
   for the device is an approval; automatic approval records no decision. A
   feature update a policy approved while it was still `other` goes back to
@@ -259,6 +262,7 @@ POST /api/patches/scan                   { agent_ids?: [...], refresh_metadata?:
 POST /api/devices/{id}/patches/install   { identifiers: [...] }
 POST /api/devices/{id}/reboot            { force?: false }
 GET  /api/patches[?approval=pending|approved|declined]
+GET  /api/patches/{id}/devices
 POST /api/patches/{id}/approve           { scope_type, scope_id, decision }
 GET  /api/reports/compliance
 GET  /api/reports/compliance/csv[?scope=client|site|group&id=]
@@ -266,6 +270,14 @@ GET/POST/PUT/DELETE /api/patch-policies...
 GET  /api/patch-policies/{id}/review
 POST /api/patch-policies/{id}/activate   { fingerprint }
 ```
+
+`GET /api/patches/{id}/devices` lists the devices that have the patch, with the
+client, site and state of each, and whether the caller may decide for that
+client (`decide_client`) or site (`decide_site`). `decide_fleet`, there and in
+the catalog, is false for a restricted user: the console then asks for the
+scope of every patch, not only of feature updates, since such a user cannot
+decide for the fleet. The audit log records the scope of each decision by name
+and how many devices it changed.
 
 Each catalog row counts the in-scope devices in every state (`pending_count`,
 `approved_count` waiting to install, `installing_count`, `failed_count`,

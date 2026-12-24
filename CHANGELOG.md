@@ -8,6 +8,14 @@ tag.
 
 ### Added
 
+- **Approve a Windows feature update for one client, site or device.** The
+  Catalog approved every patch for the whole fleet with one click, which for a
+  new version of Windows is every client at once. For a feature update it now
+  asks whom the approval is for and shows the devices it changes before it is
+  made, and the same when declining. A restricted user, whose approvals from the
+  Catalog were all refused because they were sent for the fleet, gets the same
+  question for every patch, limited to the scopes they may decide for. The audit
+  log records whom each decision was for.
 - **End-user remote access approval, active session indicator, and chat branding.**
   - Added a dedicated `devices.remote.approval` permission (granted only to the built-in `admin` role by default) and hierarchical tri-state remote desktop approval (`agent → department → site → client → false`, off by default), configurable from Clients & Sites (Client, Site, and Department 3-dots menus, plus bulk checkbox selection via `POST /api/devices/bulk/remote-approval`) and Device Detail (`PUT /api/{clients|sites|groups|devices}/{id}/remote-approval`). Setting a lower level (`site`, `department`, or `device`) to **Not required** explicitly disables approval for it even when a parent requires it. A restricted user cannot lift a requirement set above their scope, directly or by moving devices, and the console says how many devices stay exempt when a higher level is set to **Required**.
   - Added human-reviewed AI/MCP proposals (`propose_remote_approval`, migration `053_remote_approval_proposals.sql`) that store pending changes (`GET/POST /api/remote-approval-proposals/{id}/{approve|reject}`) reviewed in **Clients & Sites** and **Devices** — never auto-approved and never covered by AI/MCP autonomy.

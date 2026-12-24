@@ -379,6 +379,7 @@ function CatalogTab() {
   const [osFamily, setOsFamily] = useState('all');
   const [pageSize, setPageSize] = useState(() => readPageSize(CATALOG_PAGE_SIZE_KEY));
   const [page, setPage] = useState(0);
+  const [deciding, setDeciding] = useState(null); // { patch, decision }
   const all = q.data?.patches || [];
   const inList = (p) => (PATCH_LISTS[list] || PATCH_LISTS.all)(p);
   // The list counts follow the chosen system, so they add up to what it shows.
@@ -396,6 +397,7 @@ function CatalogTab() {
   const firstShown = rows.length ? current * pageSize + 1 : 0;
   const lastShown = Math.min(rows.length, (current + 1) * pageSize);
   const decide = async (p, decision) => {
+    if (asksWhom(p, q.data)) { setDeciding({ patch: p, decision }); return; }
     try { await api.approvePatch(p.id, { scope_type: '', scope_id: '', decision }); toast.success(decision === 'approve' ? t('patches.approved') : t('patches.declined'), decision === 'approve' ? t('patches.approvedHint') : undefined); window.dataBus.emit('patches'); }
     catch (e) { toast.error(t('common.failed'), e.message); }
   };
@@ -463,7 +465,102 @@ function CatalogTab() {
             </div>
             <PatchPager name="catalog" pageSize={pageSize} onPageSize={changePageSize} info={{ total: rows.length, first: firstShown, last: lastShown, current, pageCount }} onPage={setPage} />
           </>)}
+      {deciding && <PatchDecisionModal patch={deciding.patch} decision={deciding.decision} onClose={() => setDeciding(null)} />}
     </Card>
+  );
+}
+
+// One click decides for the whole fleet. That suits a fix, not a new version of
+// Windows, and a restricted user may not do it at all: in both cases the
+// console asks whom the decision is for.
+function asksWhom(patch, catalog) { return patch.classification === 'upgrade' || catalog?.decide_fleet === false; }
+
+// The scopes a decision on a patch can be for, each with the devices it changes
+// now. A device already in that state, installing or installed keeps its state,
+// as on the server. A fleet, client or site where nothing changes now is still
+// offered, because the decision also covers devices that get the patch later.
+function decisionScopes(devices, decideFleet, decision) {
+  const target = decision === 'approve' ? 'approved' : 'excluded';
+  const changes = (d) => ['missing', 'approved', 'excluded', 'failed'].includes(d.status) && d.status !== target;
+  const scopes = new Map();
+  const add = (type, id, name, device) => {
+    const value = type + ':' + id;
+    if (!scopes.has(value)) scopes.set(value, { value, type, id, name, devices: [] });
+    if (changes(device)) scopes.get(value).devices.push(device);
+  };
+  for (const d of devices) {
+    if (decideFleet) add('', '', t('patches.decide.fleet'), d);
+    if (d.client_id && d.decide_client) add('client', d.client_id, d.client, d);
+    if (d.site_id && d.decide_site) add('site', d.site_id, t('pol.groupInSite', { name: d.site, site: d.client }), d);
+    if (changes(d)) add('agent', d.agent_id, d.hostname, d);
+  }
+  const order = ['', 'client', 'site', 'agent'];
+  return [...scopes.values()].sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type) || String(a.name).localeCompare(String(b.name)));
+}
+
+// Up to eight hostnames, then how many are left.
+function hostnames(devices) {
+  const names = devices.map((d) => d.hostname);
+  return names.length <= 8 ? names.join(', ') : t('site.andMore', { list: names.slice(0, 8).join(', '), n: names.length - 8 });
+}
+
+// Asks whom an approval or decline is for, and shows the devices it changes
+// before it is made. Nothing is chosen beforehand.
+function PatchDecisionModal({ patch, decision, onClose }) {
+  const toast = useToast();
+  const q = useQuery(['patch-devices', patch.id], () => api.patchDevices(patch.id), { invalidateOn: ['patches'] });
+  const [value, setValue] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const approving = decision === 'approve';
+  const scopes = decisionScopes(q.data?.devices || [], q.data?.decide_fleet === true, decision);
+  const scope = scopes.find((s) => s.value === value);
+  const count = (list) => tn('bulk.devices', list.length);
+  const group = { '': t('pol.group.global'), client: t('patchpol.clients'), site: t('patchpol.sites'), agent: t('patches.decide.devices') };
+  const options = scopes.map((s) => ({ value: s.value, group: group[s.type], label: s.type === 'agent' ? s.name : s.name + ' · ' + count(s.devices) }));
+  const declined = approving && scope ? scope.devices.filter((d) => d.status === 'excluded') : [];
+  const confirm = async () => {
+    if (!scope) return;
+    setBusy(true); setError('');
+    try {
+      const r = await api.approvePatch(patch.id, { scope_type: scope.type, scope_id: scope.id, decision });
+      toast.success(approving ? t('patches.approved') : t('patches.declined'), tn('bulk.devices', Number(r?.devices) || 0));
+      window.dataBus.emit('patches'); onClose();
+    } catch (e) { setError(e.message); setBusy(false); }
+  };
+  const patchName = patch.title || patch.identifier;
+  return (
+    <Modal open onClose={busy ? () => {} : onClose}>
+      <div role="dialog" aria-label={patchName} className="p-5 space-y-4">
+        <div>
+          <div className="text-[15px] font-semibold text-ink break-words">{t(approving ? 'patches.decide.approveTitle' : 'patches.decide.declineTitle', { name: patchName })}</div>
+          {approving && patch.classification === 'upgrade' && <div className="text-[13px] text-muted mt-1 leading-relaxed">{t('patches.decide.upgradeNote')}</div>}
+        </div>
+        {q.loading ? <Skeleton className="h-16 w-full" />
+          : q.error ? <div role="alert" className="text-[12.5px] text-bad">{q.error.message}</div>
+            : !scopes.length ? <p className="text-[12.5px] text-muted">{t('patches.decide.nothing')}</p>
+              : (<>
+                <Field label={t('patches.decide.scope')}>
+                  <Combobox value={value} onChange={setValue} placeholder={t('patches.decide.choose')} options={options} />
+                </Field>
+                {scope && (
+                  <div data-decision-scope={scope.value} className="rounded-xl border border-line bg-elevated/50 p-3 space-y-1.5 text-[12.5px]">
+                    <div className="font-semibold text-ink">{count(scope.devices)}</div>
+                    <div className="text-muted break-words">{scope.devices.length ? hostnames(scope.devices) : t('patches.decide.nothing')}</div>
+                    {declined.length > 0 && <div className="text-warn">{t('patches.decide.wasDeclined', { list: hostnames(declined) })}</div>}
+                    {scope.type !== 'agent' && <div className="text-faint">{t('patches.decide.later')}</div>}
+                  </div>
+                )}
+              </>)}
+        {error && <div role="alert" className="rounded-xl border border-bad/30 bg-badsoft p-3 text-[12.5px] text-bad">{error}</div>}
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose} disabled={busy}>{t('action.cancel')}</Button>
+          <Button variant={approving ? 'primary' : 'danger'} icon={approving ? 'approve' : 'reject'} loading={busy} disabled={!scope} onClick={confirm}>
+            {scope?.devices.length ? t(approving ? 'patches.decide.approveFor' : 'patches.decide.declineFor', { devices: count(scope.devices) }) : t(approving ? 'action.approve' : 'patches.decline')}
+          </Button>
+        </div>
+      </div>
+    </Modal>
   );
 }
 

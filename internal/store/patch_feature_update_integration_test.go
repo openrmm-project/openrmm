@@ -112,6 +112,40 @@ func TestFeatureUpdateDeclinedForTheDeviceIsNotClaimedIntegration(t *testing.T) 
 	}
 }
 
+// Between the report that says an update is a feature update and the next
+// scheduler run, a device a policy approved while it was still "other" keeps
+// that status. A person's approval reaches it, so it is listed and counted.
+func TestFeatureUpdateApprovalCountsAnAutomaticallyApprovedDeviceIntegration(t *testing.T) {
+	f := newPatchApprovalFixture(t)
+	older, current := f.agent(t, "older", f.siteA), f.agent(t, "current", f.siteA)
+	item := protocol.PatchItem{Identifier: "KB5050002", Title: "Windows 11, version 25H2", Classification: protocol.PatchOther}
+	f.reportWindowsAs(t, older, false, item)
+	if n, err := f.st.AutoApproveForAgent(f.ctx, older, &models.PatchPolicy{AutoApprove: []string{models.PatchClassOther}}); err != nil || n != 1 {
+		t.Fatalf("auto-approve = %d, %v; want 1", n, err)
+	}
+	item.Classification = protocol.PatchUpgrade
+	f.reportWindows(t, current, item)
+	wantStatus(t, f, older, item.Identifier, models.PatchStatusApproved)
+
+	listed := func(want string) {
+		t.Helper()
+		rows, err := f.st.PatchDevices(f.ctx, "", f.patchID(t, item.Identifier))
+		if err != nil || len(rows) != 2 {
+			t.Fatalf("devices = %+v, %v; want 2", rows, err)
+		}
+		for _, r := range rows {
+			if r.Status != want {
+				t.Errorf("%s is listed as %s, want %s", r.Hostname, r.Status, want)
+			}
+		}
+	}
+	listed(models.PatchStatusMissing)
+	if n := f.decide(t, item.Identifier, "site", f.siteA, "approve"); n != 2 {
+		t.Fatalf("the approval changed %d devices, want 2", n)
+	}
+	listed(models.PatchStatusApproved)
+}
+
 // Once an agent reports an update as a feature update, an older agent, which
 // reports every feature update as "other", does not change the catalog back.
 // Any other report still replaces it, so a wrong classification does not last.

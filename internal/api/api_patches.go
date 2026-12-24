@@ -174,18 +174,45 @@ func (s *Server) listPatchCatalog(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"patches": rows})
+	writeJSON(w, http.StatusOK, map[string]any{"patches": rows, "decide_fleet": s.decidesForFleet(r)})
 }
 
-func (s *Server) approvePatch(w http.ResponseWriter, r *http.Request) {
+// decidesForFleet reports whether the caller may approve or decline a patch for
+// the whole fleet. A restricted principal decides within its own scopes.
+func (s *Server) decidesForFleet(r *http.Request) bool { return s.scopeUserID(r) == "" }
+
+// requirePatch writes the error and returns false when the caller cannot see
+// the patch.
+func (s *Server) requirePatch(w http.ResponseWriter, r *http.Request, patchID string) bool {
+	visible, err := s.store.PatchAllowedForUser(r.Context(), s.scopeUserID(r), patchID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return false
+	}
+	if !visible {
+		writeErr(w, http.StatusForbidden, "patch is outside your access scope")
+	}
+	return visible
+}
+
+// listPatchDevices lists the in-scope devices that have a patch, with the
+// client and site of each, so the console can show whom a decision reaches.
+func (s *Server) listPatchDevices(w http.ResponseWriter, r *http.Request) {
 	patchID := chi.URLParam(r, "id")
-	patchVisible, err := s.store.PatchAllowedForUser(r.Context(), s.scopeUserID(r), patchID)
+	if !s.requirePatch(w, r, patchID) {
+		return
+	}
+	rows, err := s.store.PatchDevices(r.Context(), s.scopeUserID(r), patchID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if !patchVisible {
-		writeErr(w, http.StatusForbidden, "patch is outside your access scope")
+	writeJSON(w, http.StatusOK, map[string]any{"devices": rows, "decide_fleet": s.decidesForFleet(r)})
+}
+
+func (s *Server) approvePatch(w http.ResponseWriter, r *http.Request) {
+	patchID := chi.URLParam(r, "id")
+	if !s.requirePatch(w, r, patchID) {
 		return
 	}
 	var in struct {
@@ -204,7 +231,7 @@ func (s *Server) approvePatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A restricted principal may not approve fleet-wide.
-	if s.scopeUserID(r) != "" && in.ScopeType == "" {
+	if in.ScopeType == "" && !s.decidesForFleet(r) {
 		writeErr(w, http.StatusForbidden, "scoped users must approve within a client/site/device")
 		return
 	}
@@ -225,10 +252,30 @@ func (s *Server) approvePatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	_ = s.store.AddAudit(r.Context(), actorOf(r), "patch."+in.Decision, patchID, nil)
+	_ = s.store.AddAudit(r.Context(), actorOf(r), "patch."+in.Decision, patchID, s.patchDecisionAuditDetail(r, in.ScopeType, in.ScopeID, changed))
 	// devices is how many changed state now; devices that report the patch
 	// later take the decision when they do.
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "devices": changed})
+}
+
+// patchDecisionAuditDetail records whom an approval or decline was for, by name,
+// and how many devices it changed.
+func (s *Server) patchDecisionAuditDetail(r *http.Request, scopeType, scopeID string, changed int) []byte {
+	detail := map[string]any{"scope": scopeType, "devices": changed}
+	switch scopeType {
+	case "":
+		detail["scope"] = "global"
+	case models.ScopeAgent:
+		if a, err := s.store.GetAgent(r.Context(), scopeID); err == nil && a != nil {
+			detail["name"] = a.Hostname
+		}
+	default:
+		if name, err := s.store.ScopeName(r.Context(), scopeType, scopeID); err == nil {
+			detail["name"] = name
+		}
+	}
+	b, _ := json.Marshal(detail)
+	return b
 }
 
 func (s *Server) reportCompliance(w http.ResponseWriter, r *http.Request) {

@@ -330,6 +330,7 @@
   'remote.alreadyConnectedTo': '{who} ({host})。',
   'remote.ready': 'リモートセッションの準備ができました',
   'remote.openedTab': '{provider} を新しいタブで開きました',
+  'remote.popupBlocked': 'ブラウザが新しいタブをブロックしました。このサイトのポップアップを許可して、もう一度お試しください。',
   "remote.openedByHostname": "ホスト名 {host} で MeshCentral を開きました。別のコンピューターが表示された場合は、このデバイスのノードをリンクしてください。",
   'remote.failed': 'リモート接続に失敗しました',
   'remote.enterId': 'このデバイスの {label} を入力してください:',

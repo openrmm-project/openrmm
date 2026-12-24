@@ -330,6 +330,7 @@
   'remote.alreadyConnectedTo': '{who} a {host}.',
   'remote.ready': 'Sesión remota lista',
   'remote.openedTab': '{provider} abierto en una pestaña nueva',
+  'remote.popupBlocked': 'El navegador bloqueó la pestaña nueva. Permite las ventanas emergentes de este sitio e inténtalo de nuevo.',
   "remote.openedByHostname": "MeshCentral se abrió por el nombre de host {host}. Si muestra otro equipo, vincule el nodo de este dispositivo.",
   'remote.failed': 'Error en el acceso remoto',
   'remote.enterId': 'Introduce el {label} de este dispositivo:',

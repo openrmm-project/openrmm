@@ -291,7 +291,21 @@ const api = {
     return next;
   },
   async me() { return GET('/api/me'); },
-  async logout() { try { await POST('/api/auth/logout'); } catch (e) {} finally { setSession(null); } },
+  // Forgotten here first: the server can be slow to answer, or unreachable, and
+  // a reload must not bring the session back meanwhile. keepalive lets the
+  // request finish when the tab is closed right after.
+  async logout() {
+    const token = session?.token;
+    setSession(null);
+    if (!token) return;
+    try {
+      for (let attempt = 1; attempt <= 5; attempt++) {
+        const res = await fetch(API_BASE + '/api/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + token }, keepalive: true });
+        if (res.status !== 429) return;
+        await sleep(1000 * attempt); // the API limiter, see request()
+      }
+    } catch (e) {}
+  },
   currentSession() { return session; },
   // Another tab signed this session out: forget it here too. A tab signed in
   // on its own, or as someone else, holds another token and is left alone.

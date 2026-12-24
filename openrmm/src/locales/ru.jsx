@@ -316,6 +316,7 @@
   'remote.alreadyConnectedTo': "{who} к {host}.",
   'remote.ready': "Удалённый сеанс готов",
   'remote.openedTab': "{provider} открыт в новой вкладке",
+  'remote.popupBlocked': "Браузер заблокировал новую вкладку. Разрешите всплывающие окна для этого сайта и повторите попытку.",
   "remote.openedByHostname": "MeshCentral открыт по имени хоста {host}. Если показан другой компьютер, привяжите узел этого устройства.",
   'remote.failed': "Сбой удалённого доступа",
   'remote.enterId': "Введите {label} для этого устройства:",

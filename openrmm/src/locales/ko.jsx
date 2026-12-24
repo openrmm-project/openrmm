@@ -316,6 +316,7 @@
   'remote.alreadyConnectedTo': "{who} → {host}.",
   'remote.ready': "원격 세션 준비됨",
   'remote.openedTab': "새 탭에서 {provider} 열림",
+  'remote.popupBlocked': "브라우저가 새 탭을 차단했습니다. 이 사이트의 팝업을 허용한 후 다시 시도하세요.",
   "remote.openedByHostname": "호스트 이름 {host}(으)로 MeshCentral을 열었습니다. 다른 컴퓨터가 표시되면 이 장치의 노드를 연결하세요.",
   'remote.failed': "원격 연결 실패",
   'remote.enterId': "이 기기의 {label} 입력:",

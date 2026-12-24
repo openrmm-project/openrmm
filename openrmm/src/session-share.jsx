@@ -18,8 +18,9 @@ const tabNote = {
   drop(key) { try { globalThis.sessionStorage.removeItem(key); } catch (e) {} },
 };
 
-// scope   the API the session belongs to: two consoles can share an origin, and
-//         a token must not reach the other one's server.
+// scope   the API the session belongs to, so that a console using another server
+//         is not offered it. It keeps mistakes apart, not attackers: any script
+//         on the origin can open the channel (docs/13-security-rollout.md).
 // current () => this tab's { token, user }, or null.
 // onSignOut (token) => called when another tab signed that session out.
 function createSessionShare({ scope, current, onSignOut, Channel = globalThis.BroadcastChannel, wait = 500, settle = 300 }) {
@@ -27,7 +28,7 @@ function createSessionShare({ scope, current, onSignOut, Channel = globalThis.Br
   // No channel (an old browser, storage blocked): every tab signs in by itself.
   try { channel = new Channel('rmm-session:' + scope); } catch (e) {}
   const asking = new Map(); // question id -> what to do with an answer
-  const ended = new Set(); // sessions signed out while this tab was asking or checking one
+  const ended = new Set(); // sessions the other tabs signed out
 
   const receive = (message) => {
     if (!message || typeof message !== 'object') return;
@@ -67,6 +68,8 @@ function createSessionShare({ scope, current, onSignOut, Channel = globalThis.Br
         channel.postMessage({ type: 'ask', id });
       });
     },
+    // Whether another tab signed it out since this one opened.
+    hasEnded(token) { return ended.has(token); },
     // The server ends the session for every tab that shares it. Say so, instead
     // of leaving their screens open until the next request is refused.
     signedOut(token) { if (channel && token) channel.postMessage({ type: 'signed-out', token }); },

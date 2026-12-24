@@ -21,8 +21,7 @@ const GUEST_PAGE = /\/join\/?$/.test(location.pathname);
 // asks for a session nor hands one out.
 const sessionShare = GUEST_PAGE ? null : window.SessionShare.create({
   scope: api.API_BASE,
-  // A tab being signed out no longer hands its session to a new one.
-  current: () => (tabNote.get(SIGNED_OUT_KEY) ? null : api.currentSession()),
+  current: () => api.currentSession(),
   onSignOut: (token) => { if (api.dropSession(token)) tabNote.set(SIGNED_OUT_KEY, '1'); },
 });
 
@@ -88,7 +87,6 @@ function LoginScreen({ onAuthed, onForgot }) {
     setBusy(true); setErr(null);
     try {
       const res = await api.login(username.trim(), password, code.trim() || undefined);
-      sessionStorage.setItem(AUTH_KEY, JSON.stringify({ token: res.token, user: res.user, role: res.role, permissions: res.permissions || res.user?.permissions || [] }));
       onAuthed(res);
     } catch (e) {
       if (e.totpRequired) { setNeed2fa(true); setErr(t(code ? 'auth.err.badCode' : 'auth.err.needCode')); }
@@ -549,8 +547,9 @@ function Shell() {
 function ViewerTab(props) {
   const RV = window.RemoteViewer;
   uE(() => {
-    const leave = () => window.location.replace(window.__BASE_PATH__ || '/');
+    const leave = () => { tabNote.drop(VIEWER_KEY); window.location.replace(window.__BASE_PATH__ || '/'); };
     window.addEventListener('rmm-auth-expired', leave);
+    if (!api.currentSession()) leave(); // signed out while this tab was opening
     return () => window.removeEventListener('rmm-auth-expired', leave);
   }, []);
   return <RV {...props} />;
@@ -561,7 +560,7 @@ function ViewerTab(props) {
 // is never a login credential. accountLink: the page was opened from a password
 // reset or an e-mail confirmation.
 async function restoreConsoleAuth(transport, browser, authKey, share, accountLink = false) {
-  const { location, history, sessionStorage } = browser;
+  const { location, history } = browser;
   const hash = new URLSearchParams((location.hash || '').replace(/^#/, ''));
   const code = hash.get('sso_code');
   if (hash.has('sso_code') || hash.has('sso_token')) {
@@ -570,21 +569,26 @@ async function restoreConsoleAuth(transport, browser, authKey, share, accountLin
   if (code) {
     try {
       const res = await transport.exchangeSSO(code);
-      sessionStorage.setItem(authKey, JSON.stringify(res));
+      try { browser.sessionStorage.setItem(authKey, JSON.stringify(res)); } catch (e) { /* Blocked or full. */ }
       return res;
     } catch (e) { /* Preserve this tab's session after an unsolicited handoff. */ }
   }
+  let own = null;
   try {
-    const a = JSON.parse(sessionStorage.getItem(authKey) || 'null');
-    if (a?.token) return await transport.loginWithToken(a.token);
+    own = JSON.parse(browser.sessionStorage.getItem(authKey) || 'null');
+    if (own?.token) return await transport.loginWithToken(own.token);
   } catch (e) { /* No longer valid: another tab may hold one that is. */ }
   if (!share) return null;
   // Someone is signing in on this very tab: single sign-on came back without a
   // session, or an account link was followed. It must not end up as whoever is
   // signed in elsewhere, not even after a reload.
-  if (accountLink || ['sso_code', 'sso_token', 'sso_error'].some((key) => hash.has(key))) tabNote.set(SIGNED_OUT_KEY, '1');
+  if (accountLink || ['sso_code', 'sso_token', 'sso_error'].some((key) => hash.has(key))) {
+    tabNote.set(SIGNED_OUT_KEY, '1');
+    return null;
+  }
   if (tabNote.get(SIGNED_OUT_KEY)) return null;
-  for (const token of await share.ask(tabNote.get(TAB_USER_KEY))) {
+  for (const token of await share.ask(own?.user?.id || tabNote.get(TAB_USER_KEY))) {
+    if (share.hasEnded(token)) continue; // while the one before it was checked
     // The server decides: it is asked who this is before anything opens.
     try { return await transport.loginWithToken(token); } catch (e) { /* Try the next one. */ }
   }
@@ -653,13 +657,11 @@ function App() {
     if (auth.user?.id) tabNote.set(TAB_USER_KEY, auth.user.id);
   }, [auth]);
 
-  const logout = async () => {
+  // Every tab leaves at once: none of them waits for the server to answer.
+  const logout = () => {
     tabNote.set(SIGNED_OUT_KEY, '1');
-    setAuth(undefined);
-    // Before the server is asked: it can be slow or unreachable, and the other
-    // tabs must not stay open meanwhile.
     sessionShare?.signedOut(api.currentSession()?.token);
-    await api.logout();
+    api.logout();
     setAuth(null);
   };
 

@@ -1745,23 +1745,29 @@ async function runSharedSessionBrowserChecks(chrome) {
     sockets.push(socket);
     await new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
     let commandId = 0;
-    const evaluate = (expression) => new Promise((resolve) => {
+    const send = (method, params) => new Promise((resolve) => {
       const id = ++commandId;
       const answer = (raw) => {
         const message = JSON.parse(raw.toString());
         if (message.id !== id) return;
         socket.off('message', answer);
         // A page on its way out has no answer; the caller asks again.
-        resolve(message.result?.result?.value);
+        resolve(message.result);
       };
       socket.on('message', answer);
-      socket.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true, userGesture: true } }));
+      socket.send(JSON.stringify({ id, method, params }));
     });
+    const evaluate = async (expression) => (await send('Runtime.evaluate', { expression, returnByValue: true, userGesture: true }))?.result?.value;
     const shows = (text) => until(`${text} on ${address}`, () => evaluate(`document.body?.textContent.includes(${JSON.stringify(text)})`));
     const fill = (selector, value) => evaluate(`(() => { const input = document.querySelector(${JSON.stringify(selector)}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
     const submit = () => until('an enabled button', () => evaluate(`(() => { const button = document.querySelector('button[type="submit"]'); if (!button || button.disabled) return false; button.click(); return true; })()`));
     return {
       evaluate, shows,
+      // From its next load on, the page notes whether it ever showed a text.
+      async watchFor(text) {
+        await send('Page.enable');
+        await send('Page.addScriptToEvaluateOnNewDocument', { source: `new MutationObserver(() => { if (document.body?.textContent.includes(${JSON.stringify(text)})) window.wasShown = true; }).observe(document, { childList: true, subtree: true });` });
+      },
       signedOut: () => shows('Sign in to your instance'),
       signedIn: (name) => shows('Fleet health at a glance').then(() => shows(name)),
       async signIn(name) {
@@ -1832,6 +1838,7 @@ async function runSharedSessionBrowserChecks(chrome) {
     const verify = await open('/?verify-email=example-token');
     await ended.signedOut();
     await reset.shows('Choose a new password');
+    await until('the confirmation link', () => verify.evaluate(`document.readyState === 'complete' && location.search === ''`));
     for (const page of [refused, ended, reset, verify]) {
       assert.equal(await session(page), null);
       await page.reload();
@@ -1846,6 +1853,17 @@ async function runSharedSessionBrowserChecks(chrome) {
     await fourth.signedOut();
     await fourth.reload();
     await fourth.signedOut();
+
+    // Bob's ends in one tab: the same person's in another takes its place, and
+    // the sign-in page does not flash meanwhile.
+    await reset.signIn('bob');
+    const own = JSON.parse(await session(reset)).token;
+    tabSessions.delete(own);
+    await reset.watchFor('Sign in to your instance');
+    await reset.reload();
+    await reset.signedIn('bob');
+    assert.notEqual(JSON.parse(await session(reset)).token, own);
+    assert.equal(await reset.evaluate('!!window.wasShown'), false, 'no sign-in page while the session is restored');
 
     // The remote viewer in its own tab. Another site can open the console and
     // then change the address of that window: it must not start a session.
@@ -1871,18 +1889,38 @@ async function runSharedSessionBrowserChecks(chrome) {
     await click('Native — new tab');
     const viewer = await open('the viewer', await until('the viewer tab', async () => (await pages()).find((page) => !known.has(page.id))));
     await until('the remote session', () => remotes() > 0);
+    assert.equal(await fifth.evaluate(`sessionStorage.getItem('rmm-viewer-device')`), null, 'only the new tab may connect');
+    const connected = remotes();
     await viewer.reload();
-    assert.match(await viewer.evaluate('location.search'), /^\?dev=dev-1&/, 'the viewer can be reloaded');
+    await until('the viewer connecting again after a reload', () => remotes() > connected);
 
-    // The other tabs do not wait for a server that does not answer.
+    // A blocked pop-up is explained instead of doing nothing.
+    await fifth.evaluate(`window.realOpen = window.open; window.open = () => null; true`);
+    await click('Remote');
+    await click('Native — new tab');
+    await fifth.shows('The browser blocked the new tab.');
+    await fifth.evaluate('window.open = window.realOpen; true');
+
+    // No tab waits for a server that does not answer, nor comes back on a reload.
     tabLogoutHangs = true;
     await fifth.signOut();
+    await fifth.signedOut();
+    assert.equal(await session(fifth), null);
+    await fifth.reload();
+    await fifth.signedOut();
     await viewer.signedOut();
     assert.equal(await viewer.evaluate('location.search'), '');
     await second.signedOut();
     const during = await open('/');
     await during.signedOut();
     assert.equal(await session(during), null);
+
+    // A viewer whose session ended before it could listen does not keep trying.
+    const tried = remotes();
+    await during.evaluate(`sessionStorage.setItem('rmm-viewer-device', 'dev-1'); location.search = '?dev=dev-1&host=SMOKE-PC&os=linux'; true`);
+    await until('the viewer leaving', () => during.evaluate(`document.readyState === 'complete' && location.search === '' && sessionStorage.getItem('rmm-viewer-device') === null`));
+    await during.signedOut();
+    assert.ok(remotes() <= tried + 1);
   } finally {
     tabSessions = null;
     tabLogoutHangs = false;

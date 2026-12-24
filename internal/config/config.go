@@ -424,6 +424,11 @@ func Load() (*Config, error) {
 	if len(c.AdminToken) < 32 {
 		return nil, fmt.Errorf("RMM_ADMIN_TOKEN is too weak: use at least 32 characters (e.g. `openssl rand -hex 32`)")
 	}
+	// The value .env.example carries is long enough to pass the check above, and
+	// it is public: whoever knows it is an administrator of a server that kept it.
+	if strings.HasPrefix(strings.ToLower(c.AdminToken), "change-me") {
+		return nil, fmt.Errorf("RMM_ADMIN_TOKEN still has the public example value: replace it with a generated one (e.g. `openssl rand -hex 32`)")
+	}
 	if os.Getenv("RMM_REQUIRE_SETTINGS_ENCRYPTION_KEY") == "true" && len(c.SettingsEncryptionKey) < 32 {
 		return nil, fmt.Errorf("RMM_SETTINGS_ENCRYPTION_KEY is required and must contain at least 32 characters")
 	}

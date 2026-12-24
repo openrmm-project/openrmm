@@ -105,6 +105,16 @@ tag.
 
 ### Fixed
 
+- **The development stack starts with the commands in the README.** On a new
+  database the server could not sign in: `docker-compose.yml` used the restricted
+  `openrmm_app` role, which has no login until someone gives it one. It now
+  connects as the owner, as the production Compose file does, and uses the
+  restricted role when `APP_DB_PASSWORD` is set. The guides also give the agent
+  the `-lab-mode` it needs over `ws://`, and CI starts this stack.
+- **The server refuses the example `RMM_ADMIN_TOKEN`.** The value in
+  `.env.example` is public and long enough to pass the length check, so a server
+  that kept it accepted a token anyone can read. It now stops at startup and says
+  how to generate one. The development stack no longer has a default token.
 - **A remote session ends with the access it was opened with.** When a
   technician signs out, changes the password, or has the account disabled or
   deleted, the server closes their desktop, terminal and file-transfer sessions

@@ -43,6 +43,8 @@ import (
 // Per-IP rate limits (requests per minute).
 const (
 	authRateLimit = 10 // login / bootstrap — strict (anti brute-force)
+	// Signing out has its own: a busy network must not keep a session alive.
+	logoutRateLimit = 60
 
 	// MCP budgets. A single per-IP budget cannot survive an aggregating gateway:
 	// every consumer behind LiteLLM arrives from one address, and one proxied
@@ -254,13 +256,14 @@ func (s *Server) Router() http.Handler {
 		r.Handle("/mcp/*", mcpHandler)
 	})
 
+	r.With(s.rateLimit(logoutRateLimit), maxBody, s.authMiddleware).Post("/api/auth/logout", s.logout)
+
 	r.Route("/api", func(r chi.Router) {
 		r.Use(s.rateLimit(s.apiRateLimit())) // per-IP safety net (anti token-guessing)
 		r.Use(maxBody)                       // cap request body size (anti-DoS)
 		r.Use(s.authMiddleware)
 
 		// ---- account self-service (all authenticated principals) ----
-		r.Post("/auth/logout", s.logout)
 		r.Get("/me", s.me)
 		r.Post("/me/password", s.changePassword)
 		r.Post("/me/2fa/setup", s.setup2FA)

@@ -191,6 +191,12 @@ tag.
   search and CSV export and shows a button to restore all columns for that
   report. The selection is remembered across reloads
   ([#414](https://github.com/openrmm-project/openrmm/pull/414)).
+- **A script or check that prints a NUL character is recorded.** The database
+  does not accept that character, so the result was refused: the job stayed
+  "sent" after the script had finished, a check kept its previous state, and the
+  agent sent the same result again every 20 seconds. The character is now
+  removed on the server, and results still waiting on a device are recorded
+  after the update.
 
 ## [0.14.2] - 2026-12-16
 

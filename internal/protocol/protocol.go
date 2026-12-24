@@ -4,6 +4,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -233,6 +234,11 @@ type JobMsg struct {
 type JobCancelMsg struct {
 	JobID string `json:"job_id"`
 }
+
+// WithoutNUL removes NUL characters from what a script or check printed. They
+// carry no text, and PostgreSQL refuses a value that has one: the result was
+// never stored, and the agent sent it again for good.
+func WithoutNUL(s string) string { return strings.ReplaceAll(s, "\x00", "") }
 
 // JobResultMsg is returned by the agent after running a job.
 type JobResultMsg struct {

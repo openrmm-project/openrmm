@@ -99,7 +99,9 @@ test('a policy can be assigned to a department from the drawer', async () => {
   assert.match(detail, /api\.createAssignment\(policy\.id, \{ scope_type: type, scope_id: id \|\| '', os: addOs, role: addRole \}\)/);
   assert.match(detail, /if \(a\.scope_type === 'group'\) \{ const g = groups\.find\(\(x\) => x\.id === a\.scope_id\); return g && groupLabel\(g\); \}/,
     'a department assignment must read by name, not id');
-  assert.match(detail, /t\('pol\.groupInSite', \{ name: g\.name, site: site\.name \}\)/,
+  assert.match(detail, /const groupLabel = \(g\) => departmentLabel\(g, sites\);/);
+  const shared = await readFile(path.join(root, 'src/screens-rmm.jsx'), 'utf8');
+  assert.match(shared, /t\('pol\.groupInSite', \{ name: group\.name, site: site\.name \}\)/,
     'departments of the same name on two sites must be told apart');
 
   // tEnum('pol.scope', a.scope_type) builds the key at run time, so the static

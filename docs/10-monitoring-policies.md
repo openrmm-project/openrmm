@@ -363,11 +363,25 @@ policy; they are not an access boundary. Keep a secret for one kind of device
 in the client, site, department or device scope of those devices rather than
 in a global value, and correct the role of devices whose policies matter.
 
-**Exceptions** leave chosen devices out of a policy whichever assignment
-reaches them (`GET/POST /api/policies/{id}/exclusions`,
-`DELETE /api/policies/{id}/exclusions/{agentID}`, `policies.manage`, audited as
-`policy.exclude` / `policy.include`). The Exceptions tab of the policy drawer
-lists them; patch policies have the same in their form.
+**Exceptions** leave a client, a site, a department or a device out of a policy
+(`GET/POST /api/policies/{id}/exclusions`,
+`DELETE /api/policies/{id}/exclusions/{scopeType}/{scopeID}`, `policies.manage`,
+audited as `policy.exclude` / `policy.include`). The Exceptions tab of the
+policy drawer lists them with their kind and how many devices each leaves out;
+patch policies have the same in their form.
+
+- An exception always wins, even over an assignment to a narrower scope. With
+  Site A left out, an assignment to one device of Site A does not reach it.
+- An exception for a client, site or department covers every device in it. A
+  device that joins later is left out too. A device that moves elsewhere is no
+  longer covered.
+- Adding or removing an exception takes the same rights over its scope as an
+  assignment. The list shows only what the reader may see.
+- Deleting a client, site, department or device removes its exceptions. The
+  devices of a deleted client or department stay enrolled without it, so a
+  policy that still reaches them, for example one assigned to every device,
+  applies to them from then on. Move the devices or change the policy first if
+  that is not wanted.
 
 Every query that decides what reaches a device — effective tasks and checks,
 the check scheduler, "run now", check coverage, the governing server rule, the
@@ -419,8 +433,8 @@ with the policy name and the number of tasks and checks approved.
 ### Policies proposed by AI Chat and MCP
 
 `propose_policy` creates a policy **in one piece**: its name, where it applies
-(clients, sites, departments or devices), and the tasks and checks or server
-alert rules it carries, with the same fields and validation as `propose_task`
+and what it leaves out (clients, sites, departments or devices), and the tasks
+and checks or server alert rules it carries, with the same fields and validation as `propose_task`
 and `propose_check` (at most 25 of each). All of it is written in one
 transaction, **switched off** and attributed (`proposed_by`), and a refusal
 anywhere in the request writes nothing. The database refuses to switch on an

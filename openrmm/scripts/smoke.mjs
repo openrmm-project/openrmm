@@ -104,6 +104,24 @@ const policyExclusions = [];
 // The assistant's patch policy, as its searchable pickers change it.
 const patchAssignments = [{ id: 'pasg-1', policy_id: 'patch-ai', scope_type: 'agent', scope_id: 'dev-1', os: '', role: '' }];
 const patchExclusions = [];
+// smokeException answers for the exclusions of a policy as the server does: a
+// device or a department is left out, and put back by its type and id.
+const exceptionNames = { 'agent:dev-1': 'SMOKE-PC', 'group:dept-ops': 'Operations' };
+const smokeException = (list, method, pathname, payload) => {
+  if (method === 'POST') {
+    const name = exceptionNames[payload?.scope_type + ':' + payload?.scope_id];
+    if (!name) return [404, { error: 'no such ' + payload?.scope_type }];
+    list.push({ ...(payload.scope_type === 'agent' ? { agent_id: payload.scope_id, hostname: name } : {}), scope_type: payload.scope_type, scope_id: payload.scope_id, name, created_by: 'user-1', created_at: '2026-11-12T00:00:00Z' });
+    return [201, { exclusions: list }];
+  }
+  if (method === 'DELETE') {
+    const [type, id] = pathname.split('/').slice(-2);
+    const i = list.findIndex((e) => e.scope_type === type && e.scope_id === id);
+    if (i < 0) return [404, { error: 'the policy has no such exception' }];
+    list.splice(i, 1);
+  }
+  return [200, { exclusions: list }];
+};
 let patchPolicyDeleted = false;
 // Alerts > Silences & maintenance: one window of each state the dialog shows.
 const hourFromNow = (h) => new Date(Date.now() + h * 3600 * 1000).toISOString();
@@ -284,13 +302,8 @@ const server = createServer(async (req, res) => {
         smokeRole.role_override = payload.role;
         return json(res, 200, smokeDevice());
       }
-      if (pathname === '/api/policies/pol-ai/exclusions') {
-        if (req.method === 'POST') policyExclusions.push({ agent_id: payload.agent_id, hostname: 'SMOKE-PC', created_by: user.id, created_at: '2026-11-12T00:00:00Z' });
-        return json(res, req.method === 'POST' ? 201 : 200, { exclusions: policyExclusions });
-      }
-      if (pathname === '/api/policies/pol-ai/exclusions/dev-1' && req.method === 'DELETE') {
-        policyExclusions.splice(policyExclusions.findIndex((e) => e.agent_id === 'dev-1'), 1);
-        return json(res, 200, { exclusions: policyExclusions });
+      if (pathname === '/api/policies/pol-ai/exclusions' || pathname.startsWith('/api/policies/pol-ai/exclusions/')) {
+        return json(res, ...smokeException(policyExclusions, req.method, pathname, payload));
       }
       if (pathname === '/api/devices/dev-1/run-script' && req.method === 'POST') return json(res, 201, { id: 'variable-job-e2e', status: 'awaiting_approval', requires_approval: true });
       if (pathname === '/api/checks') {
@@ -350,15 +363,8 @@ const server = createServer(async (req, res) => {
         if (req.method === 'POST') { const item = { id: 'pasg-' + (patchAssignments.length + 1), policy_id: 'patch-ai', ...payload }; patchAssignments.push(item); return json(res, 201, item); }
         return json(res, 200, { assignments: patchAssignments });
       }
-      if (pathname === '/api/patch-policies/patch-ai/exclusions') {
-        if (req.method === 'POST') { if (payload?.agent_id !== 'dev-1') return json(res, 404, { error: 'no such device' }); patchExclusions.push({ agent_id: 'dev-1', hostname: 'SMOKE-PC' }); }
-        return json(res, req.method === 'POST' ? 201 : 200, { exclusions: patchExclusions });
-      }
-      if (pathname === '/api/patch-policies/patch-ai/exclusions/dev-1' && req.method === 'DELETE') {
-        const i = patchExclusions.findIndex((e) => e.agent_id === 'dev-1');
-        if (i < 0) return json(res, 404, { error: 'the device is not excluded from this policy' });
-        patchExclusions.splice(i, 1);
-        return json(res, 200, { exclusions: patchExclusions });
+      if (pathname === '/api/patch-policies/patch-ai/exclusions' || pathname.startsWith('/api/patch-policies/patch-ai/exclusions/')) {
+        return json(res, ...smokeException(patchExclusions, req.method, pathname, payload));
       }
       if (pathname.startsWith('/api/patch-policies/assignments/') && req.method === 'DELETE') {
         const i = patchAssignments.findIndex((a) => a.id === pathname.split('/').pop());
@@ -1026,14 +1032,18 @@ async function policyTargetingBrowserFlow() {
   choose(await wait(() => document.querySelector('select[aria-label="Device role"]')), 'server');
   (await wait(() => button('Assign') && !button('Assign').disabled && button('Assign'))).click();
   await wait(() => [...document.querySelectorAll('span.flex-1')].some((name) => name.textContent === 'Every deviceWindowsServer'));
-  // Exceptions: leave SMOKE-PC out, then put it back.
+  // Exceptions: leave SMOKE-PC out, then a department, each shown with its
+  // kind, and put them back.
   (await wait(() => [...document.querySelectorAll('button')].find((el) => el.textContent.trim().startsWith('Exceptions')))).click();
-  await wait(() => document.body.textContent.includes('No device is left out.'));
-  (await wait(() => button('Leave out a device…'))).click();
-  (await wait(() => [...document.querySelectorAll('button')].find((el) => el.textContent.trim() === 'SMOKE-PC' && el.closest('.max-h-60')))).click();
-  (await wait(() => button('Leave out') && !button('Leave out').disabled && button('Leave out'))).click();
-  (await wait(() => document.querySelector('button[aria-label="Put back in the policy"]'))).click();
-  await wait(() => document.body.textContent.includes('No device is left out.'));
+  await wait(() => document.body.textContent.includes('Nothing is left out.'));
+  for (const [option, kind] of [['SMOKE-PC', 'agent'], ['Operations (Primary)', 'department']]) {
+    (await wait(() => button('Add an exception…'))).click();
+    (await wait(() => [...document.querySelectorAll('button')].find((el) => el.textContent.trim() === option && el.closest('.max-h-60')))).click();
+    (await wait(() => button('Leave out') && !button('Leave out').disabled && button('Leave out'))).click();
+    await wait(() => [...document.querySelectorAll('span.flex-1')].some((el) => el.textContent.startsWith(kind + option)));
+    (await wait(() => document.querySelector('button[aria-label="Put back in the policy"]'))).click();
+    await wait(() => document.body.textContent.includes('Nothing is left out.'));
+  }
   document.documentElement.dataset.policyTargetingE2e = 'passed';
   return true;
 }
@@ -1251,8 +1261,8 @@ async function patchPolicyPickersBrowserFlow() {
   (await wait(() => [...document.querySelectorAll('.max-h-60 button')].find((el) => el.textContent.trim().startsWith('Every device')))).click();
   (await wait(() => button('Add') && !button('Add').disabled && button('Add'))).click();
   await wait(() => [...document.querySelectorAll('span.flex-1')].some((el) => el.textContent === 'Every device'));
-  // Exceptions: search the devices and leave one out.
-  (await wait(() => button('Leave out a device…'))).click();
+  // Exceptions: search what can be left out and leave a device out.
+  (await wait(() => button('Add an exception…'))).click();
   type(await wait(pickerSearch), 'smoke');
   await wait(() => options().join('|') === 'SMOKE-PC');
   (await wait(() => [...document.querySelectorAll('.max-h-60 button')].find((el) => el.textContent.trim() === 'SMOKE-PC'))).click();
@@ -1830,8 +1840,10 @@ try {
     assertBrowser(targetingFlow, /data-policy-targeting-e2e="passed"/);
     assert.deepEqual(apiRequests.filter((r) => r.method === 'PUT' && r.pathname === '/api/devices/dev-1/role').map((r) => r.payload), [{ role: 'server' }, { role: '' }]);
     assert.deepEqual(apiRequests.find((r) => r.method === 'POST' && r.pathname === '/api/policies/pol-ai/assignments')?.payload, { scope_type: 'global', scope_id: '', os: 'windows', role: 'server' });
-    assert.deepEqual(apiRequests.find((r) => r.method === 'POST' && r.pathname === '/api/policies/pol-ai/exclusions')?.payload, { agent_id: 'dev-1' });
-    assert.ok(apiRequests.some((r) => r.method === 'DELETE' && r.pathname === '/api/policies/pol-ai/exclusions/dev-1'), 'the device was put back');
+    assert.deepEqual(apiRequests.filter((r) => r.method === 'POST' && r.pathname === '/api/policies/pol-ai/exclusions').map((r) => r.payload),
+      [{ scope_type: 'agent', scope_id: 'dev-1' }, { scope_type: 'group', scope_id: 'dept-ops' }]);
+    assert.deepEqual(apiRequests.filter((r) => r.method === 'DELETE' && r.pathname.startsWith('/api/policies/pol-ai/exclusions/')).map((r) => r.pathname),
+      ['/api/policies/pol-ai/exclusions/agent/dev-1', '/api/policies/pol-ai/exclusions/group/dept-ops'], 'the device and the department were put back');
     assert.equal(policyExclusions.length, 0);
     patchScanScenario = true;
     const patchScanStart = apiRequests.length;
@@ -1847,8 +1859,8 @@ try {
     assertBrowser(patchPickersFlow, /data-patch-pickers-e2e="passed"/);
     assert.deepEqual(apiRequests.find((r) => r.method === 'POST' && r.pathname === '/api/patch-policies/patch-ai/assignments')?.payload,
       { scope_type: 'global', scope_id: '', os: '', role: '' }, 'the scope found by search was assigned');
-    assert.deepEqual(apiRequests.find((r) => r.method === 'POST' && r.pathname === '/api/patch-policies/patch-ai/exclusions')?.payload, { agent_id: 'dev-1' });
-    assert.ok(apiRequests.some((r) => r.method === 'DELETE' && r.pathname === '/api/patch-policies/patch-ai/exclusions/dev-1'), 'the device was put back in the patch policy');
+    assert.deepEqual(apiRequests.find((r) => r.method === 'POST' && r.pathname === '/api/patch-policies/patch-ai/exclusions')?.payload, { scope_type: 'agent', scope_id: 'dev-1' });
+    assert.ok(apiRequests.some((r) => r.method === 'DELETE' && r.pathname === '/api/patch-policies/patch-ai/exclusions/agent/dev-1'), 'the device was put back in the patch policy');
     assert.ok(apiRequests.some((r) => r.method === 'DELETE' && r.pathname === '/api/patch-policies/assignments/pasg-2'), 'the assignment was removed');
     assert.equal(patchExclusions.length, 0);
     assert.deepEqual(patchAssignments.map((a) => a.id), ['pasg-1'], 'only the removed assignment is gone');

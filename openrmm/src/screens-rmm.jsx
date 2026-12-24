@@ -829,8 +829,9 @@ function editValue(v) {
 }
 
 // editDiff lists what a proposal changes between the object now and after:
-// the fields that differ, and the attachments, assignments and exclusions it
-// adds or removes.
+// the fields that differ, and the attachments, assignments and exceptions it
+// adds or removes. Exceptions arrive as device ids and as other scopes; the
+// diff holds them as one list of scopes.
 function editDiff(current, proposed) {
   const fields = [];
   const keys = new Set([...Object.keys(current?.fields || {}), ...Object.keys(proposed?.fields || {})]);
@@ -843,11 +844,12 @@ function editDiff(current, proposed) {
     return { added: (b || []).filter((x) => !was.has(key(x))), removed: (a || []).filter((x) => !now.has(key(x))) };
   };
   const asg = (x) => [x.scope_type, x.scope_id || '', x.os || '', x.role || ''].join('|');
+  const exceptions = (v) => [...(v?.exclusions || []).map((id) => ({ scope_type: 'agent', scope_id: id })), ...(v?.excluded_scopes || [])];
   return {
     fields,
     attachments: listDiff(current?.attachments, proposed?.attachments, (x) => x),
     assignments: listDiff(current?.assignments, proposed?.assignments, asg),
-    exclusions: listDiff(current?.exclusions, proposed?.exclusions, (x) => x),
+    exclusions: listDiff(exceptions(current), exceptions(proposed), asg),
   };
 }
 
@@ -914,8 +916,8 @@ function EditProposalReview({ id, onClose }) {
           {changeList(t('edits.attachRemoved'), diff.attachments.removed, label)}
           {changeList(t('edits.assignAdded'), diff.assignments.added, asgLabel)}
           {changeList(t('edits.assignRemoved'), diff.assignments.removed, asgLabel)}
-          {changeList(t('edits.excluded'), diff.exclusions.added, (x) => label('agent:' + x))}
-          {changeList(t('edits.included'), diff.exclusions.removed, (x) => label('agent:' + x))}
+          {changeList(t('edits.excluded'), diff.exclusions.added, asgLabel)}
+          {changeList(t('edits.included'), diff.exclusions.removed, asgLabel)}
         </>}
       </div>
       <div className="px-5 py-3.5 border-t border-line flex items-center gap-2">
@@ -1017,6 +1019,47 @@ function TargetChips({ os, role }) {
     <span className="inline-flex flex-wrap gap-1">
       {os && <span className="rounded-md border border-line2 px-1.5 py-0.5 text-[10.5px] text-muted">{t('target.os.' + os)}</span>}
       {role && <span className="rounded-md border border-line2 px-1.5 py-0.5 text-[10.5px] text-muted">{t('target.role.' + role)}</span>}
+    </span>
+  );
+}
+
+// ScopeBadge says what a policy's assignment or exception names: a client, a
+// site, a department, a device or, for an assignment, every device.
+function ScopeBadge({ type }) {
+  const tone = type === 'agent' ? 'text-run bg-runsoft border-run/25' : type === 'group' ? 'text-ok bg-oksoft border-ok/25'
+    : type === 'site' ? 'text-warn bg-warnsoft border-warn/25' : 'text-brandhi bg-brandsoft border-brand/25';
+  return <span className={cx('inline-flex items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[10.5px] font-semibold uppercase shrink-0', tone)}>{tEnum('pol.scope', type)}</span>;
+}
+
+// departmentLabel names a department with its site: two sites may each have
+// one of the same name.
+function departmentLabel(group, sites) {
+  const site = (sites || []).find((s) => s.id === group.site_id);
+  return site ? t('pol.groupInSite', { name: group.name, site: site.name }) : group.name;
+}
+
+// exceptionDevices counts the devices a client, site or department exception
+// leaves out now, from the lists the screen already loaded. It is null for a
+// device, and when those lists are not loaded or not visible to this user.
+function exceptionDevices(e, devMap, sites) {
+  const devices = Object.values(devMap || {});
+  if (e.scope_type === 'agent' || !devices.length) return null;
+  if (e.scope_type === 'group') return devices.filter((d) => d.group_id === e.scope_id).length;
+  if (e.scope_type === 'site') return devices.filter((d) => d.site_id === e.scope_id).length;
+  if (!sites?.length) return null;
+  const own = new Set(sites.filter((s) => s.client_id === e.scope_id).map((s) => s.id));
+  return devices.filter((d) => own.has(d.site_id)).length;
+}
+
+// ExceptionLabel is one thing a policy or patch policy leaves out: what it is,
+// its name and, when it is not a device, how many devices that is now.
+function ExceptionLabel({ exception, name, devMap, sites }) {
+  const n = exceptionDevices(exception, devMap, sites);
+  return (
+    <span className="flex-1 min-w-0 flex flex-wrap items-center gap-2 text-ink">
+      <ScopeBadge type={exception.scope_type} />
+      <span className="[overflow-wrap:anywhere]">{name || exception.name || exception.scope_id}</span>
+      {n != null && <span className="text-[11.5px] text-faint">{tn('bulk.devices', n)}</span>}
     </span>
   );
 }
@@ -1371,6 +1414,9 @@ window.ReviewRow = ReviewRow;
 window.TaskReview = TaskReview;
 window.TargetSelects = TargetSelects;
 window.TargetChips = TargetChips;
+window.ScopeBadge = ScopeBadge;
+window.ExceptionLabel = ExceptionLabel;
+window.departmentLabel = departmentLabel;
 window.DEVICE_ROLES = DEVICE_ROLES;
 window.CheckReview = CheckReview;
 window.CHECK_TYPES = CHECK_TYPES;

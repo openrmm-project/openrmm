@@ -428,6 +428,7 @@ func (s *Server) Router() http.Handler {
 		r.With(s.requirePermission(models.PermPoliciesView)).Get("/policies/{id}/exclusions", s.listPolicyExclusions)
 		r.With(s.requirePermission(models.PermPoliciesManage)).Post("/policies/{id}/exclusions", s.addPolicyExclusion)
 		r.With(s.requirePermission(models.PermPoliciesManage)).Delete("/policies/{id}/exclusions/{agentID}", s.removePolicyExclusion)
+		r.With(s.requirePermission(models.PermPoliciesManage)).Delete("/policies/{id}/exclusions/{scopeType}/{scopeID}", s.removePolicyExclusion)
 		r.With(s.requirePermission(models.PermPoliciesManage)).Post("/policies/{id}/activate", s.activatePolicy)
 		r.With(s.requirePermission(models.PermPoliciesManage)).Post("/policies/{id}/deactivate", s.deactivatePolicy)
 
@@ -473,6 +474,7 @@ func (s *Server) Router() http.Handler {
 		r.With(s.requirePermission(models.PermPatchPoliciesManage)).Get("/patch-policies/{id}/exclusions", s.listPatchPolicyExclusions)
 		r.With(s.requirePermission(models.PermPatchPoliciesManage)).Post("/patch-policies/{id}/exclusions", s.addPatchPolicyExclusion)
 		r.With(s.requirePermission(models.PermPatchPoliciesManage)).Delete("/patch-policies/{id}/exclusions/{agentID}", s.removePatchPolicyExclusion)
+		r.With(s.requirePermission(models.PermPatchPoliciesManage)).Delete("/patch-policies/{id}/exclusions/{scopeType}/{scopeID}", s.removePatchPolicyExclusion)
 		r.With(s.requirePermission(models.PermPatchPoliciesManage)).Post("/patch-policies/{id}/activate", s.activatePatchPolicy)
 
 		r.With(s.requirePermission(models.PermReportsView)).Get("/reports/software", s.reportSoftware)

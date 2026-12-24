@@ -467,7 +467,7 @@ func TestEditProposalsSafetyE2EIntegration(t *testing.T) {
 		patch    bool
 	}{{models.EditPolicy, policy.ID, false}, {models.EditPatchPolicy, patch.ID, true}} {
 		for _, id := range []string{inScope, outside} {
-			if err := f.store.AddExclusion(ctx, p.patch, p.id, id, "fixture"); err != nil {
+			if err := f.store.AddExclusion(ctx, p.patch, p.id, models.DeviceScope(id), "fixture"); err != nil {
 				t.Fatal(err)
 			}
 		}

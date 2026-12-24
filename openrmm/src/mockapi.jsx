@@ -598,10 +598,11 @@ const api = {
   listAssignments(policyId) { return GET('/api/policies/' + policyId + '/assignments'); },
   createAssignment(policyId, body) { return POST('/api/policies/' + policyId + '/assignments', body); },
   deleteAssignment(aid) { return DELETE('/api/policies/assignments/' + aid); },
-  // Exceptions: devices a policy leaves out whichever assignment reaches them.
+  // Exceptions: the clients, sites, departments and devices a policy leaves out
+  // whichever assignment reaches them. scope is { scope_type, scope_id }.
   listPolicyExclusions(id) { return GET('/api/policies/' + encodeURIComponent(id) + '/exclusions'); },
-  addPolicyExclusion(id, agentId) { return POST('/api/policies/' + encodeURIComponent(id) + '/exclusions', { agent_id: agentId }); },
-  removePolicyExclusion(id, agentId) { return DELETE('/api/policies/' + encodeURIComponent(id) + '/exclusions/' + encodeURIComponent(agentId)); },
+  addPolicyExclusion(id, scope) { return POST('/api/policies/' + encodeURIComponent(id) + '/exclusions', { scope_type: scope.scope_type, scope_id: scope.scope_id }); },
+  removePolicyExclusion(id, scope) { return DELETE('/api/policies/' + encodeURIComponent(id) + '/exclusions/' + encodeURIComponent(scope.scope_type) + '/' + encodeURIComponent(scope.scope_id)); },
   // Switching a policy on is reviewed: the review is sealed with a fingerprint,
   // and the activation is refused (409) if the policy changed after it was read.
   reviewPolicy(id) { return GET('/api/policies/' + encodeURIComponent(id) + '/review'); },
@@ -646,8 +647,8 @@ const api = {
   addPatchAssignment(id, b) { return POST('/api/patch-policies/' + id + '/assignments', b); },
   deletePatchAssignment(aid) { return DELETE('/api/patch-policies/assignments/' + aid); },
   listPatchPolicyExclusions(id) { return GET('/api/patch-policies/' + encodeURIComponent(id) + '/exclusions'); },
-  addPatchPolicyExclusion(id, agentId) { return POST('/api/patch-policies/' + encodeURIComponent(id) + '/exclusions', { agent_id: agentId }); },
-  removePatchPolicyExclusion(id, agentId) { return DELETE('/api/patch-policies/' + encodeURIComponent(id) + '/exclusions/' + encodeURIComponent(agentId)); },
+  addPatchPolicyExclusion(id, scope) { return POST('/api/patch-policies/' + encodeURIComponent(id) + '/exclusions', { scope_type: scope.scope_type, scope_id: scope.scope_id }); },
+  removePatchPolicyExclusion(id, scope) { return DELETE('/api/patch-policies/' + encodeURIComponent(id) + '/exclusions/' + encodeURIComponent(scope.scope_type) + '/' + encodeURIComponent(scope.scope_id)); },
   reviewPatchPolicy(id) { return GET('/api/patch-policies/' + encodeURIComponent(id) + '/review'); },
   activatePatchPolicy(id, fingerprint) { return POST('/api/patch-policies/' + encodeURIComponent(id) + '/activate', { fingerprint }); },
 

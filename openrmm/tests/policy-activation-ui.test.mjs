@@ -137,16 +137,19 @@ test('a pending patch policy cannot be switched on from its edit form', () => {
 });
 
 // What switching a policy on puts into effect includes how it is narrowed: the
-// OS and role filter of each assignment and the devices left out, by name
+// OS and role filter of each assignment and what is left out, by kind and name
 // (by id when the name is unknown). A review with no exception says nothing
 // about exceptions.
-test('both reviews show the assignment filters and the devices left out', async () => {
-  const left = [{ agent_id: 'd1', hostname: 'ALPHA-WS' }, { agent_id: 'd2', hostname: '' }];
-  const policyUI = harness(slice(rmm2, 'function PolicyActivation(', 'function PolicyCard('), 'PolicyActivation',
-    { policy: review.policy, scopeName: () => 'Acme', onClose() {} },
+test('both reviews show the assignment filters and what is left out', async () => {
+  const left = [{ scope_type: 'client', scope_id: 'c9', name: 'Globex' }, { scope_type: 'site', scope_id: 's9', name: 'Plant' }, { scope_type: 'group', scope_id: 'g9', name: 'Finance' },
+    { agent_id: 'd1', hostname: 'ALPHA-WS', scope_type: 'agent', scope_id: 'd1', name: 'ALPHA-WS' }, { agent_id: 'd2', scope_type: 'agent', scope_id: 'd2', name: '' }];
+  const shared = slice(rmm, 'function ScopeBadge(', '// TaskReview shows');
+  const text = (node) => (typeof node === 'string' ? node : (node?.children || []).flat(Infinity).map(text).filter(Boolean).join(' '));
+  const policyUI = harness(shared + slice(rmm2, 'function PolicyActivation(', 'function PolicyCard('), 'PolicyActivation',
+    { policy: review.policy, scopeName: (a) => (a.scope_id === 'c1' ? 'Acme' : undefined), devMap: {}, sites: [], onClose() {} },
     { reviewPolicy: { ...review, assignments: [{ id: 'a1', scope_type: 'client', scope_id: 'c1', os: 'windows', role: 'server' }], exclusions: left } });
   const patchPolicy = { id: 'pp1', name: 'AI weekend', enabled: false, pending: true, proposed_by: 'mcp:claude' };
-  const patchUI = harness(slice(patches, 'function PatchPolicyActivation(', 'function PolicyModal('), 'PatchPolicyActivation', { policy: patchPolicy, onClose() {} }, {
+  const patchUI = harness(shared + slice(patches, 'function exceptionName(', 'function PolicyModal('), 'PatchPolicyActivation', { policy: patchPolicy, onClose() {} }, {
     reviewPatchPolicy: { fingerprint: 'pfp', policy: { ...patchPolicy, auto_approve: [], window_days: [0], window_start_min: 0, window_end_min: 60, reboot: 'never', exclusions: [] },
       assignments: [{ id: 'x', scope_type: 'client', scope_id: 'c1', os: 'linux', role: 'workstation' }], exclusions: left },
   }, { clients: { clients: [{ id: 'c1', name: 'Acme' }] } });
@@ -156,7 +159,8 @@ test('both reviews show the assignment filters and the devices left out', async 
     assert.deepEqual(chips, [{ os, role }], 'the assignment carries its filters');
     const section = ui.find((n) => n.type === 'ReviewSection' && n.props.title === 'pol.reviewExclusions');
     assert.equal(section.length, 1, 'the exceptions have their own section');
-    assert.ok(JSON.stringify(section[0]).includes('ALPHA-WS, d2'), 'named by hostname, else by id');
+    const rows = section[0].children.flat(Infinity).flatMap((list) => list.children.flat(Infinity)).map(text);
+    assert.deepEqual(rows, ['pol.scope.client Globex', 'pol.scope.site Plant', 'pol.scope.group Finance', 'pol.scope.agent ALPHA-WS', 'pol.scope.agent d2'], 'each with its kind, by name, else by id');
   }
   const plain = harness(slice(rmm2, 'function PolicyActivation(', 'function PolicyCard('), 'PolicyActivation',
     { policy: review.policy, scopeName: () => 'Acme', onClose() {} }, { reviewPolicy: { ...review, exclusions: [] } });

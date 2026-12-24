@@ -63,12 +63,25 @@ type EditAssignment struct {
 
 // EditView is what an edit can see and change of an object: its editable
 // fields, where a check or task applies, and a policy's assignments and
-// exclusions. Its hash is what a proposal is bound to.
+// exceptions: the devices it leaves out by id in Exclusions, and the clients,
+// sites and departments in ExcludedScopes. Its hash is what a proposal is
+// bound to; the two lists are separate so that the hash of a policy that
+// leaves out only devices is the one it had before the other scopes.
 type EditView struct {
-	Fields      map[string]any   `json:"fields"`
-	Attachments []string         `json:"attachments,omitempty"`
-	Assignments []EditAssignment `json:"assignments,omitempty"`
-	Exclusions  []string         `json:"exclusions,omitempty"`
+	Fields         map[string]any   `json:"fields"`
+	Attachments    []string         `json:"attachments,omitempty"`
+	Assignments    []EditAssignment `json:"assignments,omitempty"`
+	Exclusions     []string         `json:"exclusions,omitempty"`
+	ExcludedScopes []ScopeRef       `json:"excluded_scopes,omitempty"`
+}
+
+// Exclude records an exception in the list its scope belongs to.
+func (v *EditView) Exclude(scope ScopeRef) {
+	if scope.ScopeType == ScopeAgent {
+		v.Exclusions = append(v.Exclusions, scope.ScopeID)
+	} else {
+		v.ExcludedScopes = append(v.ExcludedScopes, scope)
+	}
 }
 
 // Hash is the view's fingerprint: encoding/json writes map keys in order and
@@ -83,6 +96,7 @@ func (v EditView) Hash() string {
 func (v *EditView) Normalize() {
 	sort.Strings(v.Attachments)
 	sort.Strings(v.Exclusions)
+	sort.Slice(v.ExcludedScopes, func(i, j int) bool { return v.ExcludedScopes[i].String() < v.ExcludedScopes[j].String() })
 	sort.Slice(v.Assignments, func(i, j int) bool {
 		a, b := v.Assignments[i], v.Assignments[j]
 		if a.ID != b.ID {
@@ -127,7 +141,8 @@ func (a EditAssignment) Matches(other EditAssignment) bool {
 }
 
 // EditChanges is a proposal's content: the fields to set and the attachments,
-// assignments or exclusions to add or remove.
+// assignments or exceptions to add or remove. ExcludeDevices and
+// IncludeDevices are the device-only form of ExcludeScopes and IncludeScopes.
 type EditChanges struct {
 	Fields            map[string]json.RawMessage `json:"fields,omitempty"`
 	Attach            []Attachment               `json:"attach,omitempty"`
@@ -136,6 +151,29 @@ type EditChanges struct {
 	RemoveAssignments []EditAssignment           `json:"remove_assignments,omitempty"`
 	ExcludeDevices    []string                   `json:"exclude_devices,omitempty"`
 	IncludeDevices    []string                   `json:"include_devices,omitempty"`
+	ExcludeScopes     []ScopeRef                 `json:"exclude_scopes,omitempty"`
+	IncludeScopes     []ScopeRef                 `json:"include_scopes,omitempty"`
+}
+
+// Exclusions are the exceptions the proposal adds, devices included.
+func (c *EditChanges) Exclusions() []ScopeRef { return mergeScopes(c.ExcludeDevices, c.ExcludeScopes) }
+
+// Inclusions are the exceptions the proposal removes, devices included.
+func (c *EditChanges) Inclusions() []ScopeRef { return mergeScopes(c.IncludeDevices, c.IncludeScopes) }
+
+func mergeScopes(devices []string, scopes []ScopeRef) []ScopeRef {
+	var out []ScopeRef
+	for _, id := range devices {
+		if d := DeviceScope(id); !slices.Contains(out, d) {
+			out = append(out, d)
+		}
+	}
+	for _, s := range scopes {
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // EditableFields are the fields each kind's edit may set. Anything else (an
@@ -194,10 +232,11 @@ func ValidateEditChanges(kind string, c *EditChanges) error {
 	if !attachments && (len(c.Attach) > 0 || len(c.Detach) > 0) {
 		return fmt.Errorf("%s has no attachments", kind)
 	}
-	if !policies && (len(c.AddAssignments) > 0 || len(c.RemoveAssignments) > 0 || len(c.ExcludeDevices) > 0 || len(c.IncludeDevices) > 0) {
+	exclude, include := len(c.ExcludeDevices)+len(c.ExcludeScopes), len(c.IncludeDevices)+len(c.IncludeScopes)
+	if !policies && (len(c.AddAssignments) > 0 || len(c.RemoveAssignments) > 0 || exclude > 0 || include > 0) {
 		return fmt.Errorf("%s has no assignments or exclusions", kind)
 	}
-	for _, list := range []int{len(c.Attach), len(c.Detach), len(c.AddAssignments), len(c.RemoveAssignments), len(c.ExcludeDevices), len(c.IncludeDevices)} {
+	for _, list := range []int{len(c.Attach), len(c.Detach), len(c.AddAssignments), len(c.RemoveAssignments), exclude, include} {
 		if list > MaxEditListItems {
 			return fmt.Errorf("at most %d items per list", MaxEditListItems)
 		}
@@ -212,8 +251,13 @@ func ValidateEditChanges(kind string, c *EditChanges) error {
 			return errors.New("an assignment needs a scope_type (or, to remove one, its id)")
 		}
 	}
+	for _, e := range append(append([]ScopeRef{}, c.ExcludeScopes...), c.IncludeScopes...) {
+		if err := e.ValidateException(); err != nil {
+			return err
+		}
+	}
 	if len(c.Fields) == 0 && len(c.Attach) == 0 && len(c.Detach) == 0 && len(c.AddAssignments) == 0 &&
-		len(c.RemoveAssignments) == 0 && len(c.ExcludeDevices) == 0 && len(c.IncludeDevices) == 0 {
+		len(c.RemoveAssignments) == 0 && exclude == 0 && include == 0 {
 		return ErrEmptyEdit
 	}
 	return nil
@@ -252,18 +296,18 @@ func ProposedView(cur EditView, c *EditChanges) EditView {
 		}
 	}
 	out.Assignments = append(out.Assignments, c.AddAssignments...)
-	excluded := map[string]bool{}
-	for _, id := range cur.Exclusions {
-		excluded[id] = true
+	excluded := map[ScopeRef]bool{}
+	for _, e := range mergeScopes(cur.Exclusions, cur.ExcludedScopes) {
+		excluded[e] = true
 	}
-	for _, id := range c.IncludeDevices {
-		delete(excluded, id)
+	for _, e := range c.Inclusions() {
+		delete(excluded, e)
 	}
-	for _, id := range c.ExcludeDevices {
-		excluded[id] = true
+	for _, e := range c.Exclusions() {
+		excluded[e] = true
 	}
-	for id := range excluded {
-		out.Exclusions = append(out.Exclusions, id)
+	for e := range excluded {
+		out.Exclude(e)
 	}
 	out.Normalize()
 	return out

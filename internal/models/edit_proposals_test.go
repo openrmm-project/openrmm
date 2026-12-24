@@ -31,6 +31,8 @@ func TestValidateEditChangesKeepsProposalsToEditableFields(t *testing.T) {
 	}})
 	ok(EditPolicy, EditChanges{Fields: map[string]json.RawMessage{"enabled": raw(false)}, AddAssignments: []EditAssignment{{ScopeType: "global"}}})
 	ok(EditPatchPolicy, EditChanges{RemoveAssignments: []EditAssignment{{ID: "a1"}}, ExcludeDevices: []string{"d1"}})
+	ok(EditPolicy, EditChanges{ExcludeScopes: []ScopeRef{{ScopeType: "client", ScopeID: "c"}, {ScopeType: "site", ScopeID: "s"}, {ScopeType: "group", ScopeID: "g"}, {ScopeType: "agent", ScopeID: "d"}}})
+	ok(EditPatchPolicy, EditChanges{IncludeScopes: []ScopeRef{{ScopeType: "group", ScopeID: "g"}}})
 	bad(EditScript, EditChanges{Fields: map[string]json.RawMessage{"ai_release": raw(true)}}, "cannot be changed")
 	bad(EditCheck, EditChanges{Fields: map[string]json.RawMessage{"approved_by": raw("me")}}, "cannot be changed")
 	bad(EditTask, EditChanges{Fields: map[string]json.RawMessage{"proposed_by": raw("")}}, "cannot be changed")
@@ -45,6 +47,10 @@ func TestValidateEditChangesKeepsProposalsToEditableFields(t *testing.T) {
 	}
 	many := make([]string, MaxEditListItems+1)
 	bad(EditPolicy, EditChanges{ExcludeDevices: many}, "at most")
+	bad(EditPolicy, EditChanges{ExcludeDevices: many[:MaxEditListItems], ExcludeScopes: []ScopeRef{{ScopeType: "site", ScopeID: "s"}}}, "at most")
+	bad(EditTask, EditChanges{ExcludeScopes: []ScopeRef{{ScopeType: "site", ScopeID: "s"}}}, "no assignments")
+	bad(EditPolicy, EditChanges{ExcludeScopes: []ScopeRef{{ScopeType: "global", ScopeID: GlobalScopeID}}}, "client, site, group or agent")
+	bad(EditPatchPolicy, EditChanges{IncludeScopes: []ScopeRef{{ScopeType: "site"}}}, "scope_id")
 }
 
 func TestProposedViewAndHash(t *testing.T) {
@@ -103,3 +109,34 @@ func TestProposedViewAndHash(t *testing.T) {
 }
 
 func strptr(s string) *string { return &s }
+
+// Exceptions of every scope show in the proposed view; a device named through
+// exclude_scopes or include_scopes is the same exception as through the
+// device lists.
+func TestProposedViewExceptions(t *testing.T) {
+	cur := EditView{Fields: map[string]any{"name": "Servers"}, Exclusions: []string{"d1", "d2"},
+		ExcludedScopes: []ScopeRef{{ScopeType: "site", ScopeID: "s1"}, {ScopeType: "client", ScopeID: "c1"}}}
+	cur.Normalize()
+	if cur.ExcludedScopes[0].ScopeType != "client" {
+		t.Fatalf("not normalized: %+v", cur.ExcludedScopes)
+	}
+	c := &EditChanges{
+		ExcludeDevices: []string{"d3"}, IncludeDevices: []string{"d1"},
+		ExcludeScopes: []ScopeRef{{ScopeType: "group", ScopeID: "g1"}, {ScopeType: "agent", ScopeID: "d3"}, {ScopeType: "agent", ScopeID: "d4"}},
+		IncludeScopes: []ScopeRef{{ScopeType: "site", ScopeID: "s1"}, {ScopeType: "agent", ScopeID: "d2"}},
+	}
+	p := ProposedView(cur, c)
+	if strings.Join(p.Exclusions, ",") != "d3,d4" {
+		t.Errorf("devices left out = %v", p.Exclusions)
+	}
+	if len(p.ExcludedScopes) != 2 || p.ExcludedScopes[0].String() != "client:c1" || p.ExcludedScopes[1].String() != "group:g1" {
+		t.Errorf("scopes left out = %+v", p.ExcludedScopes)
+	}
+	if len(cur.Exclusions) != 2 || len(cur.ExcludedScopes) != 2 {
+		t.Error("ProposedView changed the current view")
+	}
+	// Applied one step per exception: d3, named twice, is one.
+	if got := c.Exclusions(); len(got) != 3 {
+		t.Errorf("exceptions to add = %+v", got)
+	}
+}

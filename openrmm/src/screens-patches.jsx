@@ -556,6 +556,13 @@ function PoliciesTab() {
   );
 }
 
+// exceptionName adds the site to a department's name; anything else reads by
+// the name the server sent.
+function exceptionName(e, groups, sites) {
+  const group = e.scope_type === 'group' && groups.find((g) => g.id === e.scope_id);
+  return group ? departmentLabel(group, sites) : e.name;
+}
+
 // PatchPolicyActivation switches a patch policy on after the person read what
 // it will approve, install and reboot, and where. Sealed like a policy review:
 // a change after it was opened makes the server refuse and the review reload.
@@ -564,6 +571,7 @@ function PatchPolicyActivation({ policy, onClose }) {
   const toast = useToast();
   const clientsQ = useQuery(['clients'], () => can('clients.view') ? api.listClients() : Promise.resolve({ clients: [] }), { invalidateOn: ['org'] });
   const sitesQ = useQuery(['sites'], () => can('clients.view') ? api.listSites() : Promise.resolve({ sites: [] }), { invalidateOn: ['org'] });
+  const groupsQ = useQuery(['groups'], () => can('clients.view') ? api.listGroups() : Promise.resolve({ groups: [] }), { invalidateOn: ['groups', 'org'] });
   const devMap = useDeviceMap();
   const [review, setReview] = useState(null);
   const [error, setError] = useState('');
@@ -584,7 +592,7 @@ function PatchPolicyActivation({ policy, onClose }) {
       else setError(e.message);
     } finally { setBusy(false); }
   };
-  const clients = clientsQ.data?.clients || [], sites = sitesQ.data?.sites || [];
+  const clients = clientsQ.data?.clients || [], sites = sitesQ.data?.sites || [], groups = groupsQ.data?.groups || [];
   const scopeLabel = (a) => {
     if (a.scope_type === 'global') return t('pol.globalName');
     if (a.scope_type === 'client') return t('patchpol.clientScope', { name: clients.find((c) => c.id === a.scope_id)?.name || a.scope_id });
@@ -605,7 +613,7 @@ function PatchPolicyActivation({ policy, onClose }) {
           </ReviewSection>
           {(review.exclusions || []).length > 0 && (
             <ReviewSection title={t('pol.reviewExclusions')}>
-              <p className="text-[12.5px] text-ink">{review.exclusions.map((e) => e.hostname || e.agent_id).join(', ')}</p>
+              <ul className="space-y-1">{review.exclusions.map((e) => <li key={e.scope_type + e.scope_id} className="text-[12.5px] flex"><ExceptionLabel exception={e} name={exceptionName(e, groups, sites)} devMap={devMap} sites={sites} /></li>)}</ul>
             </ReviewSection>
           )}
           <ReviewSection title={t('patchpol.reviewSettings')}>
@@ -706,6 +714,7 @@ function PolicyAssignments({ policyId }) {
   const q = useQuery(['patch-assign', policyId], () => api.listPatchAssignments(policyId), { invalidateOn: ['patch-assign'] });
   const clientsQ = useQuery(['clients'], () => can('clients.view') ? api.listClients() : Promise.resolve({ clients: [] }), { invalidateOn: ['org'] });
   const sitesQ = useQuery(['sites'], () => can('clients.view') ? api.listSites() : Promise.resolve({ sites: [] }), { invalidateOn: ['org'] });
+  const groupsQ = useQuery(['groups'], () => can('clients.view') ? api.listGroups() : Promise.resolve({ groups: [] }), { invalidateOn: ['groups', 'org'] });
   const [val, setVal] = useState('');
   const [os, setOs] = useState('');
   const [role, setRole] = useState('');
@@ -713,7 +722,7 @@ function PolicyAssignments({ policyId }) {
   const devMap = useDeviceMap();
   const exclQ = useQuery(['patch-excl', policyId], () => api.listPatchPolicyExclusions(policyId), { invalidateOn: ['patch-assign'] });
   const exclusions = exclQ.data?.exclusions || [];
-  const clients = clientsQ.data?.clients || [], sites = sitesQ.data?.sites || [];
+  const clients = clientsQ.data?.clients || [], sites = sitesQ.data?.sites || [], groups = groupsQ.data?.groups || [];
   const assigns = q.data?.assignments || [];
   const label = (a) => {
     if (a.scope_type === 'global') return t('pol.globalName');
@@ -723,24 +732,28 @@ function PolicyAssignments({ policyId }) {
     return a.scope_type + ': ' + a.scope_id;
   };
   // Searchable pickers: a fleet can have hundreds of clients, sites and devices.
-  const scopeOptions = [
-    { value: 'global:', label: t('pol.globalOption'), group: t('pol.group.global') },
+  const places = [
     ...clients.map((c) => ({ value: 'client:' + c.id, label: c.name, group: t('patchpol.clients') })),
     ...sites.map((s) => ({ value: 'site:' + s.id, label: s.name, group: t('patchpol.sites') })),
-    ...Object.values(devMap).map((d) => ({ value: 'agent:' + d.id, label: d.hostname, group: t('pol.group.agents') })),
   ];
-  const excludable = Object.values(devMap).filter((d) => !exclusions.some((e) => e.agent_id === d.id))
-    .map((d) => ({ value: d.id, label: d.hostname, group: t('pol.group.agents') }));
+  const devices = Object.values(devMap).map((d) => ({ value: 'agent:' + d.id, label: d.hostname, group: t('pol.group.agents') }));
+  const scopeOptions = [{ value: 'global:', label: t('pol.globalOption'), group: t('pol.group.global') }, ...places, ...devices];
+  // An exception can also be a department, which a patch policy is not
+  // assigned to. What is already left out is not offered again.
+  const leftOut = new Set(exclusions.map((e) => e.scope_type + ':' + e.scope_id));
+  const excludable = [...places, ...groups.map((g) => ({ value: 'group:' + g.id, label: departmentLabel(g, sites), group: t('pol.group.groups') })), ...devices]
+    .filter((o) => !leftOut.has(o.value));
   const add = async () => {
     if (!val) return; const [scope_type, scope_id] = val.split(':');
     try { await api.addPatchAssignment(policyId, { scope_type, scope_id: scope_id || '', os, role }); setVal(''); setOs(''); setRole(''); window.dataBus.emit('patch-assign'); } catch (e) { toast.error(t('common.failed'), e.message); }
   };
   const exclude = async () => {
     if (!excluded) return;
-    try { await api.addPatchPolicyExclusion(policyId, excluded); setExcluded(''); window.dataBus.emit('patch-assign'); } catch (e) { toast.error(t('common.failed'), e.message); }
+    const [scope_type, scope_id] = excluded.split(':');
+    try { await api.addPatchPolicyExclusion(policyId, { scope_type, scope_id }); setExcluded(''); window.dataBus.emit('patch-assign'); } catch (e) { toast.error(t('common.failed'), e.message); }
   };
-  const include = async (agentId) => {
-    try { await api.removePatchPolicyExclusion(policyId, agentId); window.dataBus.emit('patch-assign'); } catch (e) { toast.error(t('common.failed'), e.message); }
+  const include = async (scope) => {
+    try { await api.removePatchPolicyExclusion(policyId, scope); window.dataBus.emit('patch-assign'); } catch (e) { toast.error(t('common.failed'), e.message); }
   };
   const remove = async (a) => { try { await api.deletePatchAssignment(a.id); window.dataBus.emit('patch-assign'); } catch (e) { toast.error(t('common.failed'), e.message); } };
   return (
@@ -759,9 +772,9 @@ function PolicyAssignments({ policyId }) {
         </div>
         <div className="pt-2 text-[12px] text-muted">{t('pol.exclusionsInfo')}</div>
         {exclusions.map((e) => (
-          <div key={e.agent_id} className="flex items-center gap-2 text-[12.5px] bg-elevated/50 rounded-lg px-2.5 py-1.5">
-            <Icon name="close" size={13} className="text-faint" /><span className="flex-1 text-ink">{e.hostname || devMap[e.agent_id]?.hostname || e.agent_id}</span>
-            <button onClick={() => include(e.agent_id)} aria-label={t('pol.includeBack')} className="text-faint hover:text-ink"><Icon name="close" size={14} /></button>
+          <div key={e.scope_type + e.scope_id} className="flex items-center gap-2 text-[12.5px] bg-elevated/50 rounded-lg px-2.5 py-1.5">
+            <Icon name="close" size={13} className="text-faint" /><ExceptionLabel exception={e} name={exceptionName(e, groups, sites)} devMap={devMap} sites={sites} />
+            <button onClick={() => include(e)} aria-label={t('pol.includeBack')} className="text-faint hover:text-ink"><Icon name="close" size={14} /></button>
           </div>
         ))}
         <div className="flex gap-2">

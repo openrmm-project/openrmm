@@ -554,6 +554,8 @@ func (s *Server) Router() http.Handler {
 
 type authenticatedIdentity struct {
 	actor, proposalActor, role, scopeUser, relayPrincipal string
+	// login is the hash of the credential, empty for the bootstrap admin token.
+	login string
 }
 
 func (s *Server) authenticateToken(ctx context.Context, path, token string) (authenticatedIdentity, error) {
@@ -563,13 +565,18 @@ func (s *Server) authenticateToken(ctx context.Context, path, token string) (aut
 	if auth.ConstantTimeEqual(token, s.cfg.AdminToken) {
 		return authenticatedIdentity{actor: "admin", proposalActor: "admin", role: models.RoleAdmin, relayPrincipal: "admin"}, nil
 	}
-	hash := auth.Hash(token)
+	return s.authenticateHash(ctx, path, auth.Hash(token))
+}
+
+// authenticateHash is authenticateToken for a credential known by its hash:
+// a sign-in, an API token or an OAuth token as they stand right now.
+func (s *Server) authenticateHash(ctx context.Context, path, hash string) (authenticatedIdentity, error) {
 	if uid, role, err := s.store.SessionPrincipal(ctx, hash); err == nil {
 		scopeUser, err := s.effectiveScopeUser(ctx, uid)
 		if err != nil {
 			return authenticatedIdentity{}, err
 		}
-		return authenticatedIdentity{actor: uid, proposalActor: uid, role: role, scopeUser: scopeUser, relayPrincipal: uid}, nil
+		return authenticatedIdentity{actor: uid, proposalActor: uid, role: role, scopeUser: scopeUser, relayPrincipal: uid, login: hash}, nil
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return authenticatedIdentity{}, err
 	}
@@ -595,6 +602,7 @@ func (s *Server) authenticateToken(ctx context.Context, path, token string) (aut
 			role:           role,
 			scopeUser:      scopeUser,
 			relayPrincipal: principal,
+			login:          hash,
 		}, nil
 	}
 	if uid, role, ok, err := s.store.OAuthTokenPrincipal(ctx, hash); err != nil {
@@ -607,7 +615,7 @@ func (s *Server) authenticateToken(ctx context.Context, path, token string) (aut
 		if err != nil {
 			return authenticatedIdentity{}, err
 		}
-		return authenticatedIdentity{actor: uid, proposalActor: uid, role: role, scopeUser: scopeUser, relayPrincipal: uid}, nil
+		return authenticatedIdentity{actor: uid, proposalActor: uid, role: role, scopeUser: scopeUser, relayPrincipal: uid, login: hash}, nil
 	}
 	return authenticatedIdentity{}, store.ErrNotFound
 }

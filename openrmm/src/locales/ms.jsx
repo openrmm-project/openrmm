@@ -437,6 +437,7 @@
   'viewer.activeBody': "Sesi jauh anda pada {host} akan dibuka dalam tab atau tetingkap lain. teruskan di sini untuk memindahkannya; tab lain akan terputus.",
   'viewer.replacedTitle': "Sesi dipindahkan ke tab lain",
   'viewer.replacedBody': "Anda meneruskan sesi ini dalam tab atau tetingkap lain, jadi ini telah disambungkan.",
+  'viewer.accessEnded': "Sesi jauh ditutup kerana akses anda kepadanya telah tamat. Jika anda masih perlu menyambung, log masuk semula atau hubungi pentadbir.",
   'viewer.continueHere': "Teruskan di sini",
   'viewer.fullscreenFailed': "Skrin penuh gagal",
   'viewer.fullscreenDenied': "Pelayar menolak mod skrin penuh.",

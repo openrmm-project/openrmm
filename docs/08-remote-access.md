@@ -463,6 +463,24 @@ captures the screen twice.
 - Terminal and file-transfer sessions are not limited: several shells on one
   machine are ordinary.
 
+### When the access ends
+
+A native session lasts no longer than the access it was opened with.
+
+- **At once**, when the technician signs out or resets the password, the account
+  is disabled, deleted or made to use single sign-on, or the API token is
+  revoked. Changing one's own password ends the sessions of the other sign-ins
+  and keeps the current one.
+- **Within 30 seconds**, when the sign-in or API token expires, the role loses
+  the permission for that kind of session, or the device leaves the technician's
+  scope. An account disabled because the last client, site or department it
+  could see was deleted is found here too.
+
+Guests leave with the technician who let them in. The viewer is closed with code
+**4415**: the console says why and does not reconnect. Sessions of the bootstrap
+`RMM_ADMIN_TOKEN` have no sign-in to end, and MeshCentral and RustDesk sessions
+run outside the OpenRMM relay, so end those in the tool itself.
+
 ### Guest access (one-time link and code)
 
 A technician can let someone without an account see a device's screen, or

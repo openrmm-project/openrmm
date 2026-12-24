@@ -454,6 +454,7 @@
   'viewer.activeBody': 'Tu sesión remota en {host} está abierta en otra pestaña o ventana. Continúa aquí para traerla; la otra pestaña se desconectará.',
   'viewer.replacedTitle': 'Sesión movida a otra pestaña',
   'viewer.replacedBody': 'Continuaste esta sesión en otra pestaña o ventana, así que esta se desconectó.',
+  'viewer.accessEnded': 'La sesión remota se cerró porque tu acceso a ella terminó. Si aún necesitas conectarte, vuelve a iniciar sesión o consulta a un administrador.',
   'viewer.continueHere': 'Continuar aquí',
   'viewer.fullscreenFailed': 'Error al pasar a pantalla completa',
   'viewer.fullscreenDenied': 'El navegador rechazó el modo de pantalla completa.',

@@ -402,3 +402,34 @@ test('removing the company logo asks first', async () => {
   await dialog().props.onConfirm();
   assert.deepEqual(calls, ['delete']);
 });
+
+test('a remote session whose access ended says so and does not reconnect', () => {
+  const from = devicesSrc.indexOf('ws.onclose = (ev) => {', devicesSrc.indexOf('sessionId = session.id;'));
+  const body = devicesSrc.slice(from, devicesSrc.indexOf('ws.onmessage = onMsg;', from));
+  const close = (code, { pending = false } = {}) => {
+    const seen = { status: [], notice: [], toast: [], approval: [], conflict: [], retries: 0 };
+    const ws = {};
+    const ref = (current) => ({ current });
+    vm.runInNewContext(`let retries = 0, reconnectTimer = null; ${body}`, {
+      ws, wsRef: ref(ws), guestRef: ref(null), stopped: false, identityRejected: false, GUEST_CLOSE_REASONS: {},
+      approvalTerminalRef: ref(false), approvalBlockedRef: ref(false), approvalPendingRef: ref(pending),
+      stopChatPoll() {}, setEncrypted() {}, setRoom() {}, connect() {}, t: (k) => k,
+      setStatus: (v) => seen.status.push(v), setNotice: (v) => seen.notice.push(v), setConflict: (v) => seen.conflict.push(v),
+      setApproval: (v) => seen.approval.push(typeof v === 'function' ? v({ state: 'pending' }) : v),
+      toast: { error: (v) => seen.toast.push(v) }, setTimeout: () => { seen.retries++; return 1; },
+    });
+    ws.onclose({ code });
+    return seen;
+  };
+  for (const pending of [false, true]) {
+    const ended = close(4415, { pending });
+    assert.deepEqual(ended.status, ['closed']);
+    assert.deepEqual(ended.notice, ['viewer.accessEnded']);
+    assert.deepEqual(ended.toast, ['viewer.accessEnded']); // the file list covers the notice
+    assert.deepEqual(ended.approval, [null], 'nobody at the device refused anything');
+    assert.equal(ended.retries, 0);
+  }
+  assert.equal(close(1006).retries, 1, 'a dropped connection still reconnects');
+  assert.deepEqual(close(4410).conflict, ['replaced']);
+  assert.equal(close(1006, { pending: true }).approval[0].state, 'denied');
+});

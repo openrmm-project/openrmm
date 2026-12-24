@@ -1883,6 +1883,14 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
           approvalPendingRef.current = false;
           setStatus('closed'); setNotice(t('viewer.encryptionFailed')); toast.error(t('viewer.encryptionFailed')); return;
         }
+        if (ev.code === 4415) {
+          // The access this session was opened with ended (internal/remote/relay.go),
+          // so connecting again would be refused. Before the approval check below,
+          // which would say that the person at the device refused.
+          approvalPendingRef.current = false;
+          setApproval(null);
+          setStatus('closed'); setNotice(t('viewer.accessEnded')); toast.error(t('viewer.accessEnded')); return;
+        }
         if (approvalPendingRef.current) {
           // Never auto-reconnect while waiting for end-user approval: doing so
           // would re-broker sessions and spam repeated native prompts.
@@ -2468,6 +2476,7 @@ function TerminalViewer({ deviceId, hostname, onClose }) {
         if (stopped) return;
         setEncrypted(false); setStatus('closed');
         if (event.cryptoFailed) toast.error(t('viewer.encryptionFailed'));
+        if (event.code === 4415) term.write('\r\n\x1b[33m' + t('viewer.accessEnded') + '\x1b[0m\r\n');
       };
       ws.onerror = () => {};
     };

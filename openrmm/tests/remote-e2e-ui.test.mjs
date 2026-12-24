@@ -503,6 +503,21 @@ test('TerminalViewer completes E2E handshake, pins device key, renders lock badg
     assert.deepEqual(env.toasts.error[0], ['viewer.deviceKeyChanged']);
   }
 
+  // A terminal whose access ended says why; an ordinary close does not.
+  for (const [code, says] of [[4415, true], [1006, false]]) {
+    let socket = null;
+    const env = makeTermEnv({
+      startRemote: async () => ({ id: 'term-out', viewer_ticket: 'vt', e2e: false, device_public_key: '' }),
+      wsFactory: class { constructor() { this.readyState = 0; socket = this; } send() {} close() {} },
+    });
+    env.runtime.reset();
+    env.sandbox.TerminalViewer({ deviceId: 'dev-out', hostname: 'OUT', onClose() {} });
+    env.runtime.flushEffects();
+    await waitFor(() => !!socket?.onclose);
+    socket.onclose({ code });
+    assert.equal(env.termWrites.some((w) => String(w).includes('viewer.accessEnded')), says, `close code ${code}`);
+  }
+
   // 3. Server E2E error codes map to localized toast messages.
   for (const [code, wantMsg] of [['remote_agent_update_required', 'viewer.encryptionAgentUpdate'], ['remote_e2e_required', 'viewer.encryptionFailed']]) {
     const env = makeTermEnv({

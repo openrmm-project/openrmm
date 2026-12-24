@@ -454,6 +454,7 @@
   'viewer.activeBody': '您在 {host} 上的远程会话已在其他标签页或窗口中打开。在此继续即可将其移到这里，另一个标签页将断开连接。',
   'viewer.replacedTitle': '会话已移至其他标签页',
   'viewer.replacedBody': '您已在其他标签页或窗口中继续此会话，因此此处已断开连接。',
+  'viewer.accessEnded': '由于您的访问权限已结束，远程会话已关闭。如仍需连接，请重新登录或联系管理员。',
   'viewer.continueHere': '在此继续',
   'viewer.fullscreenFailed': '全屏失败',
   'viewer.fullscreenDenied': '浏览器拒绝了全屏模式。',

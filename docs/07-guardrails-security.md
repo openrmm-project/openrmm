@@ -259,7 +259,9 @@ cannot record its own absence.
 - **Disabling an account** (`POST /api/users/{id}/disable`, `users.manage`) is the
   non-destructive counterpart to deleting one: access stops, the account and its
   audit trail stay. Live sessions are ended immediately — a disable that leaves an
-  open tab working is not a disable — API tokens bound to that user stop, alert
+  open tab working is not a disable — and so are the
+  [native remote sessions](08-remote-access.md#when-the-access-ends) opened from
+  them. API tokens bound to that user stop, alert
   mail stops, and no password reset is issued. Unbound API tokens are unaffected.
   You cannot disable your own account or the built-in `admin`. Deletion still
   exists and still cascades; prefer disable for a person who left, so what the

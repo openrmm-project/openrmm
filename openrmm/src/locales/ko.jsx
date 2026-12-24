@@ -437,6 +437,7 @@
   'viewer.activeBody': "{host}의 원격 세션은 다른 탭 또는 창에서 열립니다.이 탭을 이동하려면 여기를 계속하십시오.",
   'viewer.replacedTitle': "다른 탭으로 세션 이동됨",
   'viewer.replacedBody': "이 세션은 다른 탭 또는 창에서 계속되었으므로 이 탭이 분리되었습니다.",
+  'viewer.accessEnded': "액세스 권한이 종료되어 원격 세션이 닫혔습니다. 계속 연결해야 하면 다시 로그인하거나 관리자에게 문의하세요.",
   'viewer.continueHere': "여기서 계속",
   'viewer.fullscreenFailed': "전체 화면 실패",
   'viewer.fullscreenDenied': "브라우저가 전체 화면 모드를 거부했습니다.",

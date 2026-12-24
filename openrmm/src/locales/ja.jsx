@@ -454,6 +454,7 @@
   'viewer.activeBody': '{host} のリモートセッションは別のタブまたはウィンドウで開かれています。ここで続行するとセッションがこちらに移り、もう一方のタブは切断されます。',
   'viewer.replacedTitle': 'セッションは別のタブに移動しました',
   'viewer.replacedBody': 'このセッションを別のタブまたはウィンドウで続行したため、こちらは切断されました。',
+  'viewer.accessEnded': 'アクセス権が終了したため、リモートセッションを閉じました。引き続き接続が必要な場合は、もう一度サインインするか、管理者に連絡してください。',
   'viewer.continueHere': 'ここで続行',
   'viewer.fullscreenFailed': '全画面表示に失敗しました',
   'viewer.fullscreenDenied': 'ブラウザーが全画面表示を拒否しました。',

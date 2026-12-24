@@ -42,6 +42,13 @@ test('saving a valid device link lowercases it in session storage', () => {
   assert.equal(b.sessionStorage.getItem(key), validId);
 });
 
+test('a browser with no room left still opens the link from the address', () => {
+  const b = browser(`?device=${validId}`);
+  b.sessionStorage.setItem = () => { throw new Error('QuotaExceededError'); };
+  assert.doesNotThrow(() => sandbox.savePendingDeviceLink(b));
+  assert.equal(sandbox.deviceLinkRoute(b.location.search, b.sessionStorage).params.deviceId, validId);
+});
+
 test('an invalid device URL clears an older pending id', () => {
   const b = browser('?device=not-a-uuid');
   b.sessionStorage.setItem(key, validId);

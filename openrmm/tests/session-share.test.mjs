@@ -113,13 +113,14 @@ async function restore({ url = '/', stored = {}, offered = [], valid = [], ended
   const { href, hash, pathname, search } = new URL(url, 'https://console.example.test');
   const checked = [];
   const asked = [];
+  let exchanging = null; // whether a reload during the exchange would stay out
   const browser = { location: { href, hash, pathname, search }, history: { replaceState() {} }, get sessionStorage() { if (!storage) throw new Error('blocked'); return { getItem: tabNote.get, setItem: tabNote.set }; } };
   const transport = {
-    exchangeSSO: async (code) => { if (code !== 'one-use') throw new Error('401'); return { token: 'from-sso' }; },
+    exchangeSSO: async (code) => { exchanging = notes.has(SIGNED_OUT_KEY); if (code !== 'one-use') throw new Error('401'); return { token: 'from-sso' }; },
     loginWithToken: async (token) => { checked.push(token); if (!valid.includes(token)) { notes.delete('auth'); throw new Error('401'); } return { token }; },
   };
   const result = await fn(transport, browser, 'auth', { ask: async (only) => { asked.push(only); return offered; }, hasEnded: (token) => ended.includes(token) }, accountLink);
-  return { token: result?.token ?? null, checked, asked, staysOut: notes.has(SIGNED_OUT_KEY), ...(keep && { notes: Object.fromEntries(notes) }) };
+  return { token: result?.token ?? null, checked, asked, staysOut: notes.has(SIGNED_OUT_KEY), ...(keep && { notes: Object.fromEntries(notes), exchanging }) };
 }
 
 test("another tab's session opens nothing until the server accepts it", async () => {
@@ -170,6 +171,7 @@ test('a tab where someone is signing in does not take over a session, not even l
   assert.equal((await restore({ url: '/#sso_code=ended', stored, valid: ['own'] })).token, 'own');
   const signedIn = await restore({ url: '/#sso_code=one-use', ...offer, keep: true });
   assert.equal(signedIn.token, 'from-sso');
+  assert.equal(signedIn.exchanging, true, 'a reload before the provider sign-in ends does not take over a session either');
   assert.equal(JSON.parse(signedIn.notes.auth).token, 'from-sso');
 });
 
@@ -205,6 +207,22 @@ test('a session signed out while the server is checking it does not come back', 
   await assert.rejects(dropped);
   assert.equal(page.api.currentSession(), null);
   assert.equal(stored, null);
+});
+
+test('a session that is refused late does not end the one signed in meanwhile', async () => {
+  let stored = null;
+  let answer;
+  const sessionStorage = { getItem: () => stored, setItem(key, value) { stored = value; }, removeItem() { stored = null; } };
+  const page = { dispatchEvent() {} };
+  const fetch = (url) => (url.endsWith('/api/me') ? new Promise((resolve) => { answer = resolve; }) : Promise.resolve(new Response(JSON.stringify({ token: 'token-b', user: bob.user }))));
+  vm.runInNewContext(clientSource, { window: page, location: { origin: 'https://console.example.test', href: 'https://console.example.test/' }, sessionStorage, fetch, Response, URL, Event, setTimeout, t: (key) => key });
+  for (const [status, body] of [[401, {}], [200, alice.user]]) {
+    const restoring = page.api.loginWithToken('token-a');
+    await page.api.login('bob', 'example-password');
+    answer(new Response(JSON.stringify(body), { status }));
+    await assert.rejects(restoring);
+    assert.equal(page.api.currentSession()?.token, 'token-b');
+  }
 });
 
 test('an answer to an earlier session neither ends nor uses the present one', async () => {
@@ -262,9 +280,9 @@ test('signing out forgets the session before the server answers, and still ends 
   answers.push(200);
   await page.api.login('alice', 'example-password');
   requests.length = waits.length = 0;
-  answers.push(429, 429, 429, 429, 429);
+  answers.push(429, 500, 503, 429, 500);
   await page.api.logout();
-  assert.deepEqual([requests.length, waits.length], [5, 4]);
+  assert.deepEqual([requests.length, waits.length], [5, 4], 'a server in trouble is asked again too');
 });
 
 test('blocked browser storage does not break the notes a tab keeps', () => {
@@ -273,7 +291,7 @@ test('blocked browser storage does not break the notes a tab keeps', () => {
   const { tabNote } = page.SessionShare;
   assert.equal(tabNote.get('any'), null);
   assert.doesNotThrow(() => { tabNote.set('any', '1'); tabNote.drop('any'); });
-  assert.match(appSource, /sessionShare, accountLink\)\.then\(setAuth, \(\) => setAuth\(null\)\)/, 'a failed restore ends at the sign-in page');
+  assert.match(appSource, /restoreConsoleAuth\([^)]*\)\.then\(restored, \(\) => restored\(null\)\)/, 'a failed restore ends at the sign-in page');
 });
 
 test('the guest page takes no part, and the session is never written to disk', () => {

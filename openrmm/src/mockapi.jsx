@@ -258,7 +258,7 @@ const api = {
   // same console bundle serves an install with no identity provider and one
   // behind Entra. Unauthenticated by necessity — the login screen asks it.
   async ssoStatus() {
-    try { return await GET('/api/auth/oidc'); } catch (e) { return { enabled: false }; }
+    try { return await GET('/api/auth/oidc'); } catch (e) { return null; } // not known
   },
   // The first step of signing in: how this username signs in, "sso" or
   // "password". Any failure reads as "password", which is what the screen
@@ -282,7 +282,7 @@ const api = {
       setSession(next);
       return next;
     } catch (e) {
-      setSession(null);
+      if (session?.token === token) setSession(null); // not someone who signed in meanwhile
       throw e;
     }
   },
@@ -310,7 +310,7 @@ const api = {
     try {
       for (let attempt = 0; ; attempt++) {
         const res = await fetch(API_BASE + '/api/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + token }, keepalive: true });
-        if (res.status !== 429 || attempt === 4) return;
+        if ((res.status !== 429 && res.status < 500) || attempt === 4) return;
         await sleep(retryWait(res, attempt));
       }
     } catch (e) {}

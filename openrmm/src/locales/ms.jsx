@@ -316,6 +316,7 @@
   'remote.alreadyConnectedTo': "{who} ke {host}.",
   'remote.ready': "Sesi jauh sedia",
   'remote.openedTab': "{provider} dibuka dalam tab baharu",
+  'remote.popupBlocked': "Pelayar menyekat tab baharu. Benarkan tetingkap timbul untuk laman ini dan cuba lagi.",
   "remote.openedByHostname": "MeshCentral dibuka mengikut nama hos {host}. Jika komputer lain dipaparkan, pautkan nod peranti ini.",
   'remote.failed': "Akses jauh gagal",
   'remote.enterId': "Masukkan {label} untuk peranti ini:",

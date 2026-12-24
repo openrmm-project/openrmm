@@ -85,7 +85,7 @@ test('native remote viewer exposes operator display controls and distinct chat r
 });
 
 test('bearer session is not persisted in localStorage', async () => {
-  for (const name of ['src/mockapi.jsx', 'src/app.jsx', 'src/screens-devices.jsx']) {
+  for (const name of ['src/mockapi.jsx', 'src/session-share.jsx', 'src/app.jsx', 'src/screens-devices.jsx']) {
     const source = await readFile(path.join(root, name), 'utf8');
     assert.doesNotMatch(source, /localStorage\.(?:getItem|setItem|removeItem)\(['"]rmm-ai-auth['"]\)/);
   }

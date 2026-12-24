@@ -11,6 +11,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'd
 const types = { '.css': 'text/css', '.html': 'text/html', '.js': 'text/javascript', '.png': 'image/png', '.woff2': 'font/woff2' };
 const permissions = ['ai_chat.use', 'alerts.view', 'alerts.manage', 'jobs.view', 'jobs.create', 'jobs.manage', 'checks.view', 'checks.manage', 'tasks.view', 'tasks.manage', 'policies.view', 'policies.manage', 'scripts.view', 'scripts.manage', 'scripts.variables', 'patches.view', 'patches.manage', 'patches.policies.manage', 'devices.view', 'devices.manage', 'devices.delete', 'devices.remote', 'devices.files', 'devices.terminal', 'clients.view', 'clients.manage', 'reports.view', 'audit.view', 'settings.manage', 'enrollment.manage', 'api_tokens.manage', 'users.manage', 'roles.manage'];
 let routingBrowserMode = false;
+let tabSessions = null; // token -> user, while the tab sharing checks run
+let tabLogoutHangs = false;
 const routingUsers = [{ id: 'routing-alice', username: 'Alice', email: 'alice@example.test' }, { id: 'routing-bob', username: 'Bob', email: 'bob@example.test' }];
 const routingSettings = { client: { mode: 'inherit', user_ids: [], version: 0 }, site: { mode: 'inherit', user_ids: [], version: 0 } };
 let routingConflict = true;
@@ -203,6 +205,21 @@ const server = createServer(async (req, res) => {
         if (raw) payload = JSON.parse(raw);
       }
       apiRequests.push({ method: req.method, pathname, token, payload });
+      if (tabSessions) {
+        if (pathname === '/api/auth/login' && req.method === 'POST') {
+          const issued = `tab-token-${apiRequests.length}`;
+          tabSessions.set(issued, { ...user, id: 'user-' + payload.username, username: payload.username });
+          return json(res, 200, { token: issued, user: tabSessions.get(issued), role: 'admin', permissions });
+        }
+        if (pathname === '/api/auth/method') return json(res, 200, { method: 'password' });
+        if (token && !tabSessions.has(token)) return json(res, 401, { error: 'session ended' });
+        if (pathname === '/api/auth/logout') {
+          if (tabLogoutHangs) return; // never answered
+          tabSessions.delete(token);
+          return json(res, 200, {});
+        }
+        if (pathname === '/api/me') return json(res, 200, tabSessions.get(token));
+      }
       if (deviceLinkBrowserScenario && pathname === '/api/auth/oidc/start') {
         deviceLinkOIDCRedirect = url.searchParams.get('redirect_to') || '';
         res.statusCode = 302;
@@ -545,6 +562,7 @@ async function runMobileChrome(chrome, url, { width = 375, flow, preload, retryF
   const port = await freePort();
   const profile = await mkdtemp(path.join(os.tmpdir(), 'openrmm-smoke-'));
   const child = spawn(chrome, ['--headless', '--no-sandbox', '--disable-gpu', '--lang=en-US', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], env: chromeEnv });
+  const closed = new Promise((resolve) => child.once('close', resolve)); // it may be gone before the end
   let chromeErrors = '';
   child.stderr.on('data', (data) => { chromeErrors += data; });
   let socket;
@@ -633,7 +651,7 @@ async function runMobileChrome(chrome, url, { width = 375, flow, preload, retryF
   } finally {
     if (socket?.readyState === WebSocket.OPEN) socket.close();
     child.kill('SIGTERM');
-    await new Promise((resolve) => child.once('close', resolve));
+    await closed;
     await rm(profile, { recursive: true, force: true });
   }
 }
@@ -1945,6 +1963,368 @@ async function tailwindCompatBrowserFlow() {
   return true;
 }
 
+// Real tabs of one browser: a tab opened from outside (a ticket's link) uses the
+// sign-in of one already open, and signing out closes them together.
+async function runSharedSessionBrowserChecks(chrome) {
+  const port = await freePort();
+  const profile = await mkdtemp(path.join(os.tmpdir(), 'openrmm-smoke-'));
+  const child = spawn(chrome, ['--headless', '--no-sandbox', '--disable-gpu', '--lang=en-US', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore', env: chromeEnv });
+  const closed = new Promise((resolve) => child.once('close', resolve));
+  const sockets = [];
+  const until = async (what, check) => {
+    for (let attempt = 0; attempt < 200; attempt++) {
+      const value = await check();
+      if (value) return value;
+      await delay(50);
+    }
+    throw new Error('Shared session E2E timed out: ' + what);
+  };
+  // An address of the console, or a whole one; or a tab the page itself opened.
+  const open = async (address, opened) => {
+    const target = opened || await (await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(new URL(address, baseURL).href)}`, { method: 'PUT' })).json();
+    const socket = new WebSocket(target.webSocketDebuggerUrl);
+    sockets.push(socket);
+    await new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
+    let commandId = 0;
+    const send = (method, params) => new Promise((resolve) => {
+      const id = ++commandId;
+      const answer = (raw) => {
+        const message = JSON.parse(raw.toString());
+        if (message.id !== id) return;
+        socket.off('message', answer);
+        // A page on its way out has no answer; the caller asks again.
+        resolve(message.result);
+      };
+      socket.on('message', answer);
+      socket.send(JSON.stringify({ id, method, params }));
+    });
+    const evaluate = async (expression) => (await send('Runtime.evaluate', { expression, returnByValue: true, userGesture: true }))?.result?.value;
+    const shows = (text) => until(`${text} on ${address}`, () => evaluate(`document.body?.textContent.includes(${JSON.stringify(text)})`));
+    const fill = (selector, value) => evaluate(`(() => { const input = document.querySelector(${JSON.stringify(selector)}); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)}); input.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    const submit = () => until('an enabled button', () => evaluate(`(() => { const button = document.querySelector('button[type="submit"]'); if (!button || button.disabled) return false; button.click(); return true; })()`));
+    return {
+      evaluate, shows,
+      // Runs a script before the page's own, from its next load on.
+      async preload(source) {
+        await send('Page.enable');
+        await send('Page.addScriptToEvaluateOnNewDocument', { source });
+      },
+      // From its next load on, the page notes whether it ever showed a text.
+      watchFor(text) {
+        return this.preload(`new MutationObserver(() => { if (document.body?.textContent.includes(${JSON.stringify(text)})) window.wasShown = true; }).observe(document, { childList: true, subtree: true });`);
+      },
+      signedOut: () => shows('Sign in to your instance'),
+      signedIn: (name) => shows('Fleet health at a glance').then(() => shows(name)),
+      async identify(name) { await this.signedOut(); await fill('input[autocomplete="username"]', name); await submit(); },
+      async signIn(name) {
+        await this.identify(name);
+        await until('the password field', () => evaluate(`!!document.querySelector('input[type="password"]')`));
+        await fill('input[type="password"]', 'example-password'); await submit();
+        await this.signedIn(name);
+      },
+      signOut: () => evaluate(`[...document.querySelectorAll('button')].find((button) => button.parentElement.textContent.trim() === 'Sign out').click()`),
+      async reload() {
+        await evaluate('window.beforeReload = true; location.reload()');
+        await until('the reload', () => evaluate(`!window.beforeReload && document.readyState === 'complete'`));
+      },
+    };
+  };
+  tabSessions = new Map();
+  try {
+    await until('Chrome DevTools', async () => { try { return (await fetch(`http://127.0.0.1:${port}/json/version`)).ok; } catch { return false; } });
+    const start = apiRequests.length;
+    const logins = () => apiRequests.slice(start).filter((request) => request.pathname === '/api/auth/login').length;
+
+    const first = await open('/');
+    await first.signIn('alice');
+    const second = await open('/');
+    await second.signedIn('alice');
+    assert.equal(logins(), 1, 'the second tab did not ask for the password');
+    assert.equal(await second.evaluate(`Object.values(localStorage).some((value) => value.includes('tab-token'))`), false, 'the session is not written to disk');
+
+    // A tab out of view leaves the server's few sign-in requests to the one in use.
+    const asked = () => second.evaluate('window.asked');
+    await second.evaluate(`window.asked = 0; const send = window.fetch; window.fetch = (url, options) => { if (String(url).endsWith('/api/auth/oidc')) window.asked++; return send(url, options); };
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (window.inView ? 'visible' : 'hidden') }); true`);
+    await first.signOut();
+    await first.signedOut();
+    await second.signedOut();
+    await delay(300);
+    assert.equal(await asked(), 0);
+    await second.evaluate(`window.inView = true; document.dispatchEvent(new Event('visibilitychange'))`);
+    await until('the question of the tab now in view', async () => await asked() === 1);
+    assert.equal(await second.evaluate(`sessionStorage.getItem('rmm-signed-out')`), '1', 'the other tab was told, not refused by the server later');
+    assert.equal(await second.evaluate(`sessionStorage.getItem('rmm-ai-auth')`), null);
+
+    // Signing in again does not bring back a tab that was signed out, only new ones.
+    await first.signIn('alice');
+    // Told in the instant between the sign-in and the console listening for it.
+    const instant = await open('/');
+    await instant.signedIn('alice');
+    await instant.preload(`(() => {
+      const Channel = window.BroadcastChannel; let channel;
+      window.BroadcastChannel = function (name) { return channel = new Channel(name); };
+      const listen = window.addEventListener;
+      window.addEventListener = function (type, ...rest) {
+        const token = !sessionStorage.getItem('told-early') && type === 'rmm-auth-expired' && window.api.currentSession()?.token;
+        if (token) { sessionStorage.setItem('told-early', '1'); channel.onmessage({ data: { type: 'signed-out', token } }); }
+        return listen.call(this, type, ...rest);
+      };
+    })()`);
+    await instant.reload();
+    await instant.signedOut();
+    assert.equal(await instant.evaluate(`sessionStorage.getItem('told-early')`), '1');
+    await instant.reload();
+    await instant.signedOut(); // and it stays out, with another tab signed in
+
+    // Whoever types faster than the server answers still goes to the provider,
+    // also when it could not answer the first time.
+    await instant.preload(`(() => { const send = window.fetch; window.fetch = async (url, options) => {
+      if (String(url).endsWith('/api/auth/oidc')) {
+        window.questions = (window.questions || 0) + 1;
+        sessionStorage.setItem('questions', window.questions); // read on the next page
+        if (window.questions === 1) return new Response('{}', { status: 503 });
+        if (window.questions === 2) await new Promise(() => {}); // never answered
+        await new Promise((resolve) => { window.release = resolve; });
+        return Response.json({ enabled: true, button: false });
+      }
+      if (String(url).endsWith('/api/auth/method')) return Response.json({ method: 'sso' });
+      return send(url, options); };
+      const later = window.setTimeout; window.setTimeout = (run, ms, ...rest) => later(run, ms === 15000 && window.questions === 2 ? 100 : ms, ...rest); })()`);
+    await instant.reload();
+    await until('the first question', () => instant.evaluate('window.questions === 1'));
+    await instant.identify('carol');
+    const again = () => instant.evaluate(`[...document.querySelectorAll('button')].find((button) => button.textContent.trim() === 'Use another account').click()`);
+    await until('the password field without an answer', () => instant.evaluate(`!!document.querySelector('input[type="password"]')`));
+    await again();
+    await instant.identify('carol');
+    await until('the third question', () => instant.evaluate('!!window.release'));
+    assert.equal(await instant.evaluate(`!!document.querySelector('input[type="password"]')`), false);
+    // A slow answer: the password field meanwhile, and the provider next time.
+    await until('the password field', () => instant.evaluate(`!!document.querySelector('input[type="password"]')`));
+    await instant.evaluate('window.release()');
+    await again();
+    await instant.identify('carol');
+    await until('the provider', () => instant.evaluate(`location.pathname === '/api/auth/oidc/start'`));
+    assert.equal(await instant.evaluate(`sessionStorage.getItem('questions')`), '3', 'the late answer is used, not asked for again');
+
+    // A reset link followed on a tab that is signed in, while the server is slow
+    // to confirm its session: leaving for the sign-in page forgets that session,
+    // and its late answer does not touch whoever signed in meanwhile.
+    const link = await open('/');
+    await link.signedIn('alice');
+    await link.preload(`(() => { const send = window.fetch; window.fetch = async (url, options) => { const answer = await send(url, options);
+      if (String(url).endsWith('/api/me') && !window.held) { window.held = true; await new Promise((resolve) => { window.release = resolve; }); window.released = true; }
+      return answer; }; })()`);
+    await link.evaluate(`location.href = '/?reset=example-token'`);
+    await link.shows('Choose a new password');
+    await until('the held answer', () => link.evaluate('!!window.release'));
+    await link.evaluate(`[...document.querySelectorAll('button')].find((button) => button.textContent.trim() === 'Back to sign in').click()`);
+    await link.signedOut();
+    assert.equal(await link.evaluate('window.api.currentSession()'), null, 'no session behind the sign-in page');
+    assert.equal(await link.evaluate(`sessionStorage.getItem('rmm-signed-out')`), '1');
+    await link.signIn('carol');
+    await link.evaluate('window.release()');
+    await delay(300);
+    assert.deepEqual([await link.evaluate('window.released'), await link.evaluate('window.api.currentSession()?.user.username')], [true, 'carol']);
+    await link.signedIn('carol');
+    assert.equal(await link.evaluate(`sessionStorage.getItem('rmm-signed-out')`), null);
+    await link.signOut();
+    await link.signedOut();
+    await second.reload();
+    await second.signedOut();
+    const third = await open('/');
+    await third.signedIn('alice');
+    assert.equal(logins(), 3); // alice twice, carol once
+
+    // Two people in one browser: a new tab does not choose between them, and
+    // one signing out leaves the other alone.
+    await second.signIn('bob');
+    const fourth = await open('/');
+    await fourth.signedOut();
+    await first.signOut();
+    await third.signedOut();
+    await first.reload();
+    await first.signedOut();
+    await second.reload();
+    await second.signedIn('bob');
+
+    // A refused single sign-on shows its reason instead of another tab's account.
+    const refused = await open('/#sso_error=sso_denied');
+    await refused.shows('Your identity provider declined the sign-in.');
+    const fifth = await open('/');
+    await fifth.signedIn('bob');
+    assert.equal(logins(), 4);
+
+    // Nor does a tab become someone else after a single sign-on that failed or
+    // an account link, also when it is reloaded.
+    const session = (page) => page.evaluate(`sessionStorage.getItem('rmm-ai-auth')`);
+    const ended = await open('/#sso_code=ended');
+    const reset = await open('/?reset=example-token');
+    const verify = await open('/?verify-email=example-token');
+    await ended.signedOut();
+    await reset.shows('Choose a new password');
+    await until('the confirmation link', () => verify.evaluate(`document.readyState === 'complete' && location.search === ''`));
+    for (const page of [refused, ended, reset, verify]) {
+      assert.equal(await session(page), null);
+      await page.reload();
+      await page.signedOut();
+      assert.equal(await session(page), null);
+    }
+
+    // A browser that has no room to keep the session can still sign in.
+    await ended.evaluate(`const keep = Storage.prototype.setItem; Storage.prototype.setItem = function (key, value) { if (this === sessionStorage) throw new DOMException('full', 'QuotaExceededError'); keep.call(this, key, value); }; true`);
+    await ended.signIn('bob');
+    assert.equal(await session(ended), null);
+    await ended.signOut();
+    await ended.signedOut();
+
+    // Alice's session ends on the server while Bob is signed in elsewhere.
+    await fourth.signIn('alice');
+    for (const [token, { username }] of tabSessions) if (username === 'alice') tabSessions.delete(token);
+    await fourth.reload();
+    await fourth.signedOut();
+    await fourth.reload();
+    await fourth.signedOut();
+
+    // Bob's ends in one tab: the same person's in another takes its place, and
+    // the sign-in page does not flash meanwhile.
+    await reset.signIn('bob');
+    const own = JSON.parse(await session(reset)).token;
+    tabSessions.delete(own);
+    await reset.watchFor('Sign in to your instance');
+    await reset.reload();
+    await reset.signedIn('bob');
+    assert.notEqual(JSON.parse(await session(reset)).token, own);
+    assert.equal(await reset.evaluate('!!window.wasShown'), false, 'no sign-in page while the session is restored');
+
+    // The remote viewer in its own tab. Another site can open the console and
+    // then change the address of that window: it must not start a session.
+    const remotes = () => apiRequests.slice(start).filter((request) => request.method === 'POST' && request.pathname === '/api/devices/dev-1/remote').length;
+    const pages = async () => (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).filter((page) => page.type === 'page');
+    const outside = await open(`http://localhost:${new URL(baseURL).port}/assets/icone_openrmm.png`);
+    await until('the outside page', () => outside.evaluate(`location.hostname === 'localhost' && document.readyState === 'complete'`));
+    const known = new Set((await pages()).map((page) => page.id));
+    assert.equal(await outside.evaluate(`!!(window.opened = window.open(${JSON.stringify(baseURL + '/')}))`), true);
+    const lured = await open('the window the outside page opened', await until('that window', async () => (await pages()).find((page) => !known.has(page.id))));
+    await lured.signedIn('bob');
+    await outside.evaluate(`opened.location = ${JSON.stringify(baseURL + '/?dev=dev-1&host=SMOKE-PC&os=linux')}; true`);
+    await until('the changed address', () => lured.evaluate(`location.search.startsWith('?dev=')`));
+    await lured.signedIn('bob');
+    assert.equal(remotes(), 0, 'an address from outside does not start a remote session');
+
+    // The console's own button does, and signing out ends it.
+    const click = (text) => until(`the button ${text}`, () => fifth.evaluate(`(() => { const button = [...document.querySelectorAll('button')].find((item) => item.textContent.trim().startsWith(${JSON.stringify(text)})); if (!button || button.disabled) return false; button.click(); return true; })()`));
+    await click('Devices');
+    await until('the device', () => fifth.evaluate(`(() => { const row = [...document.querySelectorAll('tbody tr')].find((item) => item.textContent.includes('SMOKE-PC')); row?.click(); return !!row; })()`));
+    await click('Remote');
+    (await pages()).forEach((page) => known.add(page.id));
+    await click('Native — new tab');
+    const viewer = await open('the viewer', await until('the viewer tab', async () => (await pages()).find((page) => !known.has(page.id))));
+    await until('the remote session', () => remotes() > 0);
+    assert.equal(await fifth.evaluate(`sessionStorage.getItem('rmm-viewer-device')`), null, 'only the new tab may connect');
+    const connected = remotes();
+    await viewer.reload();
+    await until('the viewer after a reload', () => viewer.evaluate(`!!document.querySelector('canvas.remote-canvas')`));
+    await until('the viewer connecting again after a reload', () => remotes() > connected);
+
+    // A ticket's link opens the device in a new tab, without asking for the
+    // password again and without connecting to the device.
+    deviceLinkBrowserScenario = true;
+    const askedBefore = logins();
+    const ticket = await open('/?device=' + deviceLinkId);
+    await ticket.shows('DEVICE-LINK-SMOKE');
+    assert.equal(logins(), askedBefore);
+    assert.equal(apiRequests.slice(start).some((request) => request.pathname === `/api/devices/${deviceLinkId}/remote`), false, 'a link does not connect');
+
+    // A blocked pop-up is explained instead of doing nothing.
+    await fifth.evaluate(`window.realOpen = window.open; window.open = (url) => { window.blocked = url; return null; }; true`);
+    await click('Remote');
+    await click('Native — new tab');
+    await fifth.shows('The browser blocked the new tab.');
+    assert.match(await fifth.evaluate('window.blocked'), /\/\?dev=dev-1&/, 'allowing it opens an address, not a blank tab');
+    assert.equal(await fifth.evaluate(`sessionStorage.getItem('rmm-viewer-device')`), null);
+    await fifth.evaluate('window.open = window.realOpen; true');
+
+    // Nor is a tab that went from the viewer to the console a viewer any more.
+    await fourth.evaluate(`sessionStorage.setItem('rmm-viewer-device', 'dev-1'); true`);
+    await fourth.reload();
+    await fourth.signedOut();
+    assert.equal(await fourth.evaluate(`sessionStorage.getItem('rmm-viewer-device')`), null);
+
+    // No tab waits for a server that does not answer, nor comes back on a reload.
+    tabLogoutHangs = true;
+    // Two tabs that cannot be told: one is on another page, the other asleep.
+    const away = await open('/');
+    await away.signedIn('bob');
+    await away.evaluate(`location.href = '/assets/icone_openrmm.png'`);
+    await until('the other page', () => away.evaluate(`location.pathname.startsWith('/assets/') && document.readyState === 'complete'`));
+    const asleep = await open('/');
+    await asleep.signedIn('bob');
+    await asleep.preload(`(() => { window.addEventListener('storage', (event) => { if (window.asleep) event.stopImmediatePropagation(); }); const Channel = window.BroadcastChannel; window.BroadcastChannel = function (name) { return window.heard = new Channel(name); }; })()`);
+    await asleep.reload();
+    await asleep.signedIn('bob');
+    await asleep.evaluate(`window.heard.onmessage = null; window.asleep = true`);
+    const deaf = await open('/'); // misses the message, but not the mark
+    await deaf.signedIn('bob');
+    await deaf.preload(`(() => { const Channel = window.BroadcastChannel; window.BroadcastChannel = function (name) { return window.heard = new Channel(name); }; })()`);
+    await deaf.reload();
+    await deaf.signedIn('bob');
+    await deaf.evaluate('window.heard.onmessage = null; true');
+    await fifth.signOut();
+    await fifth.signedOut();
+    await deaf.signedOut();
+    // The server still accepts their session: the browser is what remembers.
+    assert.ok(tabSessions.has(JSON.parse(await session(away)).token));
+    await away.evaluate(`location.href = '/'`);
+    await away.signedOut();
+    assert.equal(await session(away), null);
+    assert.notEqual(await session(asleep), null, 'nobody told it yet');
+    await asleep.evaluate(`document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))`);
+    await asleep.signedOut();
+    assert.equal(await session(asleep), null);
+    assert.equal(await away.evaluate(`Object.values(localStorage).some((value) => value.includes('tab-token'))`), false, 'the mark is not the session');
+    assert.equal(await session(fifth), null);
+    await fifth.reload();
+    await fifth.signedOut();
+    await viewer.signedOut();
+    assert.equal(await viewer.evaluate('location.search'), '');
+    await second.signedOut();
+    const during = await open('/');
+    await during.signedOut();
+    assert.equal(await session(during), null);
+
+    // A viewer whose session ended before it could listen does not keep trying.
+    const tried = remotes();
+    await during.evaluate(`sessionStorage.setItem('rmm-viewer-device', 'dev-1'); location.search = '?dev=dev-1&host=SMOKE-PC&os=linux'; true`);
+    await until('the viewer leaving', () => during.evaluate(`document.readyState === 'complete' && location.search === '' && sessionStorage.getItem('rmm-viewer-device') === null`));
+    await during.signedOut();
+    assert.ok(remotes() <= tried + 1);
+
+    // The Back button, to a page from before this tab signed in again.
+    await during.signIn('bob');
+    await during.evaluate(`location.href = '/assets/icone_openrmm.png'`);
+    await until('the page in between', () => during.evaluate(`location.pathname.startsWith('/assets/') && document.readyState === 'complete'`));
+    await during.evaluate(`location.href = '/'`);
+    await during.signedIn('bob');
+    await during.signOut();
+    await during.signIn('bob');
+    const newer = await session(during);
+    await during.evaluate('history.go(-2); true');
+    await delay(500);
+    await during.signedIn('bob');
+    assert.equal(await session(during), newer);
+  } finally {
+    tabSessions = null;
+    tabLogoutHangs = false;
+    deviceLinkBrowserScenario = false;
+    for (const socket of sockets) socket.close();
+    child.kill('SIGTERM');
+    await closed;
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+
 function assertBrowser(result, pattern) {
   assert.equal(result.code, 0, result.stderr);
   assert.match(result.stdout, pattern, result.stderr);
@@ -2075,6 +2455,7 @@ try {
     assertMobile(await runMobileChrome(chrome, baseURL + '/authenticated/?route=AI%20Chat'), /Start a conversation/);
 
     assertBrowser(await runChrome(chrome, baseURL + '/expired/'), /Sign in to your instance/);
+    await runSharedSessionBrowserChecks(chrome);
     const rules = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: alertRulesBrowserFlow });
     assertBrowser(rules, /data-alert-rules-e2e="passed"/);
     const created = apiRequests.find((r) => r.method === 'POST' && r.pathname === '/api/checks');

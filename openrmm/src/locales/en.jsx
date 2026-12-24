@@ -343,6 +343,7 @@
   'remote.alreadyConnectedTo': '{who} to {host}.',
   'remote.ready': 'Remote session ready',
   'remote.openedTab': '{provider} opened in a new tab',
+  'remote.popupBlocked': 'The browser blocked the new tab. Allow pop-ups for this site and try again.',
   "remote.openedByHostname": "MeshCentral was opened by the hostname {host}. If it shows another computer, link this device's node.",
   'remote.failed': 'Remote failed',
   'remote.enterId': 'Enter the {label} for this device:',

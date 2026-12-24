@@ -751,7 +751,13 @@ function DeviceDetail({ id, onClose, navigate, sites, clients, initialTab }) {
     url.searchParams.set('dev', id);
     url.searchParams.set('host', d.hostname);
     url.searchParams.set('os', d.os || '');
-    window.open(url.toString(), '_blank');
+    // The new tab starts with a copy of this one's notes. Without this note, which
+    // only the console can leave, the address does not connect.
+    const { tabNote, VIEWER_KEY } = window.SessionShare;
+    tabNote.set(VIEWER_KEY, id);
+    const tab = window.open(url.toString(), '_blank');
+    tabNote.drop(VIEWER_KEY);
+    if (!tab) toast.error(t('remote.failed'), t('remote.popupBlocked'));
   };
   // The remote id is asked in a console dialog, not the browser's prompt.
   const [remoteIdAsk, setRemoteIdAsk] = useState(null); // { field, label }

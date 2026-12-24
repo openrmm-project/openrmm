@@ -121,7 +121,9 @@ administrator saves that setting, the saved value wins. Leave it `false`.
 `/console/`. It cannot contain an origin, query, fragment, `.` or `..` segment.
 The frontend is built for this path, nginx serves it there, and nginx generates
 `${OPENRMM_BASE_PATH}config.js` at runtime with
-`window.__API_BASE__ = location.origin`.
+`window.__API_BASE__ = location.origin`. The path does not isolate the console:
+do not serve another application on the same origin, because its scripts could
+use the session of an open console tab.
 
 `RMM_CONSOLE_PUBLIC_URL` is the browser console origin used in the links people
 open from a message: alert mail, password reset and address confirmation mail,

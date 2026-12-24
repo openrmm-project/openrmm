@@ -66,6 +66,11 @@ tag.
   rename and pin conversations with `PATCH /api/chat/sessions/{id}`.
   Migration 054 adds `chat_sessions.pinned_at` and `chat_sessions.title_custom`
   ([#408](https://github.com/openrmm-project/openrmm/pull/408)).
+- **Open a device from a console link.** `/?device=<device-id>` opens the
+  Devices detail panel after password, two-factor or single sign-on. Invalid
+  non-UUID values are ignored. Missing and out-of-scope devices show the same
+  generic load failure, and opening the panel does not start a remote session
+  ([#415](https://github.com/openrmm-project/openrmm/pull/415)).
 
 ### Changed
 

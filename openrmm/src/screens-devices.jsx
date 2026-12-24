@@ -138,7 +138,7 @@ function RebootDetails({ device }) {
   </div>;
 }
 
-function DevicesScreen({ navigate }) {
+function DevicesScreen({ navigate, route }) {
   const devicesQ = useQuery(['devices'], () => api.listDevices(), { invalidateOn: ['devices'], poll: 10000 });
   const { can } = useAuth();
   const sitesQ = useQuery(['sites-all'], () => can('clients.view') ? api.listSites() : Promise.resolve({ sites: [] }), { invalidateOn: ['org'] });
@@ -163,7 +163,7 @@ function DevicesScreen({ navigate }) {
     return next;
   });
   const shows = (key) => !hiddenCols.includes(key);
-  const [selected, setSelected] = useState(null);
+  const [selected, setSelected] = useState(() => route?.params?.deviceId || null);
   const [bulkOpen, setBulkOpen] = useState(false);
   const presence = useRemotePresence();
   // Department names for the list's Department column and the pending-operations
@@ -860,7 +860,8 @@ function DeviceDetail({ id, onClose, navigate, sites, clients, initialTab }) {
           </div>
         </>
       )}
-      {!d && <div className="flex-1 flex items-center justify-center"><Spinner size={22} /></div>}
+      {!d && devQ.error && <div className="flex-1 flex items-center justify-center p-6"><EmptyState icon="alert" title={t('dmon.loadFailed')} action={<Button variant="secondary" icon="close" onClick={onClose}>{t('action.close')}</Button>} /></div>}
+      {!d && !devQ.error && <div className="flex-1 flex items-center justify-center"><Spinner size={22} /></div>}
       {remote && <RemoteViewer deviceId={remote.deviceId} hostname={remote.hostname} os={remote.os} filesOnly={remote.filesOnly} onClose={() => setRemote(null)} />}
       {term && <TerminalViewer deviceId={term.deviceId} hostname={term.hostname} onClose={() => setTerm(null)} />}
       {d && <ShareAccessModal open={shareOpen} onClose={() => setShareOpen(false)} device={d} />}
@@ -1298,7 +1299,7 @@ function GuestJoinScreen() {
   const [ended, setEnded] = useState('');
   useEffect(() => {
     if (location.hash) {
-      history.replaceState(null, '', location.pathname + location.search);
+      history.replaceState(null, '', location.href.split('#')[0]);
       try {
         RemoteChat.forget(JSON.parse(sessionStorage.getItem(GUEST_STORE) || 'null')?.requestId);
         sessionStorage.removeItem(GUEST_STORE);

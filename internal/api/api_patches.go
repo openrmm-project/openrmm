@@ -217,25 +217,38 @@ func (s *Server) listPatchDevices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"devices": rows, "decisions": decisions, "decide_fleet": s.decidesForFleet(r)})
 }
 
+// patchDecisionBody is the body of an approval or decline.
+type patchDecisionBody struct {
+	ScopeType string `json:"scope_type"` // ""=global | client|site|group|agent
+	ScopeID   string `json:"scope_id"`
+	Decision  string `json:"decision"` // approve|decline
+	// ConfirmFleet is required to approve a version of the operating system
+	// for the whole fleet.
+	ConfirmFleet bool `json:"confirm_fleet"`
+	// ExceptAgentIDs are devices inside the scope where an approval declines
+	// the patch instead.
+	ExceptAgentIDs []string `json:"except_agent_ids"`
+}
+
 func (s *Server) approvePatch(w http.ResponseWriter, r *http.Request) {
 	patchID := chi.URLParam(r, "id")
 	if !s.requirePatch(w, r, patchID) {
 		return
 	}
-	var in struct {
-		ScopeType string `json:"scope_type"` // ""=global | client|site|group|agent
-		ScopeID   string `json:"scope_id"`
-		Decision  string `json:"decision"` // approve|decline
-		// ConfirmFleet is required to approve a version of the operating system
-		// for the whole fleet.
-		ConfirmFleet bool `json:"confirm_fleet"`
-		// ExceptAgentIDs are devices inside the scope where an approval declines
-		// the patch instead.
-		ExceptAgentIDs []string `json:"except_agent_ids"`
+	var in patchDecisionBody
+	if err := decode(r, &in); err != nil {
+		// Never act on the part that was read: an approval whose
+		// except_agent_ids is malformed would reach the devices left out.
+		writeErr(w, http.StatusBadRequest, "invalid patch decision")
+		return
 	}
-	_ = decode(r, &in)
-	if in.Decision != "decline" {
+	switch in.Decision {
+	case "":
 		in.Decision = "approve"
+	case "approve", "decline":
+	default:
+		writeErr(w, http.StatusBadRequest, "decision must be approve or decline")
+		return
 	}
 	switch in.ScopeType {
 	case "", models.ScopeClient, models.ScopeSite, models.ScopeGroup, models.ScopeAgent:

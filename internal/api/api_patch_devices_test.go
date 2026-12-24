@@ -304,6 +304,13 @@ func TestFleetApprovalOfAnOSVersionIsConfirmedIntegration(t *testing.T) {
 		`{"scope_type":"agent","scope_id":"` + spare.ID + `","decision":"approve","except_agent_ids":["` + spare.ID + `"]}`,
 		`{"decision":"approve","except_agent_ids":["` + uuid.NewString() + `"]}`,
 		`{"decision":"approve","except_agent_ids":["PC-1"]}`,
+		// A request that cannot be read in full decides nothing: acting on the
+		// rest would approve the update on the devices meant to be left out.
+		`{"decision":"approve","except_agent_ids":"` + spare.ID + `"}`,
+		`{"decision":"decline","scope_type":7}`,
+		`{"decision":"refuse"}`,
+		`{"decision":"approve"`,
+		``,
 	} {
 		if rec := f.do(http.MethodPost, target[fix], body); rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)

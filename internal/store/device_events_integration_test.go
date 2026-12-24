@@ -134,7 +134,7 @@ func TestAnInstallResultAfterAScanIsKept(t *testing.T) {
 	install := func() {
 		t.Helper()
 		f.sql(t, `UPDATE agent_patches SET status='approved' WHERE agent_id=$1`, f.agent)
-		if claimed, err := f.st.ClaimApprovedPatches(f.ctx, f.agent, nil); err != nil || len(claimed.Identifiers) != 1 {
+		if claimed, _, err := f.st.ClaimApprovedPatches(f.ctx, f.agent, nil); err != nil || len(claimed.Identifiers) != 1 {
 			t.Fatalf("claimed %v, %v", claimed, err)
 		}
 	}

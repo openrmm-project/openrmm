@@ -63,7 +63,7 @@ function LoginScreen({ onAuthed, onForgot }) {
     const hash = new URLSearchParams((location.hash || '').replace(/^#/, ''));
     const reason = hash.get('sso_error');
     if (!reason) return;
-    history.replaceState(null, '', location.pathname + location.search);
+    history.replaceState(null, '', location.href.split('#')[0]);
     setErr(t({
       sso_denied: 'auth.err.ssoDenied',
       sso_expired: 'auth.err.ssoExpired',
@@ -80,7 +80,7 @@ function LoginScreen({ onAuthed, onForgot }) {
       setStep('password');
     } finally { setBusy(false); }
   };
-  const anotherAccount = () => { setStep('who'); setPassword(''); setCode(''); setNeed2fa(false); setErr(null); };
+  const anotherAccount = () => { removeDeviceLink(window); sessionStorage.removeItem(DEVICE_LINK_KEY); setStep('who'); setPassword(''); setCode(''); setNeed2fa(false); setErr(null); };
 
   const doLogin = async () => {
     if (busy || !username.trim() || !password) return;
@@ -408,7 +408,7 @@ function Sidebar({ route, navigate, mobileOpen, onClose }) {
             <div className="text-[12.5px] text-ink font-medium truncate">{user.username}</div>
             <div className="mt-0.5"><RoleBadge role={role} /></div>
           </div>
-          <Tip label={t('nav.signOut')}><button onClick={logout} className="text-faint hover:text-bad transition p-1"><Icon name="logout" size={16} /></button></Tip>
+          <Tip label={t('nav.signOut')}><button aria-label={t('nav.signOut')} onClick={logout} className="text-faint hover:text-bad transition p-1"><Icon name="logout" size={16} /></button></Tip>
         </div>
       </div>
     </aside>
@@ -494,12 +494,57 @@ function SupportBanner() {
   );
 }
 
+// Device IDs are UUIDs in the agents table. Keep URL input out of API paths
+// unless it has exactly that shape; the server remains responsible for scope.
+function validDeviceLink(value) {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+const DEVICE_LINK_KEY = 'rmm-pending-device-link';
+
+function savePendingDeviceLink(browser) {
+  const params = new URLSearchParams(browser.location.search);
+  const id = params.get('device');
+  const accountLink = params.has('reset') || params.has('verify-email');
+  if (!accountLink && validDeviceLink(id)) { browser.sessionStorage.setItem(DEVICE_LINK_KEY, id.toLowerCase()); return; }
+  // The provider's answer can come back without the link, after a refusal for
+  // one: keep the copy, so that signing in again still opens the device. Any
+  // other address starts over, so an abandoned link does not wait in the tab
+  // for whoever signs in next.
+  const hash = new URLSearchParams((browser.location.hash || '').replace(/^#/, ''));
+  if (!accountLink && !params.has('device') && (hash.has('sso_code') || hash.has('sso_error'))) return;
+  browser.sessionStorage.removeItem(DEVICE_LINK_KEY);
+}
+
+function deviceLinkRoute(search, sessionStorage) {
+  const params = new URLSearchParams(search);
+  // Account links win, even one whose token is missing.
+  const accountLink = params.has('reset') || params.has('verify-email');
+  const id = accountLink ? null : params.get('device') || sessionStorage?.getItem(DEVICE_LINK_KEY);
+  return validDeviceLink(id) ? { name: 'devices', params: { deviceId: id.toLowerCase() } } : { name: 'dashboard', params: {} };
+}
+
+function removeDeviceLink(browser) {
+  const url = new URL(browser.location.href);
+  url.searchParams.delete('device');
+  // The whole address, not its path: a path that starts with "//" would be read
+  // as another host, which the browser refuses with an exception.
+  browser.history.replaceState(null, '', url.href);
+}
+
 function Shell() {
   const { can } = useAuth();
-  const [route, setRoute] = useState({ name: 'dashboard', params: {} });
+  const [route, setRoute] = useState(() => deviceLinkRoute(location.search, sessionStorage));
   const [theme, setTheme] = useState(() => localStorage.getItem('rmm-theme') || 'dark');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const navigate = (name, params = {}) => { setRoute({ name, params }); setMobileNavOpen(false); };
+
+  uE(() => {
+    if (route.name === 'devices' && route.params.deviceId) {
+      removeDeviceLink(window);
+      window.sessionStorage.removeItem(DEVICE_LINK_KEY);
+    }
+  }, []);
 
   uE(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -564,7 +609,7 @@ async function restoreConsoleAuth(transport, browser, authKey, share, accountLin
   const hash = new URLSearchParams((location.hash || '').replace(/^#/, ''));
   const code = hash.get('sso_code');
   if (hash.has('sso_code') || hash.has('sso_token')) {
-    history.replaceState(null, '', location.pathname + location.search);
+    history.replaceState(null, '', location.href.split('#')[0]);
   }
   if (code) {
     try {
@@ -639,17 +684,26 @@ function App() {
   // in history, or be re-sent as a Referer when the page loads anything.
   uE(() => {
     if (!resetToken && !verifyToken) return;
+    window.sessionStorage.removeItem(DEVICE_LINK_KEY);
     const url = new URL(window.location.href);
     url.searchParams.delete('reset');
     url.searchParams.delete('verify-email');
+    // Account links take precedence even after their one-time token is consumed.
+    url.searchParams.delete('device');
     window.history.replaceState({}, '', url);
   }, []);
 
+  // Only while signed in: a stored session that turns out to be expired as the
+  // page opens leaves a device link in place for the sign-in that follows.
   uE(() => {
-    // Not while a session is being restored: another one may still be good.
-    const expired = () => setAuth((current) => (current ? null : current));
+    if (!auth) return;
+    const expired = () => { window.sessionStorage.removeItem(DEVICE_LINK_KEY); setAuth(null); };
     window.addEventListener('rmm-auth-expired', expired);
     return () => window.removeEventListener('rmm-auth-expired', expired);
+  }, [!!auth]);
+
+  uE(() => {
+    savePendingDeviceLink(window);
   }, []);
 
   uE(() => {
@@ -664,6 +718,7 @@ function App() {
 
   // Every tab leaves at once: none of them waits for the server to answer.
   const logout = () => {
+    window.sessionStorage.removeItem(DEVICE_LINK_KEY);
     tabNote.set(SIGNED_OUT_KEY, '1');
     sessionShare?.signedOut(api.currentSession()?.token);
     api.logout();

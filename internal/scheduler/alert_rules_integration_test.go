@@ -146,7 +146,7 @@ func TestPatchJobAndRebootRuleLifecycleIntegration(t *testing.T) {
 		if _, err := st.SetApproval(ctx, rows[0].PatchID, models.ScopeAgent, a.ID, "approve", "manual", "operator"); err != nil {
 			t.Fatal(err)
 		}
-		if msg, err := st.ClaimApprovedPatches(ctx, a.ID, nil); err != nil || len(msg.Identifiers) != 1 {
+		if msg, _, err := st.ClaimApprovedPatches(ctx, a.ID, nil); err != nil || len(msg.Identifiers) != 1 {
 			t.Fatalf("claim %v: %v", msg, err)
 		}
 	}

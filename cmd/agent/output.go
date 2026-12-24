@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os/exec"
 	"strings"
 	"unicode/utf8"
@@ -120,8 +121,10 @@ const psUTF8Output = "try { [Console]::OutputEncoding = New-Object System.Text.U
 // scripts do not get this request: it also changes how PowerShell reads the
 // output of the programs a script runs, and a script parsing that could break.
 func agentPowerShell(ctx context.Context, script string) (string, error) {
-	out, err := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", psUTF8Output+script).Output()
-	if err != nil {
+	cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", psUTF8Output+script)
+	cmd.WaitDelay = scriptOutputWait // a program it started may keep the output open
+	out, err := cmd.Output()
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return "", err
 	}
 	return strings.TrimPrefix(decodeConsoleOutput(out), "\ufeff"), nil

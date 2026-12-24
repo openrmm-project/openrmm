@@ -66,24 +66,59 @@ func (s *Service) DispatchScan(ctx context.Context, agentID string, refresh bool
 
 // DispatchInstall claims approved patches before delivery and always sends their
 // explicit identifiers. This prevents unapproved patches and duplicate requests
-// from reaching an endpoint package manager.
+// from reaching an endpoint package manager. Windows feature updates go in a
+// request of their own, sent after the other patches, so the agent can give
+// them the longer time they need without giving it to every patch. The agent
+// runs one install request at a time.
 func (s *Service) DispatchInstall(ctx context.Context, agentID string, identifiers []string) error {
-	claimed, err := s.store.ClaimApprovedPatches(ctx, agentID, identifiers)
+	patches, featureUpdates, err := s.store.ClaimApprovedPatches(ctx, agentID, identifiers)
 	if err != nil {
 		return err
 	}
-	if len(claimed.Identifiers) == 0 {
+	if len(patches.Identifiers) == 0 && len(featureUpdates.Identifiers) == 0 {
 		return ErrNoApproved
 	}
+	if len(patches.Identifiers) > 0 {
+		if err := s.sendInstall(ctx, agentID, patches); err != nil {
+			if cleanupErr := s.requeue(ctx, agentID, featureUpdates); cleanupErr != nil {
+				return errors.Join(err, cleanupErr)
+			}
+			return err
+		}
+	}
+	if len(featureUpdates.Identifiers) > 0 {
+		if err := s.sendInstall(ctx, agentID, featureUpdates); err != nil {
+			if len(patches.Identifiers) == 0 {
+				return err
+			}
+			// The other patches are on their way. The feature updates went back
+			// to approved, for the next install.
+			log.Printf("patches: feature updates for %s not sent: %v", agentID, err)
+		}
+	}
+	return nil
+}
+
+// sendInstall sends one claimed install request, and releases the claim when
+// the request cannot be queued.
+func (s *Service) sendInstall(ctx context.Context, agentID string, claimed protocol.PatchInstallMsg) error {
 	if err := s.send(agentID, protocol.MsgPatchInstall, claimed); err != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if cleanupErr := s.store.RequeueClaimedPatches(cleanupCtx, agentID, claimed.RequestID); cleanupErr != nil {
+		if cleanupErr := s.requeue(ctx, agentID, claimed); cleanupErr != nil {
 			return errors.Join(ErrOffline, cleanupErr)
 		}
 		return ErrOffline
 	}
 	return nil
+}
+
+// requeue returns the patches of an undelivered install request to approved.
+func (s *Service) requeue(ctx context.Context, agentID string, claimed protocol.PatchInstallMsg) error {
+	if len(claimed.Identifiers) == 0 {
+		return nil // nothing was claimed for it
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return s.store.RequeueClaimedPatches(cleanupCtx, agentID, claimed.RequestID)
 }
 
 // DispatchReboot records a request, not a successful restart. Subsequent

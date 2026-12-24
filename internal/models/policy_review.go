@@ -198,6 +198,9 @@ func ValidatePatchPolicy(p *PatchPolicy) error {
 		return fmt.Errorf("name is longer than 200 characters")
 	}
 	for _, c := range p.AutoApprove {
+		if c == PatchClassUpgrade {
+			return fmt.Errorf("feature updates are never approved automatically: approve each one on its own")
+		}
 		if !slices.Contains(PatchPolicyClasses, c) {
 			return fmt.Errorf("unknown patch classification %q", c)
 		}

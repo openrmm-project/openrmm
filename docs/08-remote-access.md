@@ -33,6 +33,17 @@ native-desktop preflight. The UI disables native desktop when it confirms Waylan
 or no Xorg display; `unknown` never claims support and leaves the technician to
 choose a configured fallback provider.
 
+## Open a device from a link
+
+The console accepts `/?device=<device-id>` to open the Devices screen with that
+device's detail panel after password, two-factor or single sign-on. The id must
+be a UUID. Account links for password reset, email verification and guest join
+take precedence. The link opens only the panel; it does not start remote access
+or a job. Missing and inaccessible devices show the same generic load failure.
+The tab keeps the link while you sign in, also when single sign-on is refused and
+you try again. **Use another account** and opening the console without the link
+discard it.
+
 ## Providers
 
 ### `terminal` (elevated shell)

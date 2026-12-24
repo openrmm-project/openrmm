@@ -104,7 +104,7 @@ func Tools() []Tool {
 		}},
 		{Type: "function", Function: FunctionDef{
 			Name:        "list_patches",
-			Description: "List the OS patches/updates currently missing on a device (Windows KBs, Linux advisories) with their classification (security/critical/...), status, reboot requirement and scan_state freshness/last attempt/error, plus the device's reboot status (required/not_required/unknown; observation_fresh=false means it is the last known state, not a current one). Cached, legacy, failed or stale scans do not prove compliance; OS packages exclude Docker images and locally installed applications. Read-only — installing patches is a human/policy action.",
+			Description: "List the OS patches/updates currently missing on a device (Windows KBs, Linux advisories) with their classification (security/critical/...; upgrade is a Windows feature update, a new Windows version, which installs only once a person approves it), status, reboot requirement and scan_state freshness/last attempt/error, plus the device's reboot status (required/not_required/unknown; observation_fresh=false means it is the last known state, not a current one). Cached, legacy, failed or stale scans do not prove compliance; OS packages exclude Docker images and locally installed applications. Read-only — installing patches is a human/policy action.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"agent_id":{"type":"string","description":"target device id"}},"required":["agent_id"],"additionalProperties":false}`),
 		}},
 		{Type: "function", Function: FunctionDef{
@@ -260,7 +260,7 @@ func Tools() []Tool {
 			Description: "Propose a patch policy: which classifications to auto-approve and after how many days, exclusions, the maintenance window (weekdays and minutes of the day in an IANA time zone), reboot behaviour, and the clients, sites or devices it covers (each assignment can be narrowed to one OS and/or role, or cover every device; exclude_devices leaves chosen devices out). It is CREATED SWITCHED OFF: it approves, installs and reboots nothing until a person reviews it in Patches > Policies and activates it. Only unrestricted administrators may create one. Ask for the time zone rather than guess.",
 			Parameters: json.RawMessage(`{"type":"object","properties":{
 				"name":{"type":"string"},
-				"auto_approve":{"type":"array","items":{"type":"string","enum":["security","critical","important","moderate","optional","other"]},"description":"classifications approved automatically once old enough; empty = approve nothing automatically"},
+				"auto_approve":{"type":"array","items":{"type":"string","enum":["security","critical","important","moderate","optional","other"]},"description":"classifications approved automatically once old enough; empty = approve nothing automatically. Windows feature updates (\"upgrade\") are never approved automatically"},
 				"auto_approve_age_days":{"type":"integer","description":"days a patch must be known before it is auto-approved (default 7)"},
 				"exclusions":{"type":"array","items":{"type":"string"},"description":"patch identifiers or classifications never to install"},
 				"window_days":{"type":"array","items":{"type":"integer"},"description":"weekdays installs may run, 0 = Sunday; empty = any day"},

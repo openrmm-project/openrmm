@@ -4,6 +4,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -48,6 +49,9 @@ const (
 	PatchModerate  = "moderate"
 	PatchOptional  = "optional"
 	PatchOther     = "other"
+	// PatchUpgrade is a Windows feature update: a new version of Windows rather
+	// than a fix for the installed one. It installs only on a person's approval.
+	PatchUpgrade = "upgrade"
 )
 
 // PatchScanMsg asks the agent to scan for missing OS patches and reply with a
@@ -96,6 +100,10 @@ type PatchReportMsg struct {
 	OS        string      `json:"os"`
 	Patches   []PatchItem `json:"patches"`
 	Error     string      `json:"error,omitempty"`
+	// ClassifiesUpgrades says this agent tells Windows feature updates apart, so
+	// its "other" is a finding. An agent that predates the field reports a
+	// feature update as "other" because it does not know better.
+	ClassifiesUpgrades bool `json:"classifies_upgrades,omitempty"`
 }
 
 // PatchInstallMsg tells the agent to install explicitly approved patch
@@ -103,6 +111,11 @@ type PatchReportMsg struct {
 type PatchInstallMsg struct {
 	RequestID   string   `json:"request_id"`
 	Identifiers []string `json:"identifiers"`
+	// FeatureUpdates marks a request that carries only Windows feature updates.
+	// They download several gigabytes and install for a long time before the
+	// restart that finishes them, so the agent allows them longer than other
+	// patches. An agent that predates the field applies its usual limit.
+	FeatureUpdates bool `json:"feature_updates,omitempty"`
 }
 
 // PatchResultItem is the per-patch install outcome.
@@ -221,6 +234,11 @@ type JobMsg struct {
 type JobCancelMsg struct {
 	JobID string `json:"job_id"`
 }
+
+// WithoutNUL removes NUL characters from what a script or check printed. They
+// carry no text, and PostgreSQL refuses a value that has one: the result was
+// never stored, and the agent sent it again for good.
+func WithoutNUL(s string) string { return strings.ReplaceAll(s, "\x00", "") }
 
 // JobResultMsg is returned by the agent after running a job.
 type JobResultMsg struct {

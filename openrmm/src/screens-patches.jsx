@@ -8,6 +8,8 @@ const PATCH_CLASS_STYLE = {
   moderate: 'text-warn bg-warnsoft border-warn/25',
   optional: 'text-faint bg-raised border-line2',
   other: 'text-faint bg-raised border-line2',
+  // A feature update is a new Windows version: never approved automatically.
+  upgrade: 'text-brandhi bg-brandsoft border-brand/25',
 };
 function ClassBadge({ c }) {
   return <span className={cx('inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide', PATCH_CLASS_STYLE[c] || PATCH_CLASS_STYLE.other)}>{tEnum('patch.class', c)}</span>;

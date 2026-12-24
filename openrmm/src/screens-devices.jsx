@@ -138,7 +138,7 @@ function RebootDetails({ device }) {
   </div>;
 }
 
-function DevicesScreen({ navigate }) {
+function DevicesScreen({ navigate, route }) {
   const devicesQ = useQuery(['devices'], () => api.listDevices(), { invalidateOn: ['devices'], poll: 10000 });
   const { can } = useAuth();
   const sitesQ = useQuery(['sites-all'], () => can('clients.view') ? api.listSites() : Promise.resolve({ sites: [] }), { invalidateOn: ['org'] });
@@ -163,7 +163,7 @@ function DevicesScreen({ navigate }) {
     return next;
   });
   const shows = (key) => !hiddenCols.includes(key);
-  const [selected, setSelected] = useState(null);
+  const [selected, setSelected] = useState(() => route?.params?.deviceId || null);
   const [bulkOpen, setBulkOpen] = useState(false);
   const presence = useRemotePresence();
   // Department names for the list's Department column and the pending-operations
@@ -866,7 +866,8 @@ function DeviceDetail({ id, onClose, navigate, sites, clients, initialTab }) {
           </div>
         </>
       )}
-      {!d && <div className="flex-1 flex items-center justify-center"><Spinner size={22} /></div>}
+      {!d && devQ.error && <div className="flex-1 flex items-center justify-center p-6"><EmptyState icon="alert" title={t('dmon.loadFailed')} action={<Button variant="secondary" icon="close" onClick={onClose}>{t('action.close')}</Button>} /></div>}
+      {!d && !devQ.error && <div className="flex-1 flex items-center justify-center"><Spinner size={22} /></div>}
       {remote && <RemoteViewer deviceId={remote.deviceId} hostname={remote.hostname} os={remote.os} filesOnly={remote.filesOnly} onClose={() => setRemote(null)} />}
       {term && <TerminalViewer deviceId={term.deviceId} hostname={term.hostname} onClose={() => setTerm(null)} />}
       {d && <ShareAccessModal open={shareOpen} onClose={() => setShareOpen(false)} device={d} />}
@@ -1304,7 +1305,7 @@ function GuestJoinScreen() {
   const [ended, setEnded] = useState('');
   useEffect(() => {
     if (location.hash) {
-      history.replaceState(null, '', location.pathname + location.search);
+      history.replaceState(null, '', location.href.split('#')[0]);
       try {
         RemoteChat.forget(JSON.parse(sessionStorage.getItem(GUEST_STORE) || 'null')?.requestId);
         sessionStorage.removeItem(GUEST_STORE);
@@ -1888,6 +1889,14 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
         if (ev.cryptoFailed) {
           approvalPendingRef.current = false;
           setStatus('closed'); setNotice(t('viewer.encryptionFailed')); toast.error(t('viewer.encryptionFailed')); return;
+        }
+        if (ev.code === 4415) {
+          // The access this session was opened with ended (internal/remote/relay.go),
+          // so connecting again would be refused. Before the approval check below,
+          // which would say that the person at the device refused.
+          approvalPendingRef.current = false;
+          setApproval(null);
+          setStatus('closed'); setNotice(t('viewer.accessEnded')); toast.error(t('viewer.accessEnded')); return;
         }
         if (approvalPendingRef.current) {
           // Never auto-reconnect while waiting for end-user approval: doing so
@@ -2474,6 +2483,7 @@ function TerminalViewer({ deviceId, hostname, onClose }) {
         if (stopped) return;
         setEncrypted(false); setStatus('closed');
         if (event.cryptoFailed) toast.error(t('viewer.encryptionFailed'));
+        if (event.code === 4415) term.write('\r\n\x1b[33m' + t('viewer.accessEnded') + '\x1b[0m\r\n');
       };
       ws.onerror = () => {};
     };
@@ -2980,7 +2990,7 @@ function DevicePatches({ id, hostname }) {
   const q = useQuery([id, 'dpatches'], () => api.devicePatches(id), { invalidateOn: ['patches'], poll: 5000 });
   const patches = q.data?.patches || [];
   const approved = patches.filter((p) => p.status === 'approved').length;
-  const classColor = (c) => (c === 'security' || c === 'critical') ? 'text-bad' : (c === 'important' || c === 'moderate') ? 'text-warn' : 'text-faint';
+  const classColor = (c) => (c === 'security' || c === 'critical') ? 'text-bad' : (c === 'important' || c === 'moderate') ? 'text-warn' : c === 'upgrade' ? 'text-brandhi' : 'text-faint';
   const act = async (fn, msg) => { try { await fn(); toast.info(msg); window.dataBus.emit('patches'); } catch (e) { toast.error(t('common.failed'), e.message); } };
   return (
     <div>

@@ -66,6 +66,11 @@ tag.
   rename and pin conversations with `PATCH /api/chat/sessions/{id}`.
   Migration 054 adds `chat_sessions.pinned_at` and `chat_sessions.title_custom`
   ([#408](https://github.com/openrmm-project/openrmm/pull/408)).
+- **Open a device from a console link.** `/?device=<device-id>` opens the
+  Devices detail panel after password, two-factor or single sign-on. Invalid
+  non-UUID values are ignored. Missing and out-of-scope devices show the same
+  generic load failure, and opening the panel does not start a remote session
+  ([#415](https://github.com/openrmm-project/openrmm/pull/415)).
 
 ### Changed
 
@@ -105,6 +110,41 @@ tag.
   stayed blank. It now works without remembering the theme, the columns or the
   sign-in after a reload. Encrypted remote sessions still need site data: the
   browser has to remember each device's key to notice when it changes.
+- **A remote session ends with the access it was opened with.** When a
+  technician signs out, changes the password, or has the account disabled or
+  deleted, the server closes their desktop, terminal and file-transfer sessions
+  at once, and within 30 seconds when the sign-in expires or the role or scope
+  no longer allows them. The guests that technician let in leave too, and the
+  console says why instead of reconnecting
+  ([#426](https://github.com/openrmm-project/openrmm/pull/426)).
+- **A patch policy no longer approves Windows feature updates.** A feature
+  update (a new Windows version, or the move from Windows 10 to 11) has no
+  MSRC severity, so it was classified `other`, and a policy that auto-approves
+  `other` approved it. It now has a classification of its own, `upgrade`,
+  which installs only once a person approves it: a policy cannot list it,
+  automatic approval skips it, and the install claims it only with a recorded
+  approval. Feature updates a policy had already approved go back to pending.
+  An approved feature update is sent to the agent in a request of its own,
+  which the agent allows 6 hours instead of 45 minutes: the download of
+  several gigabytes plus an install that Windows Update runs at low priority.
+  The agent checks the category again and refuses a feature update in any
+  other request. The console shows the new classification, and the
+  auto-approve hint says feature updates are never approved automatically.
+- **Windows security updates are classified `security` on any display
+  language.** The agent matched the English category name "Security Updates",
+  which a Windows in another language reports translated, so its security
+  updates were classified by severity instead and a policy that auto-approves
+  only `security` skipped them. Windows categories are now matched by their
+  IDs.
+- **An install that reaches its time limit says so.** The agent stops the
+  package manager at the limit, and the result read only "exit status 1"; it
+  now says the install did not finish within the limit.
+- **A running patch install holds back the agent's own update and the policy's
+  restart.** An agent that updated itself during an install lost its result. A
+  policy restart sent meanwhile waited on the device and could happen hours
+  later, outside the maintenance window. The result of an install that ends
+  while the connection is down is also no longer lost, and a program that a
+  package started no longer keeps an install from ending.
 - **The Windows remote chat opens after the user approves the session.** On some
   sessions Windows refused to register its window, because it reused a brush
   that Windows had deleted along with the approval window. The chat also opens
@@ -179,6 +219,12 @@ tag.
   search and CSV export and shows a button to restore all columns for that
   report. The selection is remembered across reloads
   ([#414](https://github.com/openrmm-project/openrmm/pull/414)).
+- **A script or check that prints a NUL character is recorded.** The database
+  does not accept that character, so the result was refused: the job stayed
+  "sent" after the script had finished, a check kept its previous state, and the
+  agent sent the same result again every 20 seconds. The character is now
+  removed on the server, and results still waiting on a device are recorded
+  after the update.
 
 ## [0.14.2] - 2026-12-16
 

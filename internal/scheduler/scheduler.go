@@ -297,6 +297,9 @@ func (s *Scheduler) patchTick(ctx context.Context, agents []models.Agent, now ti
 			_, _ = s.patches.DispatchScan(ctx, id, false)
 		}
 	}
+	if _, err := s.store.ResetAutomaticFeatureUpdateApprovals(ctx); err != nil {
+		log.Printf("patch feature update approvals: %v", err)
+	}
 	pendingReboot := map[string]bool{}
 	if ids, err := s.store.RebootEligibleAgents(ctx); err == nil {
 		for _, id := range ids {
@@ -631,7 +634,7 @@ func (s *Scheduler) OnCheckResult(ctx context.Context, agentID string, res proto
 		// compromised endpoint poison history/detail responses with such a value.
 		res.Value = nil
 	}
-	res.Output = truncateCheckOutput(res.Output)
+	res.Output = truncateCheckOutput(protocol.WithoutNUL(res.Output))
 	check, err := s.store.GetCheck(ctx, res.CheckID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {

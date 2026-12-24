@@ -110,7 +110,7 @@ func TestDeviceHistoryE2EIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	claimed, err := f.store.ClaimApprovedPatches(ctx, a.ID, nil)
+	claimed, _, err := f.store.ClaimApprovedPatches(ctx, a.ID, nil)
 	if err != nil || len(claimed.Identifiers) != 2 {
 		t.Fatalf("claimed %v, %v; want KB5001 and KB5002", claimed, err)
 	}

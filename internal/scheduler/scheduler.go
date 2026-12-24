@@ -634,7 +634,7 @@ func (s *Scheduler) OnCheckResult(ctx context.Context, agentID string, res proto
 		// compromised endpoint poison history/detail responses with such a value.
 		res.Value = nil
 	}
-	res.Output = truncateCheckOutput(res.Output)
+	res.Output = truncateCheckOutput(protocol.WithoutNUL(res.Output))
 	check, err := s.store.GetCheck(ctx, res.CheckID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {

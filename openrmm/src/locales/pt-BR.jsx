@@ -336,6 +336,7 @@
   'remote.alreadyConnectedTo': '{who} a {host}.',
   'remote.ready': 'Sessão remota pronta',
   'remote.openedTab': '{provider} aberto em uma nova aba',
+  'remote.popupBlocked': 'O navegador bloqueou a nova aba. Permita pop-ups para este site e tente novamente.',
   "remote.openedByHostname": "O MeshCentral foi aberto pelo hostname {host}. Se aparecer outro computador, vincule o nó deste dispositivo.",
   'remote.failed': 'Falha no acesso remoto',
   'remote.enterId': 'Informe o {label} deste dispositivo:',

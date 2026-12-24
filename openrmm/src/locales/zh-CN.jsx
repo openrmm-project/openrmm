@@ -330,6 +330,7 @@
   'remote.alreadyConnectedTo': '{who}（{host}）。',
   'remote.ready': '远程会话已就绪',
   'remote.openedTab': '已在新标签页中打开 {provider}',
+  'remote.popupBlocked': '浏览器阻止了新标签页。请允许此网站弹出窗口，然后重试。',
   "remote.openedByHostname": "已按主机名 {host} 打开 MeshCentral。如果显示的是另一台计算机，请关联此设备的节点。",
   'remote.failed': '远程连接失败',
   'remote.enterId': '请输入此设备的 {label}：',

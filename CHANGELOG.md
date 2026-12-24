@@ -66,6 +66,11 @@ tag.
   rename and pin conversations with `PATCH /api/chat/sessions/{id}`.
   Migration 054 adds `chat_sessions.pinned_at` and `chat_sessions.title_custom`
   ([#408](https://github.com/openrmm-project/openrmm/pull/408)).
+- **Open a device from a console link.** `/?device=<device-id>` opens the
+  Devices detail panel after password, two-factor or single sign-on. Invalid
+  non-UUID values are ignored. Missing and out-of-scope devices show the same
+  generic load failure, and opening the panel does not start a remote session
+  ([#415](https://github.com/openrmm-project/openrmm/pull/415)).
 
 ### Changed
 
@@ -86,6 +91,17 @@ tag.
   check requires both of any cached image build
   ([#404](https://github.com/openrmm-project/openrmm/pull/404),
   [#405](https://github.com/openrmm-project/openrmm/pull/405)).
+- **A new console tab uses the sign-in of one already open.** Each tab kept its
+  own session, so a console link opened from a ticketing or documentation system
+  asked for the password and second factor again while the console was signed in
+  one tab over. The session still lives only in open tabs of the same browser,
+  and the server checks it before anything opens. **Sign out** now signs out every
+  tab that shares the session at once, and ends a remote session open in a tab of
+  its own. With different accounts in different tabs, a new one shows the sign-in
+  page. The address of the remote viewer connects only when the console opened it.
+  See
+  [docs/13-security-rollout.md](docs/13-security-rollout.md#frontend-csp)
+  ([#423](https://github.com/openrmm-project/openrmm/pull/423)).
 
 ### Fixed
 

@@ -330,6 +330,7 @@
   'remote.alreadyConnectedTo': '{who} mit {host}.',
   'remote.ready': 'Remotesitzung bereit',
   'remote.openedTab': '{provider} in neuem Tab geöffnet',
+  'remote.popupBlocked': 'Der Browser hat den neuen Tab blockiert. Erlauben Sie Pop-ups für diese Website und versuchen Sie es erneut.',
   "remote.openedByHostname": "MeshCentral wurde über den Hostnamen {host} geöffnet. Zeigt es einen anderen Computer, verknüpfen Sie den Knoten dieses Geräts.",
   'remote.failed': 'Remotezugriff fehlgeschlagen',
   'remote.enterId': '{label} für dieses Gerät eingeben:',

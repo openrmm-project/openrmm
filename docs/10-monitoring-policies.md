@@ -374,7 +374,9 @@ patch policies have the same in their form.
   Site A left out, an assignment to one device of Site A does not reach it.
 - An exception for a client, site or department covers every device in it. A
   device that joins later is left out too. A device that moves elsewhere is no
-  longer covered.
+  longer covered. So whoever may move devices, for example a user restricted to
+  that client, can take one out of the policy by moving it into a department
+  that is left out. Where that matters, leave out single devices instead.
 - Adding or removing an exception takes the same rights over its scope as an
   assignment. The list shows only what the reader may see.
 - Deleting a client, site, department or device removes its exceptions. The

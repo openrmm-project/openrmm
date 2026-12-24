@@ -455,6 +455,7 @@
   'viewer.activeBody': 'Ihre Remotesitzung auf {host} ist in einem anderen Tab oder Fenster geöffnet. Fahren Sie hier fort, um sie zu übernehmen; der andere Tab wird getrennt.',
   'viewer.replacedTitle': 'Sitzung in anderen Tab verschoben',
   'viewer.replacedBody': 'Sie haben diese Sitzung in einem anderen Tab oder Fenster fortgesetzt, daher wurde diese getrennt.',
+  'viewer.accessEnded': 'Die Remotesitzung wurde beendet, weil Ihr Zugriff darauf geendet hat. Wenn Sie weiterhin eine Verbindung benötigen, melden Sie sich erneut an oder wenden Sie sich an einen Administrator.',
   'viewer.continueHere': 'Hier fortfahren',
   'viewer.fullscreenFailed': 'Vollbild fehlgeschlagen',
   'viewer.fullscreenDenied': 'Der Browser hat den Vollbildmodus verweigert.',

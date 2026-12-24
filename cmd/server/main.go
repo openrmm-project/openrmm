@@ -176,6 +176,7 @@ func main() {
 	// entitlement endpoint, when it names one (OpenRMM Cloud).
 	go srv.RunDeviceLimit(schedCtx)
 	go srv.RunSupportLink(schedCtx)
+	go srv.RunRemoteAccess(schedCtx)
 
 	httpServer := &http.Server{
 		Addr:         cfg.HTTPAddr,

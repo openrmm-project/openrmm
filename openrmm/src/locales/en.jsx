@@ -468,6 +468,7 @@
   'viewer.activeBody': 'Your remote session on {host} is open in another tab or window. Continue here to move it; the other tab will be disconnected.',
   'viewer.replacedTitle': 'Session moved to another tab',
   'viewer.replacedBody': 'You continued this session in another tab or window, so this one was disconnected.',
+  'viewer.accessEnded': 'The remote session was closed because your access to it ended. If you still need to connect, sign in again or ask an administrator.',
   'viewer.continueHere': 'Continue here',
   'viewer.fullscreenFailed': 'Full screen failed',
   'viewer.fullscreenDenied': 'The browser denied full-screen mode.',

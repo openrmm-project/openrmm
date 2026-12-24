@@ -461,6 +461,7 @@
   'viewer.activeBody': 'Sua sessão remota em {host} está aberta em outra aba ou janela. Continue aqui para trazê-la; a outra aba será desconectada.',
   'viewer.replacedTitle': 'Sessão movida para outra aba',
   'viewer.replacedBody': 'Você continuou esta sessão em outra aba ou janela, por isso esta foi desconectada.',
+  'viewer.accessEnded': 'A sessão remota foi encerrada porque seu acesso a ela terminou. Se ainda precisar conectar, entre novamente ou fale com um administrador.',
   'viewer.continueHere': 'Continuar aqui',
   'viewer.fullscreenFailed': 'Falha ao entrar em tela cheia',
   'viewer.fullscreenDenied': 'O navegador recusou o modo tela cheia.',

@@ -105,6 +105,13 @@ tag.
 
 ### Fixed
 
+- **A remote session ends with the access it was opened with.** When a
+  technician signs out, changes the password, or has the account disabled or
+  deleted, the server closes their desktop, terminal and file-transfer sessions
+  at once, and within 30 seconds when the sign-in expires or the role or scope
+  no longer allows them. The guests that technician let in leave too, and the
+  console says why instead of reconnecting
+  ([#426](https://github.com/openrmm-project/openrmm/pull/426)).
 - **A patch policy no longer approves Windows feature updates.** A feature
   update (a new Windows version, or the move from Windows 10 to 11) has no
   MSRC severity, so it was classified `other`, and a policy that auto-approves

@@ -259,7 +259,9 @@ cannot record its own absence.
 - **Disabling an account** (`POST /api/users/{id}/disable`, `users.manage`) is the
   non-destructive counterpart to deleting one: access stops, the account and its
   audit trail stay. Live sessions are ended immediately — a disable that leaves an
-  open tab working is not a disable — API tokens bound to that user stop, alert
+  open tab working is not a disable — and so are the
+  [native remote sessions](08-remote-access.md#when-the-access-ends) opened from
+  them. API tokens bound to that user stop, alert
   mail stops, and no password reset is issued. Unbound API tokens are unaffected.
   You cannot disable your own account or the built-in `admin`. Deletion still
   exists and still cascades; prefer disable for a person who left, so what the
@@ -390,7 +392,8 @@ exposes no secrets).
   agent/relay WebSockets cap per-message reads (8 MiB / 32 MiB via
   `SetReadLimit`) — a single peer can't force an unbounded allocation.
 - **Rate limiting** (`httprate`): 10/min per IP on `/api/auth/*` (anti
-  brute-force); on `/mcp`, a per-IP flood net of 600/min
+  brute-force), except signing out, which has 60/min of its own so that a busy
+  network cannot keep a session alive; on `/mcp`, a per-IP flood net of 600/min
   (`RMM_MCP_IP_RATE_LIMIT`) in front of auth and then a budget of 300/min per
   bearer token (`RMM_MCP_RATE_LIMIT`), so consumers that share one gateway
   address do not spend each other's budget; and a safety net across the authenticated API

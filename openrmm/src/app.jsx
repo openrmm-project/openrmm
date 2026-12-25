@@ -4,8 +4,13 @@ const { useState: uS, useEffect: uE, useContext: uC, createContext: cCtx } = Rea
 // Apply the persisted theme at module load so every entry point matches the
 // user's choice — including the standalone remote tab (?dev=…), which renders
 // before the console's theme effect runs and would otherwise fall back to dark.
+// A browser set to block site data throws on every access to storage: the
+// choice then lasts as long as the page.
+function storedTheme() {
+  try { return localStorage.getItem('rmm-theme') || 'dark'; } catch (e) { return 'dark'; }
+}
 (function applyStoredTheme() {
-  const stored = localStorage.getItem('rmm-theme') || 'dark';
+  const stored = storedTheme();
   document.documentElement.classList.toggle('dark', stored === 'dark');
   document.documentElement.classList.toggle('light', stored !== 'dark');
 })();
@@ -107,7 +112,7 @@ function LoginScreen({ onAuthed, onForgot }) {
       setStep('password');
     } finally { setBusy(false); }
   };
-  const anotherAccount = () => { removeDeviceLink(window); sessionStorage.removeItem(DEVICE_LINK_KEY); setStep('who'); setPassword(''); setCode(''); setNeed2fa(false); setErr(null); };
+  const anotherAccount = () => { removeDeviceLink(window); tabNote.drop(DEVICE_LINK_KEY); setStep('who'); setPassword(''); setCode(''); setNeed2fa(false); setErr(null); };
 
   const doLogin = async () => {
     if (busy || !username.trim() || !password) return;
@@ -534,7 +539,8 @@ function savePendingDeviceLink(browser) {
   const id = params.get('device');
   const accountLink = params.has('reset') || params.has('verify-email');
   if (!accountLink && validDeviceLink(id)) {
-    // Full: the link is still in the address, which is enough without single sign-on.
+    // Full or blocked: the link is still in the address, which is enough without
+    // single sign-on.
     try { browser.sessionStorage.setItem(DEVICE_LINK_KEY, id.toLowerCase()); } catch (e) {}
     return;
   }
@@ -544,14 +550,14 @@ function savePendingDeviceLink(browser) {
   // for whoever signs in next.
   const hash = new URLSearchParams((browser.location.hash || '').replace(/^#/, ''));
   if (!accountLink && !params.has('device') && (hash.has('sso_code') || hash.has('sso_error'))) return;
-  browser.sessionStorage.removeItem(DEVICE_LINK_KEY);
+  try { browser.sessionStorage.removeItem(DEVICE_LINK_KEY); } catch (e) {}
 }
 
-function deviceLinkRoute(search, sessionStorage) {
+function deviceLinkRoute(search, pending) {
   const params = new URLSearchParams(search);
   // Account links win, even one whose token is missing.
   const accountLink = params.has('reset') || params.has('verify-email');
-  const id = accountLink ? null : params.get('device') || sessionStorage?.getItem(DEVICE_LINK_KEY);
+  const id = accountLink ? null : params.get('device') || pending;
   return validDeviceLink(id) ? { name: 'devices', params: { deviceId: id.toLowerCase() } } : { name: 'dashboard', params: {} };
 }
 
@@ -565,22 +571,22 @@ function removeDeviceLink(browser) {
 
 function Shell() {
   const { can } = useAuth();
-  const [route, setRoute] = useState(() => deviceLinkRoute(location.search, sessionStorage));
-  const [theme, setTheme] = useState(() => localStorage.getItem('rmm-theme') || 'dark');
+  const [route, setRoute] = useState(() => deviceLinkRoute(location.search, tabNote.get(DEVICE_LINK_KEY)));
+  const [theme, setTheme] = useState(storedTheme);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const navigate = (name, params = {}) => { setRoute({ name, params }); setMobileNavOpen(false); };
 
   uE(() => {
     if (route.name === 'devices' && route.params.deviceId) {
       removeDeviceLink(window);
-      window.sessionStorage.removeItem(DEVICE_LINK_KEY);
+      tabNote.drop(DEVICE_LINK_KEY);
     }
   }, []);
 
   uE(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
     document.documentElement.classList.toggle('light', theme === 'light');
-    localStorage.setItem('rmm-theme', theme);
+    try { localStorage.setItem('rmm-theme', theme); } catch (e) {}
   }, [theme]);
 
   uE(() => {
@@ -717,7 +723,7 @@ function App() {
   // in history, or be re-sent as a Referer when the page loads anything.
   uE(() => {
     if (!resetToken && !verifyToken) return;
-    window.sessionStorage.removeItem(DEVICE_LINK_KEY);
+    tabNote.drop(DEVICE_LINK_KEY);
     const url = new URL(window.location.href);
     url.searchParams.delete('reset');
     url.searchParams.delete('verify-email');

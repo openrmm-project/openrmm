@@ -46,7 +46,18 @@ test('a browser with no room left still opens the link from the address', () => 
   const b = browser(`?device=${validId}`);
   b.sessionStorage.setItem = () => { throw new Error('QuotaExceededError'); };
   assert.doesNotThrow(() => sandbox.savePendingDeviceLink(b));
-  assert.equal(sandbox.deviceLinkRoute(b.location.search, b.sessionStorage).params.deviceId, validId);
+  assert.equal(sandbox.deviceLinkRoute(b.location.search, b.sessionStorage.getItem(key)).params.deviceId, validId);
+});
+
+test('a browser that blocks site data opens the console and its links', () => {
+  for (const search of ['', `?device=${validId}`, '?device=x', '?reset=token']) {
+    const b = browser(search);
+    Object.defineProperty(b, 'sessionStorage', { get() { throw new Error('SecurityError'); } });
+    assert.doesNotThrow(() => sandbox.savePendingDeviceLink(b), search);
+  }
+  // Every other note of the console goes through a guard too.
+  const bare = source.split('\n').filter((line) => /(local|session)Storage\b/.test(line) && !/try \{|\/\//.test(line));
+  assert.deepEqual(bare.map((line) => line.trim()), ["own = JSON.parse(browser.sessionStorage.getItem(authKey) || 'null');"], 'inside a try of its own');
 });
 
 test('an invalid device URL clears an older pending id', () => {
@@ -54,7 +65,7 @@ test('an invalid device URL clears an older pending id', () => {
   b.sessionStorage.setItem(key, validId);
   sandbox.savePendingDeviceLink(b);
   assert.equal(b.sessionStorage.getItem(key), undefined);
-  assert.equal(sandbox.deviceLinkRoute(b.location.search, b.sessionStorage).name, 'dashboard');
+  assert.equal(sandbox.deviceLinkRoute(b.location.search, b.sessionStorage.getItem(key)).name, 'dashboard');
 });
 
 test('only an exact UUID is a device link', () => {
@@ -65,7 +76,7 @@ test('only an exact UUID is a device link', () => {
     const b = browser(`?device=${encodeURIComponent(value)}`);
     sandbox.savePendingDeviceLink(b);
     assert.equal(b.values.size, 0, `${JSON.stringify(value)} is not stored`);
-    assert.equal(sandbox.deviceLinkRoute(b.location.search, b.sessionStorage).name, 'dashboard', `${JSON.stringify(value)} opens no device`);
+    assert.equal(sandbox.deviceLinkRoute(b.location.search, b.sessionStorage.getItem(key)).name, 'dashboard', `${JSON.stringify(value)} opens no device`);
   }
   // Only the first value counts, so a second one cannot replace it.
   assert.equal(sandbox.deviceLinkRoute(`?device=x&device=${validId}`, null).name, 'dashboard');
@@ -129,7 +140,7 @@ test('the use-another-account handler clears the link from the tab and the addre
   b.sessionStorage.setItem(key, validId);
   const handler = source.match(/const anotherAccount = \(\) => \{[^\n]+\}/)?.[0];
   assert.ok(handler, 'anotherAccount handler is present');
-  const context = { URL, window: b, sessionStorage: b.sessionStorage, setStep() {}, setPassword() {}, setCode() {}, setNeed2fa() {}, setErr() {} };
+  const context = { URL, window: b, tabNote: { drop: (name) => b.sessionStorage.removeItem(name) }, setStep() {}, setPassword() {}, setCode() {}, setNeed2fa() {}, setErr() {} };
   vm.runInNewContext(`const DEVICE_LINK_KEY = '${key}'; ${functionSource('removeDeviceLink')}; ${handler}; anotherAccount();`, context);
   assert.equal(b.sessionStorage.getItem(key), undefined);
   assert.equal(b.history.url, '/?keep=yes');

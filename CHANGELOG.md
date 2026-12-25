@@ -125,6 +125,12 @@ tag.
 
 ### Fixed
 
+- **The console opens in a browser that blocks site data.** It read the saved
+  theme before drawing anything, which such a browser refuses, and the page
+  stayed blank. It now works without remembering the theme, the columns or the
+  sign-in after a reload. Encrypted remote sessions still need site data: the
+  browser has to remember each device's key to notice when it changes
+  ([#428](https://github.com/openrmm-project/openrmm/pull/428)).
 - **The development stack starts with the commands in the README.** On a new
   database the server could not sign in: `docker-compose.yml` used the restricted
   `openrmm_app` role, which has no login until someone gives it one. It now

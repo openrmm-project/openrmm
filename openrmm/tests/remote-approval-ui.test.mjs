@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 import { transformSync } from 'esbuild';
+import { scopeGlobals } from './scope-tree-helpers.mjs';
 
 const devicesSrc = await readFile(new URL('../src/screens-devices.jsx', import.meta.url), 'utf8');
 const rmm2Src = await readFile(new URL('../src/screens-rmm2.jsx', import.meta.url), 'utf8');
@@ -15,6 +16,7 @@ test('DeviceRemoteApproval shows read-only status without devices.remote.approva
   const calls = [];
   const emitted = [];
   const sandbox = {
+    ...scopeGlobals(),
     React: {
       createElement(type, props, ...children) {
         return typeof type === 'function' ? type({ ...props, children }) : { type, props: props || {}, children };
@@ -88,6 +90,7 @@ test('RemoteApprovalSelect offers two options on client and three on site/depart
   const toasts = [];
   let exempt = 0;
   const sandbox = {
+    ...scopeGlobals(),
     React: {
       createElement(type, props, ...children) {
         return typeof type === 'function' ? type({ ...props, children }) : { type, props: props || {}, children };
@@ -188,6 +191,7 @@ test('DeviceRemoteApproval read-only mode distinguishes explicit OFF override fr
     devicesSrc.indexOf('function DeviceDetail('),
   );
   const sandbox = {
+    ...scopeGlobals(),
     React: {
       createElement(type, props, ...children) {
         return typeof type === 'function' ? type({ ...props, children }) : { type, props: props || {}, children };
@@ -245,6 +249,7 @@ test('RemoteApprovalProposalReview treats inherit under ancestor_required=true a
     rmm2Src.indexOf('window.RemoteApprovalProposalsPanel = RemoteApprovalProposalsPanel;'),
   );
   const sandbox = {
+    ...scopeGlobals(),
     React: {
       createElement(type, props, ...children) {
         return typeof type === 'function' ? type({ ...props, children }) : { type, props: props || {}, children };
@@ -309,6 +314,7 @@ test('ApprovalRequiredIcon renders its own icon with hover tooltip instead of te
     rmm2Src.indexOf('function RemoteApprovalProposalsPanel('),
   );
   const sandbox = {
+    ...scopeGlobals(),
     React: {
       createElement(type, props, ...children) {
         return typeof type === 'function' ? type({ ...props, children }) : { type, props: props || {}, children };
@@ -368,6 +374,7 @@ test('removing the company logo asks first', async () => {
   const code = rmm2Src.slice(rmm2Src.indexOf('function RemoteChatLogoControl('), rmm2Src.indexOf('function RemoteProviderSettings('));
   const states = [], calls = []; let cursor = 0, tree;
   const sandbox = {
+    ...scopeGlobals(),
     React: { Fragment: 'Fragment', createElement: (type, props, ...children) => ({ type, props: props || {}, children }) },
     useState(initial) { const i = cursor++; if (!(i in states)) states[i] = initial; return [states[i], (v) => { states[i] = v; }]; },
     useEffect() {},

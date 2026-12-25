@@ -36,6 +36,7 @@ const sources = [
   'src/labels.jsx',
   'src/ui.jsx',
   'src/fleet-tree.jsx',
+  'src/scope-tree.jsx',
   'src/screens-core.jsx',
   'src/screens-devices.jsx',
   'src/screens-jobs.jsx',

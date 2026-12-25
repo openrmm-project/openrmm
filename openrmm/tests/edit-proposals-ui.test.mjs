@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 import { transformSync } from 'esbuild';
+import { scopeGlobals } from './scope-tree-helpers.mjs';
 
 // Edits the AI proposes are reviewed before anything changes: each screen
 // lists the ones waiting, the review shows the object now against after, and
@@ -16,6 +17,7 @@ const code = rmm.slice(rmm.indexOf('// ---- edits the AI proposed ----'), rmm.in
 function harness({ perms = null, data = {} } = {}) {
   const states = []; let cursor = 0; const calls = []; const toasts = []; const emitted = [];
   const sandbox = {
+    ...scopeGlobals({ clients: [{ id: 'c1', name: 'Acme' }], sites: [{ id: 's1', client_id: 'c1', name: 'Plant' }] }),
     React: { createElement(type, props, ...children) { return typeof type === 'function' ? type({ ...props, children }) : { type, props: props || {}, children }; } },
     useState(initial) { const i = cursor++; if (!(i in states)) states[i] = typeof initial === 'function' ? initial() : initial; return [states[i], (v) => { states[i] = typeof v === 'function' ? v(states[i]) : v; }]; },
     useQuery: (key) => ({ data: data[key.join(':')] }),
@@ -66,7 +68,7 @@ test('the review names every exception it adds or removes, with its kind', () =>
     names: { 'agent:dev-1': 'FILES-01', 'site:s1': 'Plant', 'group:g1': 'Finance' },
   }) } });
   const text = JSON.stringify(ui.render('EditProposalReview', { id: 'ep-1', onClose() {} }));
-  for (const shown of ['edits.excluded', 'sup.group.site: Plant', 'sup.group.group: Finance', 'edits.included', 'sup.group.agent: FILES-01']) assert.ok(text.includes(shown), shown + ' is shown');
+  for (const shown of ['edits.excluded', 'sup.scope.site: Acme ▸ Plant', 'sup.scope.group: Finance', 'edits.included', 'sup.scope.agent: FILES-01']) assert.ok(text.includes(shown), shown + ' is shown');
 });
 
 test('the review shows each changed field before and after, and applying it reloads the lists', async () => {

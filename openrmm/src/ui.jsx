@@ -226,13 +226,16 @@ function Tabs({ tabs, value, onChange, className = '' }) {
 }
 
 /* ------------------------------ form controls ----------------------------- */
-function Field({ label, hint, children, className = '' }) {
+// group is for a field with several controls: a label around them would press the
+// first one when someone clicks beside another.
+function Field({ label, hint, children, className = '', group = false }) {
+  const Box = group ? 'div' : 'label';
   return (
-    <label className={cx('block', className)}>
+    <Box className={cx('block', className)} {...(group ? { role: 'group', 'aria-label': label } : {})}>
       {label && <div className="text-[12px] font-medium text-muted mb-1.5">{label}</div>}
       {children}
       {hint && <div className="text-[11.5px] text-faint mt-1">{hint}</div>}
-    </label>
+    </Box>
   );
 }
 const inputCoreCls = 'w-full rounded-lg bg-app border text-ink placeholder:text-faint focus:outline-hidden focus:border-transparent focus:ring-2 transition';

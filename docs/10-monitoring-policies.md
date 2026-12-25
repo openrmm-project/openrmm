@@ -310,7 +310,8 @@ site, a department, or a specific agent (`policy_assignments`). An agent
 inherits every policy whose scope covers it (its own id, its department, its
 site, or its client). The console's policy drawer assigns to any of the four
 (`POST /api/policies/{id}/assignments`, where a department is `scope_type:
-group`) and shows a department with its site, since two sites may each have one
+group`), chosen in a [tree](14-frontend-design-brief.md#choosing-where-something-applies),
+and lists each with its client and site, since two clients may each have a site
 of the same name. Resolution happens
 in the store (`ChecksForAgent` / `TasksForAgent`), so one policy can push a
 baseline of checks/tasks to a whole client at once.
@@ -367,8 +368,8 @@ in a global value, and correct the role of devices whose policies matter.
 (`GET/POST /api/policies/{id}/exclusions`,
 `DELETE /api/policies/{id}/exclusions/{scopeType}/{scopeID}`, `policies.manage`,
 audited as `policy.exclude` / `policy.include`). The Exceptions tab of the
-policy drawer lists them with their kind and how many devices each leaves out;
-patch policies have the same in their form.
+policy drawer lists them with their kind, client and site, and how many devices
+each leaves out; patch policies have the same in their form.
 
 - An exception always wins, even over an assignment to a narrower scope. With
   Site A left out, an assignment to one device of Site A does not reach it.

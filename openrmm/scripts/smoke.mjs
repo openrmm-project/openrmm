@@ -466,7 +466,8 @@ const server = createServer(async (req, res) => {
       // The same site name in two clients, which only the tree tells apart.
       if (pathname === '/api/patches/patch-e2e/devices') return json(res, 200, { decide_fleet: true, decisions: [{ scope_type: 'agent', scope_id: 'pdev-0', name: 'PC-000', where: 'Acme · Main', decision: 'decline' }],
         devices: Array.from({ length: 120 }, (_, i) => ({ agent_id: 'pdev-' + i, hostname: 'PC-' + String(i).padStart(3, '0'), status: i ? 'missing' : 'excluded',
-          client_id: 'pc-' + i % 2, client: ['Acme', 'Globex'][i % 2], site_id: 'ps-' + i % 2, site: 'Main', group_id: '', group: '' })) });
+          client_id: 'pc-' + i % 2, client: ['Acme', 'Globex'][i % 2], site_id: 'ps-' + i % 2, site: 'Main', group_id: '', group: '', declined: !i, decide_client: true, decide_site: true })) });
+      if (pathname === '/api/patches/patch-e2e/approve' && req.method === 'POST') return json(res, 200, { devices: 60 });
       if (pathname === '/api/patches/scan' && req.method === 'POST') return json(res, 202, { dispatched: (payload?.agent_ids || []).length, busy: 0, offline: 0, failed: 0 });
       if (pathname === '/api/reports/hardware') return json(res, 200, { rows: hardwareRows });
       if (pathname === '/api/jobs/bulk' && req.method === 'POST') {
@@ -927,8 +928,8 @@ async function parentRuleOverrideBrowserFlow() {
   (await wait(()=>button('Checks'))).click();
   (await wait(()=>button('New check'))).click();
   choose(await wait(()=>[...document.querySelectorAll('select')].find((el)=>[...el.options].some((o)=>o.value==='connectivity'))),'connectivity');
-  (await wait(()=>button('Add a policy or device…'))).click();
-  (await wait(()=>button('AI workstations (policy)'))).click();
+  (await wait(()=>button('Add a policy…'))).click();
+  (await wait(()=>button('AI workstations'))).click();
   const label = await wait(()=>[...document.querySelectorAll('label')].find((el)=>el.textContent.includes('Replace the parent rule for Client/Site')));
   label.querySelector('button').click();
   const enabled=[...document.querySelectorAll('label')].find((el)=>el.textContent.trim()==='Enabled'); enabled.querySelector('button').click();
@@ -968,6 +969,13 @@ async function alertRulesBrowserFlow() {
     }
     throw new Error('Alert rule E2E timed out: ' + fn.toString());
   };
+  // A place in the tree, found by its name and marked.
+  const place = async (key, name) => {
+    const search = await wait(() => document.querySelector('[data-scope-tree] input[aria-label^="Search company"]'));
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(search, name);
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    (await wait(() => document.querySelector('[data-scope-tree] [data-scope="' + key + '"] input'))).click();
+  };
   const button = (text, root = document) => [...root.querySelectorAll('button')].find((el) => el.textContent.trim() === text);
   const choose = (element, value) => {
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(element, value);
@@ -977,8 +985,8 @@ async function alertRulesBrowserFlow() {
   (await wait(() => button('New check'))).click();
   const type = await wait(() => [...document.querySelectorAll('select')].find((el) => [...el.options].some((o) => o.value === 'connectivity')));
   choose(type, 'connectivity');
-  (await wait(() => button('Add a policy or device…'))).click();
-  (await wait(() => button('SMOKE-PC'))).click();
+  (await wait(() => button('Add devices…'))).click();
+  await place('agent:dev-1', 'smoke');
   const mode = await wait(() => [...document.querySelectorAll('select')].find((el) => [...el.options].some((o) => o.value === 'ignore')));
   choose(mode, 'ignore');
   (await wait(() => button('Create check') && !button('Create check').disabled && button('Create check'))).click();
@@ -1099,8 +1107,8 @@ async function scriptVariablesBrowserFlow() {
   await wait(() => !button('Save script'));
   (await wait(() => [...document.querySelectorAll('button')].find((el) => el.textContent.includes('Variable installer') && el.textContent.includes('Script variables')))).click();
   (await wait(() => button('Run on device'))).click();
-  const device = await wait(() => [...document.querySelectorAll('select')].find((el) => [...el.options].some((o) => o.value === 'dev-1')));
-  change(device, 'dev-1');
+  change(await wait(() => document.querySelector('[data-scope-tree] input[aria-label^="Search company"]')), 'smoke');
+  (await wait(() => document.querySelector('[data-scope="agent:dev-1"] input[type="radio"]'))).click();
   (await wait(() => button('Create job') && !button('Create job').disabled && button('Create job'))).click();
   await wait(() => !button('Create job'));
   document.documentElement.dataset.scriptVariablesE2e = 'passed'; return true;
@@ -1199,6 +1207,13 @@ async function servicesAndRemoteSettingsBrowserFlow() {
     for (let i = 0; i < 150; i++) { const value = fn(); if (value) return value; await new Promise((r) => setTimeout(r, 50)); }
     throw new Error('Services/settings E2E timed out: ' + fn.toString());
   };
+  // A place in the tree, found by its name and marked.
+  const place = async (key, name) => {
+    const search = await wait(() => document.querySelector('[data-scope-tree] input[aria-label^="Search company"]'));
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(search, name);
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    (await wait(() => document.querySelector('[data-scope-tree] [data-scope="' + key + '"] input'))).click();
+  };
   const button = (text) => [...document.querySelectorAll('button')].find((el) => el.textContent.trim() === text);
   const change = (element, value) => {
     const prototype = element instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
@@ -1217,8 +1232,8 @@ async function servicesAndRemoteSettingsBrowserFlow() {
       const state = await wait(() => [...document.querySelectorAll('select')].find((el) => [...el.options].some((o) => o.value === 'loaded')));
       change(state, 'loaded');
     }
-    (await wait(() => button('Add a policy or device…'))).click();
-    (await wait(() => button('SMOKE-PC'))).click();
+    (await wait(() => button('Add devices…'))).click();
+    await place('agent:dev-1', 'smoke');
     (await wait(() => button('Create check') && !button('Create check').disabled && button('Create check'))).click();
     await wait(() => !button('Create check'));
   }
@@ -1268,6 +1283,13 @@ async function policyTargetingBrowserFlow() {
     for (let i = 0; i < 150; i++) { const value = fn(); if (value) return value; await new Promise((r) => setTimeout(r, 50)); }
     throw new Error('Policy targeting E2E timed out: ' + fn.toString());
   };
+  // A place in the tree, found by its name and marked.
+  const place = async (key, name) => {
+    const search = await wait(() => document.querySelector('[data-scope-tree] input[aria-label^="Search company"]'));
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(search, name);
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    (await wait(() => document.querySelector('[data-scope-tree] [data-scope="' + key + '"] input'))).click();
+  };
   const button = (text, root = document) => [...root.querySelectorAll('button')].find((el) => el.textContent.trim() === text);
   const choose = (element, value) => {
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(element, value);
@@ -1289,7 +1311,8 @@ async function policyTargetingBrowserFlow() {
   (await wait(() => [...document.querySelectorAll('button')].find((el) => el.textContent.includes('AI workstations') && el.textContent.includes('AI proposal')))).click();
   (await wait(() => [...document.querySelectorAll('button')].find((el) => el.textContent.trim().startsWith('Assignments')))).click();
   (await wait(() => button('Add an assignment…'))).click();
-  (await wait(() => button('Every device (narrow it with OS and role)'))).click();
+  (await wait(() => document.querySelector('[data-scope-tree] [data-scope="global:"] input'))).click();
+  if (!document.querySelector('[data-scope="client:client-north"] input').disabled) throw new Error('Every device does not cover the clients');
   choose(await wait(() => document.querySelector('select[aria-label="Operating system"]')), 'windows');
   choose(await wait(() => document.querySelector('select[aria-label="Device role"]')), 'server');
   (await wait(() => button('Assign') && !button('Assign').disabled && button('Assign'))).click();
@@ -1298,9 +1321,9 @@ async function policyTargetingBrowserFlow() {
   // kind, and put them back.
   (await wait(() => [...document.querySelectorAll('button')].find((el) => el.textContent.trim().startsWith('Exceptions')))).click();
   await wait(() => document.body.textContent.includes('Nothing is left out.'));
-  for (const [option, kind] of [['SMOKE-PC', 'agent'], ['Operations (Primary)', 'department']]) {
+  for (const [key, name, option, kind] of [['agent:dev-1', 'smoke', 'Acme North ▸ Primary ▸ Operations ▸ SMOKE-PC', 'agent'], ['group:dept-ops', 'operations', 'Acme North ▸ Primary ▸ Operations', 'department']]) {
     (await wait(() => button('Add an exception…'))).click();
-    (await wait(() => [...document.querySelectorAll('button')].find((el) => el.textContent.trim() === option && el.closest('.max-h-60')))).click();
+    await place(key, name);
     (await wait(() => button('Leave out') && !button('Leave out').disabled && button('Leave out'))).click();
     await wait(() => [...document.querySelectorAll('span.flex-1')].some((el) => el.textContent.startsWith(kind + option)));
     (await wait(() => document.querySelector('button[aria-label="Put back in the policy"]'))).click();
@@ -1503,32 +1526,39 @@ async function patchPolicyPickersBrowserFlow() {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(element, value);
     element.dispatchEvent(new Event('input', { bubbles: true }));
   };
-  const options = () => [...document.querySelectorAll('.max-h-60 button')].map((el) => el.textContent.trim());
-  // The open picker's own search box (the form's name field may still hold the focus).
-  const pickerSearch = () => document.querySelector('.max-h-60')?.previousElementSibling?.querySelector('input');
+  // The open tree: its places, and its own search box.
+  const tree = () => document.querySelector('[data-scope-tree]');
+  const places = () => [...(tree()?.querySelectorAll('[data-scope]') || [])].map((el) => el.dataset.scope);
+  const box = (key) => tree()?.querySelector('[data-scope="' + key + '"] input');
+  const treeSearch = () => tree()?.querySelector('input[aria-label^="Search company"]');
+  const named = (path) => [...document.querySelectorAll('span.flex-1')].some((el) => el.textContent === path);
   (await wait(() => button('Patches'))).click();
   (await wait(() => [...document.querySelectorAll('button')].filter((el) => el.textContent.trim() === 'Policies').length > 1
     && [...document.querySelectorAll('button')].filter((el) => el.textContent.trim() === 'Policies').at(-1))).click();
   (await wait(() => document.body.textContent.includes('AI weekend') && button('Edit'))).click();
   // A device assignment reads by name, not "agent: <id>".
-  await wait(() => [...document.querySelectorAll('span.flex-1')].some((el) => el.textContent === 'SMOKE-PC'));
+  const pc = 'Acme North ▸ Primary ▸ Operations ▸ SMOKE-PC';
+  await wait(() => named(pc));
   if (document.body.textContent.includes('agent: dev-1')) throw new Error('A device assignment shows its id');
-  // Assigned to: the search narrows the scopes; nothing matching says so.
+  // Assigned to: the clients come closed, and the search opens what matches.
   (await wait(() => button('Add assignment…'))).click();
-  const search = await wait(pickerSearch);
-  await wait(() => options().includes('Every device (narrow it with OS and role)') && options().includes('SMOKE-PC'));
-  type(search, 'no-such-scope');
-  await wait(() => options().length === 0 && document.body.textContent.includes('No matches'));
-  type(search, 'every');
-  await wait(() => options().join('|') === 'Every device (narrow it with OS and role)');
-  (await wait(() => [...document.querySelectorAll('.max-h-60 button')].find((el) => el.textContent.trim().startsWith('Every device')))).click();
+  await wait(() => places().join() === 'global:,client:client-north,client:client-south');
+  type(treeSearch(), 'no-such-place');
+  await wait(() => places().length === 0 && tree().textContent.includes('no-such-place'));
+  type(treeSearch(), 'smoke');
+  await wait(() => places().join() === 'client:client-north,site:site-main,group:dept-ops,agent:dev-1');
+  if (box('group:dept-ops')) throw new Error('A patch policy is not assigned to a department');
+  if (!box('agent:dev-1').checked || !box('agent:dev-1').disabled) throw new Error('What is already assigned is not marked and locked');
+  type(treeSearch(), '');
+  (await wait(() => box('global:'))).click();
+  await wait(() => box('client:client-north').disabled && box('client:client-north').checked);
   (await wait(() => button('Add') && !button('Add').disabled && button('Add'))).click();
-  await wait(() => [...document.querySelectorAll('span.flex-1')].some((el) => el.textContent === 'Every device'));
+  await wait(() => named('Every device'));
   // Exceptions: search what can be left out and leave a device out.
   (await wait(() => button('Add an exception…'))).click();
-  type(await wait(pickerSearch), 'smoke');
-  await wait(() => options().join('|') === 'SMOKE-PC');
-  (await wait(() => [...document.querySelectorAll('.max-h-60 button')].find((el) => el.textContent.trim() === 'SMOKE-PC'))).click();
+  if (await wait(treeSearch) && box('global:')) throw new Error('Every device can be left out');
+  type(treeSearch(), 'smoke');
+  (await wait(() => box('agent:dev-1'))).click();
   (await wait(() => button('Leave out') && !button('Leave out').disabled && button('Leave out'))).click();
   // Put the device back, then remove the assignment just added; the device
   // assignment stays.
@@ -1536,12 +1566,44 @@ async function patchPolicyPickersBrowserFlow() {
   await wait(() => !document.querySelector('button[aria-label="Put back in the policy"]'));
   const everyDeviceRow = () => [...document.querySelectorAll('span.flex-1')].find((el) => el.textContent === 'Every device')?.parentElement;
   (await wait(() => everyDeviceRow()?.querySelector('button'))).click();
-  await wait(() => !everyDeviceRow() && [...document.querySelectorAll('span.flex-1')].some((el) => el.textContent === 'SMOKE-PC'));
+  await wait(() => !everyDeviceRow() && named(pc));
   document.documentElement.dataset.patchPickersE2e = 'passed';
   return true;
 }
 
 // Who an update is approved for opens in a panel of its own, not under the row.
+// Approving asks where. Two clients have a site called Main: the tree shows each
+// under its own client, and the one marked is the one sent.
+async function patchDecisionTreeBrowserFlow() {
+  const wait = async (fn) => {
+    for (let i = 0; i < 150; i++) { const value = fn(); if (value) return value; await new Promise((r) => setTimeout(r, 50)); }
+    throw new Error('Patch decision tree E2E timed out: ' + fn.toString());
+  };
+  const assert = (condition, message) => { if (!condition) throw new Error(message); };
+  const button = (label, root = document) => [...root.querySelectorAll('button')].find((el) => el.textContent.trim().startsWith(label) && el.offsetParent);
+  const dialog = () => document.querySelector('[role="dialog"][aria-labelledby="patch-decision-title"]');
+  const places = () => [...dialog().querySelectorAll('[data-scope]')].map((el) => el.dataset.scope);
+  const box = (key) => dialog().querySelector('[data-scope="' + key + '"] input');
+  const search = (value) => { const el = dialog().querySelector('[data-scope-tree] input[aria-label^="Search company"]'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, value); el.dispatchEvent(new Event('input', { bubbles: true })); };
+  (await wait(() => button('Patches'))).click();
+  (await wait(() => button('Catalog'))).click();
+  const row = await wait(() => [...document.querySelectorAll('tr')].find((el) => el.textContent.includes('Fleet update') && button('Approve', el)));
+  button('Approve', row).click();
+  await wait(() => dialog() && places().length === 3);
+  assert(places().join() === 'global:,client:pc-0,client:pc-1', 'the clients come closed: ' + places().join());
+  assert(!dialog().querySelector('[data-scope] input:checked'), 'nothing is chosen beforehand');
+  search('main');
+  await wait(() => places().slice(0, 2).join() === 'client:pc-0,site:ps-0' && places().includes('site:ps-1'));
+  assert(places().indexOf('site:ps-1') === places().indexOf('client:pc-1') + 1, 'each site is under its client');
+  box('site:ps-1').click();
+  await wait(() => dialog().textContent.includes('Main (Globex)') || dialog().textContent.includes('Globex · Main'));
+  const submit = await wait(() => [...dialog().querySelectorAll('button')].find((el) => /^Approve for 60/.test(el.textContent.trim()) && !el.disabled));
+  submit.click();
+  await wait(() => !dialog());
+  document.documentElement.dataset.patchDecisionTreeE2e = 'passed';
+  return true;
+}
+
 async function patchApprovalPanelBrowserFlow() {
   const wait = async (fn) => {
     for (let i = 0; i < 150; i++) { const value = fn(); if (value) return value; await new Promise((r) => setTimeout(r, 50)); }
@@ -1670,10 +1732,16 @@ async function bulkLibraryDeployBrowserFlow() {
   const button = (text, root = document) => [...root.querySelectorAll('button')].find((el) => el.textContent.trim() === text);
   (await wait(() => button('Devices'))).click();
   (await wait(() => button('Deploy to many'))).click();
-  const modal = await wait(() => [...document.querySelectorAll('div')].find((el) => el.textContent.startsWith('Deploy to many devices') && el.querySelector('input[type="checkbox"]')));
-  for (const host of ['SMOKE-PC', 'ALPHA-WS']) {
-    (await wait(() => [...modal.querySelectorAll('label')].find((l) => l.textContent.includes(host)))).querySelector('input[type="checkbox"]').click();
-  }
+  const modal = await wait(() => [...document.querySelectorAll('div')].find((el) => el.textContent.startsWith('Deploy to many devices') && el.querySelector('[data-scope-tree]')));
+  // A client stands for its two devices; one of them can still be taken out.
+  const box = (key) => modal.querySelector('[data-scope="' + key + '"] input');
+  (await wait(() => box('client:client-north'))).click();
+  await wait(() => button('2 selected', modal));
+  button('2 selected', modal).click();
+  (await wait(() => box('agent:dev-2'))).click();
+  (await wait(() => button('1 selected', modal))).click();
+  (await wait(() => box('client:client-north')?.indeterminate && box('client:client-north'))).click();
+  await wait(() => button('2 selected', modal));
   (await wait(() => button('From the library', modal))).click();
   (await wait(() => button('Choose a saved script…', modal))).click();
   await wait(() => button('Bulk installer', modal));
@@ -2692,6 +2760,9 @@ try {
     assert.equal(scanRequests.length, 2);
     assert.ok(scanRequests.every((r) => r.payload?.refresh_metadata === true), 'fresh request option reached the endpoint');
     assert.equal(patchScanRequests.filter((r) => r.method === 'POST' && r.pathname === '/api/patches/scan').length, 1);
+    const decisionTreeFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: patchDecisionTreeBrowserFlow });
+    assertBrowser(decisionTreeFlow, /data-patch-decision-tree-e2e="passed"/);
+    assert.deepEqual(apiRequests.filter((r) => r.method === 'POST' && r.pathname === '/api/patches/patch-e2e/approve').map((r) => r.payload), [{ scope_type: 'site', scope_id: 'ps-1', decision: 'approve' }], 'the site of the chosen client was approved');
     const approvalPanelFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: patchApprovalPanelBrowserFlow });
     assertBrowser(approvalPanelFlow, /data-patch-approval-panel-e2e="passed"/);
     const patchPickersFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: patchPolicyPickersBrowserFlow });

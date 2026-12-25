@@ -109,7 +109,8 @@ tag.
   theme before drawing anything, which such a browser refuses, and the page
   stayed blank. It now works without remembering the theme, the columns or the
   sign-in after a reload. Encrypted remote sessions still need site data: the
-  browser has to remember each device's key to notice when it changes.
+  browser has to remember each device's key to notice when it changes
+  ([#428](https://github.com/openrmm-project/openrmm/pull/428)).
 - **A remote session ends with the access it was opened with.** When a
   technician signs out, changes the password, or has the account disabled or
   deleted, the server closes their desktop, terminal and file-transfer sessions

@@ -79,7 +79,7 @@ async function chatScreen(sessions, { fail, ask } = {}) {
     React: { createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) }) },
     useState: (initial) => { const i = cursor++; if (!(i in states)) states[i] = initial; return [states[i], (v) => { states[i] = typeof v === 'function' ? v(states[i]) : v; }]; },
     useEffect(init) { init(); },
-    window: { pendingAsk: ask }, setTimeout: (run) => run(),
+    setTimeout: (run) => run(),
     useQuery: () => ({ data: { sessions } }),
     useToast: () => ({ success: toast('success'), info: toast('info'), error: toast('error') }),
     api: new Proxy({}, { get: (_, name) => async (...args) => { calls.push([name, ...args]); if (fail) throw new Error(fail); return {}; } }),
@@ -88,7 +88,9 @@ async function chatScreen(sessions, { fail, ask } = {}) {
   };
   vm.createContext(sandbox);
   vm.runInContext(transformSync(code, { loader: 'jsx' }).code, sandbox, { filename: 'screens-chat.jsx' });
-  const render = () => { cursor = 0; tree = sandbox.ChatScreen({}); };
+  let route = { name: 'chat', params: ask ? { prompt: ask } : {} };
+  const navigate = (name, params = {}) => { route = { name, params }; };
+  const render = () => { cursor = 0; tree = sandbox.ChatScreen({ route, navigate }); };
   const walk = (node, match) => (!node || typeof node !== 'object' ? [] : [...(match(node) ? [node] : []), ...node.children.flatMap((child) => walk(child, match))]);
   const find = (type, label, from = tree) => walk(from, (n) => n.type === type && (label === undefined || n.children.includes(label)))[0];
   // Enter starts the save without returning its promise, so let it settle.

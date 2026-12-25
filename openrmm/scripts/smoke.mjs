@@ -2052,20 +2052,21 @@ async function runBlockedStorageBrowserChecks(chrome) {
   try {
     const start = apiRequests.length;
     const page = await open('/');
-    await until('the page', () => page.evaluate(`document.readyState === 'complete'`));
+    await until('the page', () => page.evaluate(`location.origin === ${JSON.stringify(baseURL)} && document.readyState === 'complete'`));
     for (const storage of ['localStorage', 'sessionStorage']) {
       assert.equal(await page.evaluate(`(() => { try { return typeof ${storage}.length; } catch (error) { return error.name; } })()`), 'SecurityError', 'the browser blocks ' + storage);
     }
     await page.signIn('alice');
     const click = (label, tab = page) => until(`the button ${label}`, () => tab.evaluate(`(() => { const button = [...document.querySelectorAll('button')].find((item) => item.textContent.trim() === ${JSON.stringify(label)} && !item.disabled); button?.click(); return !!button; })()`));
 
-    // Every screen of the menu opens: an error while drawing one leaves the page blank.
+    // Every screen of the menu opens. An error while drawing one shows a message in its place.
     const menu = await page.evaluate(`[...document.querySelectorAll('nav button')].map((button) => button.textContent.trim())`);
     assert.ok(menu.length >= 10, 'the menu: ' + menu);
     for (let i = 0; i < menu.length; i++) {
       await page.evaluate(`document.querySelectorAll('nav button')[${i}].click()`);
       await delay(150);
       assert.equal(await page.evaluate(`document.querySelectorAll('nav button').length`), menu.length, menu[i] + ' opens');
+      assert.equal(await page.evaluate(`document.body.textContent.includes('This screen could not be shown')`), false, menu[i] + ' is drawn');
     }
 
     await click('Reports');

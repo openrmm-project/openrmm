@@ -56,7 +56,7 @@ test('a browser that blocks site data opens the console and its links', () => {
     assert.doesNotThrow(() => sandbox.savePendingDeviceLink(b), search);
   }
   // Every other note of the console goes through a guard too.
-  const bare = source.split('\n').filter((line) => /(local|session)Storage\??\.\w+\(/.test(line) && !/try \{/.test(line));
+  const bare = source.split('\n').filter((line) => /(local|session)Storage\b/.test(line) && !/try \{|\/\//.test(line));
   assert.deepEqual(bare.map((line) => line.trim()), ["own = JSON.parse(browser.sessionStorage.getItem(authKey) || 'null');"], 'inside a try of its own');
 });
 

@@ -382,7 +382,8 @@ exposes no secrets).
 **Fixed in this pass:**
 - 5xx responses no longer leak internal error detail (logged server-side,
   generic message to the client).
-- `RMM_ADMIN_TOKEN` must be ≥ 32 chars (rejected at startup otherwise).
+- `RMM_ADMIN_TOKEN` must be ≥ 32 chars and not the example value of `.env.example`
+  (rejected at startup otherwise).
 - Login runs a dummy bcrypt compare for unknown users (mitigates enumeration).
 - Agent caps job stdout/stderr at 1 MiB each (DoS / DB-bloat guard), and holds
   at most 4 MiB of each in memory while the script runs. Output cut at that

@@ -508,7 +508,7 @@ Migration 056 adds `install_request_id` for each outstanding install. The
 server clears it on completion or if it cannot queue the install.
 `agent_patch_scan_state` holds one row per device: the current scan request and
 its deadline, the last attempt and last success, the last refreshed catalog,
-the scan source and the failure count used for backoff (migration 049). `patch_approvals` stores the latest global/client/site/agent
+the scan source and the failure count used for backoff (migration 049). `patch_approvals` stores the latest global/client/site/group/agent
 approve-or-decline decision; a device reporting a patch takes the most specific
 one covering it, and a new decision replaces the narrower ones inside its scope. `patch_policies` stores auto-approval, exclusions,
 maintenance windows (with the IANA `timezone` their days and minutes are in,

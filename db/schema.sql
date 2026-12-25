@@ -710,7 +710,7 @@ CREATE INDEX IF NOT EXISTS idx_agent_patches_status ON agent_patches(status);
 CREATE TABLE IF NOT EXISTS patch_approvals (
     id          UUID PRIMARY KEY,
     patch_id    UUID NOT NULL REFERENCES patches(id) ON DELETE CASCADE,
-    scope_type  TEXT NOT NULL DEFAULT '',  -- ''=global | client|site|agent
+    scope_type  TEXT NOT NULL DEFAULT '',  -- ''=global | client|site|group|agent
     scope_id    TEXT NOT NULL DEFAULT '',
     decision    TEXT NOT NULL DEFAULT 'approve', -- approve|decline
     source      TEXT NOT NULL DEFAULT 'manual',  -- manual|policy

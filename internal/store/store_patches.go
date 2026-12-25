@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -19,13 +20,15 @@ import (
 // ===================== Patch management =====================
 
 // agentScope builds a WHERE fragment selecting the agents covered by a scope
-// (”=global -> all agents; agent|site|client). Aliased to `a` (agents) joined
+// (”=global -> all agents; agent|group|site|client). Aliased to `a` (agents) joined
 // to `sites s` when needed by the caller's query; here we use subqueries so it
 // works standalone against agent_patches.agent_id.
 func agentScopeClause(scopeType, scopeID string, n int) (string, []any) {
 	switch scopeType {
 	case "agent":
 		return fmt.Sprintf("agent_id = $%d", n), []any{scopeID}
+	case "group":
+		return fmt.Sprintf("agent_id IN (SELECT id FROM agents WHERE group_id = $%d)", n), []any{scopeID}
 	case "site":
 		return fmt.Sprintf("agent_id IN (SELECT id FROM agents WHERE site_id = $%d)", n), []any{scopeID}
 	case "client":
@@ -37,11 +40,11 @@ func agentScopeClause(scopeType, scopeID string, n int) (string, []any) {
 
 // decisionStatusSQL is the agent_patches status the recorded decisions call for
 // on one device ($1 agent id) for one patch ($2 patch id): 'approved' or
-// 'excluded' from the most specific of the device, site, client and global
-// decisions, or 'missing' when there is none. A decision is recorded once, but
-// devices keep reporting the patch after it: one that reports it for the first
-// time, or again after an install, has to land in the state the decision set,
-// not back in 'missing' as if nobody had decided.
+// 'excluded' from the most specific of the device, department, site, client and
+// global decisions, or 'missing' when there is none. A decision is recorded
+// once, but devices keep reporting the patch after it: one that reports it for
+// the first time, or again after an install, has to land in the state the
+// decision set, not back in 'missing' as if nobody had decided.
 const decisionStatusSQL = `COALESCE((
 	SELECT CASE pa.decision WHEN 'decline' THEN 'excluded' ELSE 'approved' END
 	FROM patch_approvals pa
@@ -50,9 +53,10 @@ const decisionStatusSQL = `COALESCE((
 	WHERE pa.patch_id = $2 AND (
 	  pa.scope_type = ''
 	  OR (pa.scope_type = 'agent'  AND lower(pa.scope_id) = da.id::text)
+	  OR (pa.scope_type = 'group'  AND lower(pa.scope_id) = da.group_id::text)
 	  OR (pa.scope_type = 'site'   AND lower(pa.scope_id) = da.site_id::text)
 	  OR (pa.scope_type = 'client' AND lower(pa.scope_id) = ds.client_id::text))
-	ORDER BY CASE pa.scope_type WHEN 'agent' THEN 0 WHEN 'site' THEN 1 WHEN 'client' THEN 2 ELSE 3 END
+	ORDER BY CASE pa.scope_type WHEN 'agent' THEN 0 WHEN 'group' THEN 1 WHEN 'site' THEN 2 WHEN 'client' THEN 3 ELSE 4 END
 	LIMIT 1), 'missing')`
 
 // explicitlyApprovedSQL is true when the decision decisionStatusSQL would pick
@@ -67,15 +71,21 @@ const explicitlyApprovedSQL = `COALESCE((
 	WHERE pa.patch_id = ap.patch_id AND (
 	  pa.scope_type = ''
 	  OR (pa.scope_type = 'agent'  AND lower(pa.scope_id) = da.id::text)
+	  OR (pa.scope_type = 'group'  AND lower(pa.scope_id) = da.group_id::text)
 	  OR (pa.scope_type = 'site'   AND lower(pa.scope_id) = da.site_id::text)
 	  OR (pa.scope_type = 'client' AND lower(pa.scope_id) = ds.client_id::text))
-	ORDER BY CASE pa.scope_type WHEN 'agent' THEN 0 WHEN 'site' THEN 1 WHEN 'client' THEN 2 ELSE 3 END
+	ORDER BY CASE pa.scope_type WHEN 'agent' THEN 0 WHEN 'group' THEN 1 WHEN 'site' THEN 2 WHEN 'client' THEN 3 ELSE 4 END
 	LIMIT 1), false)`
 
 // installableSQL is true for an approved agent_patches row "ap" of patch "p"
 // that may be installed: any patch but a feature update, which needs a
 // person's approval (see explicitlyApprovedSQL).
 const installableSQL = `(p.classification <> '` + models.PatchClassUpgrade + `' OR ` + explicitlyApprovedSQL + `)`
+
+// automaticFeatureUpdateSQL is true for an agent_patches row "ap" of patch "p"
+// that holds a feature update a policy approved while an older agent still
+// reported it as "other". No person approved it, so it counts as undecided.
+const automaticFeatureUpdateSQL = `(ap.status = 'approved' AND NOT ` + installableSQL + `)`
 
 // UpsertPatchReport stores an agent's current set of missing patches: it upserts
 // the catalog, puts each newly reported patch in the state its recorded decision
@@ -303,6 +313,29 @@ type PatchCatalogRow struct {
 	DeclinedCount   int `json:"declined_count"` // declined (excluded) on the device
 	// Approval is one of the PatchApproval* values.
 	Approval string `json:"approval"`
+	// OSVersion marks an update that installs a version of the operating
+	// system (Patch.InstallsOSVersion): the console asks whom it is for.
+	OSVersion bool `json:"os_version"`
+	// FleetDecision is the decision recorded for every device: "approve",
+	// "decline" or "" for none. ApprovedFor and DeclinedFor sum up the ones
+	// recorded for a client, site, department or device. Approval covers only
+	// the devices that report the patch, so these are what tells an approval
+	// for one client from one for everybody.
+	FleetDecision string             `json:"fleet_decision"`
+	ApprovedFor   PatchDecisionScope `json:"approved_for"`
+	DeclinedFor   PatchDecisionScope `json:"declined_for"`
+	// WithoutDecisionCount is the devices past pending that no recorded
+	// decision covers: a policy approved the patch there, or it was installed
+	// already.
+	WithoutDecisionCount int `json:"without_decision_count"`
+}
+
+// PatchDecisionScope counts the scopes a patch was approved (or declined) for,
+// and names the scope when there is only one.
+type PatchDecisionScope struct {
+	Count int    `json:"count"`
+	Name  string `json:"name,omitempty"`
+	Where string `json:"where,omitempty"`
 }
 
 // What the devices of a catalog row add up to. Approved covers the devices
@@ -383,6 +416,78 @@ func (s *Store) PatchAllowedForUser(ctx context.Context, userID, patchID string)
 	return ok, err
 }
 
+// PatchInstallsOSVersion is Patch.InstallsOSVersion for a patch id.
+func (s *Store) PatchInstallsOSVersion(ctx context.Context, patchID string) (bool, error) {
+	var p models.Patch
+	err := s.pool.QueryRow(ctx, `SELECT os, identifier, classification FROM patches WHERE id=$1`, patchID).
+		Scan(&p.OS, &p.Identifier, &p.Classification)
+	return p.InstallsOSVersion(), err
+}
+
+// PatchDeviceRow is a device that has a patch, and whether the caller may
+// decide on the patch for the device's whole client, site or department.
+type PatchDeviceRow struct {
+	AgentID  string `json:"agent_id"`
+	Hostname string `json:"hostname"`
+	ClientID string `json:"client_id"`
+	Client   string `json:"client"`
+	SiteID   string `json:"site_id"`
+	Site     string `json:"site"`
+	GroupID  string `json:"group_id"`
+	Group    string `json:"group"`
+	Status   string `json:"status"`
+	// Declined is true when the patch was declined for this device by itself.
+	Declined     bool `json:"declined"`
+	DecideClient bool `json:"decide_client"`
+	DecideSite   bool `json:"decide_site"`
+	DecideGroup  bool `json:"decide_group"`
+}
+
+// PatchDevices lists the devices that have a patch, within the scope of a
+// restricted user ("" for any other caller). It is what a decision on the patch
+// reaches, so a person can see that before deciding.
+func (s *Store) PatchDevices(ctx context.Context, userID, patchID string) ([]PatchDeviceRow, error) {
+	where, args := ReportFilter{ScopeUserID: userID}.where()
+	args = append(args, patchID)
+	// The same rule as ScopeAllowedForUser, which checks the decision itself.
+	decideClient, decideSite, decideGroup := "cl.id IS NOT NULL", "s.id IS NOT NULL", "g.id IS NOT NULL"
+	if userID != "" {
+		const unrestricted = `NOT EXISTS (SELECT 1 FROM user_scopes WHERE user_id=$1)`
+		decideClient += ` AND (` + unrestricted + ` OR EXISTS (SELECT 1 FROM user_scopes us WHERE us.user_id=$1
+			AND us.scope_type='client' AND us.scope_id=cl.id))`
+		decideSite += ` AND (` + unrestricted + ` OR EXISTS (SELECT 1 FROM user_scopes us WHERE us.user_id=$1
+			AND ((us.scope_type='site' AND us.scope_id=s.id) OR (us.scope_type='client' AND us.scope_id=cl.id))))`
+		decideGroup += ` AND (` + unrestricted + ` OR EXISTS (SELECT 1 FROM user_scopes us WHERE us.user_id=$1
+			AND ((us.scope_type='group' AND us.scope_id=g.id) OR (us.scope_type='site' AND us.scope_id=g.site_id)
+			  OR (us.scope_type='client' AND us.scope_id=(SELECT gs.client_id FROM sites gs WHERE gs.id=g.site_id)))))`
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT a.id, a.hostname, COALESCE(cl.id::text,''), COALESCE(cl.name,''), COALESCE(s.id::text,''), COALESCE(s.name,''),
+		       COALESCE(g.id::text,''), COALESCE(g.name,''),
+		       CASE WHEN `+automaticFeatureUpdateSQL+` THEN 'missing' ELSE ap.status END,
+		       EXISTS (SELECT 1 FROM patch_approvals pa WHERE pa.patch_id=ap.patch_id AND pa.scope_type='agent'
+		         AND lower(pa.scope_id)=a.id::text AND pa.decision='decline'),
+		       `+decideClient+`, `+decideSite+`, `+decideGroup+`
+		FROM agent_patches ap
+		JOIN patches p ON p.id = ap.patch_id
+		JOIN agents a ON a.id = ap.agent_id AND ap.patch_id = $`+itoa(len(args))+reportJoins+where+`
+		ORDER BY a.hostname, a.id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []PatchDeviceRow{}
+	for rows.Next() {
+		var r PatchDeviceRow
+		if err := rows.Scan(&r.AgentID, &r.Hostname, &r.ClientID, &r.Client, &r.SiteID, &r.Site, &r.GroupID, &r.Group,
+			&r.Status, &r.Declined, &r.DecideClient, &r.DecideSite, &r.DecideGroup); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // PatchCatalog lists distinct patches with per-state device counts, filtered to
 // the caller's scope (reuses ReportFilter) and, unless approval is "", to the
 // patches with at least one device in that approval state.
@@ -400,7 +505,15 @@ func (s *Store) PatchCatalog(ctx context.Context, f ReportFilter, approval strin
 		       COUNT(*) FILTER (WHERE ap.status = 'installing'),
 		       COUNT(*) FILTER (WHERE ap.status = 'failed'),
 		       COUNT(*) FILTER (WHERE ap.status = 'installed'),
-		       COUNT(*) FILTER (WHERE ap.status = 'excluded')
+		       COUNT(*) FILTER (WHERE ap.status = 'excluded'),
+		       COUNT(*) FILTER (WHERE ap.status <> 'missing' AND (
+		         p.id NOT IN (SELECT patch_id FROM patch_approvals)
+		         OR NOT EXISTS (SELECT 1 FROM patch_approvals pa WHERE pa.patch_id = ap.patch_id AND (
+		           pa.scope_type = ''
+		           OR (pa.scope_type = 'agent'  AND lower(pa.scope_id) = a.id::text)
+		           OR (pa.scope_type = 'group'  AND lower(pa.scope_id) = a.group_id::text)
+		           OR (pa.scope_type = 'site'   AND lower(pa.scope_id) = a.site_id::text)
+		           OR (pa.scope_type = 'client' AND lower(pa.scope_id) = s.client_id::text)))))
 		FROM patches p
 		JOIN agent_patches ap ON ap.patch_id = p.id
 		JOIN agents a ON a.id = ap.agent_id` + reportJoins + where + `
@@ -416,30 +529,152 @@ func (s *Store) PatchCatalog(ctx context.Context, f ReportFilter, approval strin
 		var r PatchCatalogRow
 		if err := rows.Scan(&r.ID, &r.OS, &r.Identifier, &r.Title, &r.Classification, &r.KB,
 			&r.CVEs, &r.RebootRequired, &r.FirstSeen, &r.LastSeen, &r.MissingCount, &r.ApprovedCount,
-			&r.PendingCount, &r.InstallingCount, &r.FailedCount, &r.InstalledCount, &r.DeclinedCount); err != nil {
+			&r.PendingCount, &r.InstallingCount, &r.FailedCount, &r.InstalledCount, &r.DeclinedCount,
+			&r.WithoutDecisionCount); err != nil {
 			return nil, err
 		}
 		r.Approval = catalogApproval(r)
+		r.OSVersion = r.InstallsOSVersion()
 		if matchesApprovalFilter(r, approval) {
 			out = append(out, r)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, s.addDecisionScopes(ctx, f.ScopeUserID, out)
+}
+
+// PatchDecision is a decision recorded for a patch.
+type PatchDecision struct {
+	ScopeType string `json:"scope_type"` // "" = every device
+	ScopeID   string `json:"scope_id"`
+	Name      string `json:"name"`
+	Where     string `json:"where"` // the client and site the scope is in
+	Decision  string `json:"decision"`
+}
+
+// visibleDecisionsSQL selects the recorded decisions a user may see ($1 is the
+// user's id, or NULL for a caller without access scopes): the ones for every
+// device, and the ones that cover a device the user sees. A decision whose
+// client, site, department or device is gone covers nothing and is left out.
+const visibleDecisionsSQL = `
+	SELECT pa.patch_id, pa.scope_type, lower(pa.scope_id) AS scope_id,
+	       COALESCE(dc.name, ds.name, dg.name, da.hostname, '') AS name,
+	       concat_ws(' · ', pc.name, ps.name) AS place,
+	       CASE pa.decision WHEN 'decline' THEN 'decline' ELSE 'approve' END AS decision
+	FROM patch_approvals pa
+	LEFT JOIN clients dc ON pa.scope_type = 'client' AND dc.id::text = lower(pa.scope_id)
+	LEFT JOIN sites ds ON pa.scope_type = 'site' AND ds.id::text = lower(pa.scope_id)
+	LEFT JOIN device_groups dg ON pa.scope_type = 'group' AND dg.id::text = lower(pa.scope_id)
+	LEFT JOIN agents da ON pa.scope_type = 'agent' AND da.id::text = lower(pa.scope_id)
+	LEFT JOIN sites ps ON ps.id = COALESCE(dg.site_id, da.site_id)
+	LEFT JOIN clients pc ON pc.id = COALESCE(ds.client_id, ps.client_id)
+	WHERE (pa.scope_type = '' OR COALESCE(dc.id, ds.id, dg.id, da.id) IS NOT NULL)
+	  AND (pa.scope_type = '' OR $1::uuid IS NULL
+	    OR NOT EXISTS (SELECT 1 FROM user_scopes WHERE user_id = $1::uuid)
+	    OR EXISTS (
+	      SELECT 1 FROM agents va
+	      LEFT JOIN sites vs ON vs.id = va.site_id
+	      JOIN user_scopes us ON us.user_id = $1::uuid AND (
+	        (us.scope_type = 'agent' AND us.scope_id = va.id)
+	        OR (us.scope_type = 'group' AND us.scope_id = va.group_id)
+	        OR (us.scope_type = 'site' AND us.scope_id = va.site_id)
+	        OR (us.scope_type = 'client' AND us.scope_id = vs.client_id))
+	      WHERE va.id = da.id OR va.group_id = dg.id OR va.site_id = ds.id OR vs.client_id = dc.id))`
+
+// nullableUserID is $1 of visibleDecisionsSQL.
+func nullableUserID(userID string) *string {
+	if userID == "" {
+		return nil
+	}
+	return &userID
+}
+
+// PatchDecisions lists the decisions recorded for a patch that the user may see
+// ("" for a caller without access scopes), widest first.
+func (s *Store) PatchDecisions(ctx context.Context, userID, patchID string) ([]PatchDecision, error) {
+	rows, err := s.pool.Query(ctx, `SELECT scope_type, scope_id, name, place, decision FROM (`+visibleDecisionsSQL+`) d
+		WHERE patch_id = $2
+		ORDER BY CASE scope_type WHEN '' THEN 0 WHEN 'client' THEN 1 WHEN 'site' THEN 2 WHEN 'group' THEN 3 ELSE 4 END, name, place, scope_id`,
+		nullableUserID(userID), patchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []PatchDecision{}
+	for rows.Next() {
+		var d PatchDecision
+		if err := rows.Scan(&d.ScopeType, &d.ScopeID, &d.Name, &d.Where, &d.Decision); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
 	return out, rows.Err()
+}
+
+// addDecisionScopes fills in what the catalog says about the recorded
+// decisions of each row.
+func (s *Store) addDecisionScopes(ctx context.Context, userID string, patches []PatchCatalogRow) error {
+	if len(patches) == 0 {
+		return nil
+	}
+	byID := make(map[string]*PatchCatalogRow, len(patches))
+	ids := make([]string, len(patches))
+	for i := range patches {
+		ids[i] = patches[i].ID
+		byID[ids[i]] = &patches[i]
+	}
+	rows, err := s.pool.Query(ctx, `SELECT patch_id::text, scope_type = '', decision, count(*), min(name), min(place)
+		FROM (`+visibleDecisionsSQL+`) d
+		WHERE patch_id = ANY($2::uuid[]) GROUP BY patch_id, scope_type = '', decision`, nullableUserID(userID), ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			id, decision string
+			fleet        bool
+			scope        PatchDecisionScope
+		)
+		if err := rows.Scan(&id, &fleet, &decision, &scope.Count, &scope.Name, &scope.Where); err != nil {
+			return err
+		}
+		if scope.Count > 1 {
+			scope.Name, scope.Where = "", ""
+		}
+		switch r := byID[id]; {
+		case r == nil:
+		case fleet:
+			r.FleetDecision = decision
+		case decision == "decline":
+			r.DeclinedFor = scope
+		default:
+			r.ApprovedFor = scope
+		}
+	}
+	return rows.Err()
 }
 
 // narrowerDecisionsClause selects the decisions for a patch ($1) recorded at a
 // scope inside the given one: every scoped decision under the global scope, the
-// sites and devices of a client, the devices of a site ($2 is the client's or
-// site's id). It also says whether $2 is used; a device has nothing narrower.
+// sites, departments and devices of a client, the departments and devices of a
+// site, the devices of a department ($2 is the scope's id). It also says whether
+// $2 is used; a device has nothing narrower.
 func narrowerDecisionsClause(scopeType string) (clause string, usesScopeID, ok bool) {
 	switch scopeType {
 	case "":
 		return "scope_type <> ''", false, true
 	case "client":
 		return `((scope_type = 'site' AND lower(scope_id) IN (SELECT id::text FROM sites WHERE client_id = $2::uuid))
+		  OR (scope_type = 'group' AND lower(scope_id) IN (SELECT g.id::text FROM device_groups g JOIN sites s ON s.id = g.site_id WHERE s.client_id = $2::uuid))
 		  OR (scope_type = 'agent' AND lower(scope_id) IN (SELECT a.id::text FROM agents a JOIN sites s ON s.id = a.site_id WHERE s.client_id = $2::uuid)))`, true, true
 	case "site":
-		return `(scope_type = 'agent' AND lower(scope_id) IN (SELECT id::text FROM agents WHERE site_id = $2::uuid))`, true, true
+		return `((scope_type = 'group' AND lower(scope_id) IN (SELECT id::text FROM device_groups WHERE site_id = $2::uuid))
+		  OR (scope_type = 'agent' AND lower(scope_id) IN (SELECT id::text FROM agents WHERE site_id = $2::uuid)))`, true, true
+	case "group":
+		return `(scope_type = 'agent' AND lower(scope_id) IN (SELECT id::text FROM agents WHERE group_id = $2::uuid))`, true, true
 	default:
 		return "", false, false
 	}
@@ -456,8 +691,19 @@ func narrowerDecisionsClause(scopeType string) (clause string, usesScopeID, ok b
 // fleet-wide approval would show approved now and flip back to a site's older
 // decline on that site's next scan.
 func (s *Store) SetApproval(ctx context.Context, patchID, scopeType, scopeID, decision, source, actor string) (int, error) {
+	return s.SetApprovalExcept(ctx, patchID, scopeType, scopeID, decision, source, actor, nil)
+}
+
+// ErrPatchExceptionScope means a device left out of an approval is not inside
+// the scope the approval is for.
+var ErrPatchExceptionScope = errors.New("a device left out must be inside the scope of the approval")
+
+// SetApprovalExcept is SetApproval for a scope without some of its devices: the
+// patch is declined on those in the same transaction, so none of them is ever
+// seen as approved. The count leaves them out.
+func (s *Store) SetApprovalExcept(ctx context.Context, patchID, scopeType, scopeID, decision, source, actor string, except []string) (int, error) {
 	switch scopeType {
-	case "", "client", "site", "agent":
+	case "", "client", "site", "group", "agent":
 	default:
 		// agentScopeClause reads anything else as the whole fleet.
 		return 0, fmt.Errorf("invalid scope_type %q", scopeType)
@@ -470,11 +716,30 @@ func (s *Store) SetApproval(ctx context.Context, patchID, scopeType, scopeID, de
 		}
 		scopeID = u.String()
 	}
+	left := make([]string, 0, len(except))
+	for _, id := range except {
+		u, err := uuid.Parse(id)
+		if err != nil {
+			return 0, fmt.Errorf("invalid device left out: %w", err)
+		}
+		if !slices.Contains(left, u.String()) {
+			left = append(left, u.String())
+		}
+	}
+	if len(left) > 0 && (decision != "approve" || scopeType == "agent") {
+		return 0, fmt.Errorf("only an approval for more than one device can leave devices out")
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
+	// Before the decision is recorded: it would make an automatic approval look
+	// like a person's, and the device would be left out of the count.
+	if _, err := tx.Exec(ctx, `UPDATE agent_patches ap SET status='missing'
+		FROM patches p WHERE p.id=ap.patch_id AND ap.patch_id=$1 AND `+automaticFeatureUpdateSQL, patchID); err != nil {
+		return 0, err
+	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO patch_approvals (id, patch_id, scope_type, scope_id, decision, source, actor)
 		VALUES ($1,$2,$3,$4,$5,$6,$7)
@@ -492,14 +757,39 @@ func (s *Store) SetApproval(ctx context.Context, patchID, scopeType, scopeID, de
 			return 0, err
 		}
 	}
+	// After the narrower decisions are gone, so these ones stay.
+	if len(left) > 0 {
+		ids := make([]string, len(left))
+		for i := range ids {
+			ids[i] = newID()
+		}
+		clause, sargs := agentScopeClause(scopeType, scopeID, 5)
+		tag, err := tx.Exec(ctx, `
+			INSERT INTO patch_approvals (id, patch_id, scope_type, scope_id, decision, source, actor)
+			SELECT d.id, $1::uuid, 'agent', d.agent_id::text, 'decline', 'manual', $4::text
+			FROM unnest($2::uuid[], $3::uuid[]) AS d(id, agent_id)
+			WHERE EXISTS (SELECT 1 FROM agents a WHERE a.id = d.agent_id) AND `+clause,
+			append([]any{patchID, ids, left, actor}, sargs...)...)
+		if err != nil {
+			return 0, err
+		}
+		if int(tag.RowsAffected()) != len(left) {
+			return 0, ErrPatchExceptionScope
+		}
+		if _, err := tx.Exec(ctx, `UPDATE agent_patches SET status=$3, error=''
+			WHERE patch_id=$1 AND agent_id = ANY($2::uuid[]) AND status IN ('missing','approved','failed')`,
+			patchID, left, models.PatchStatusExcluded); err != nil {
+			return 0, err
+		}
+	}
 	newStatus := models.PatchStatusApproved
 	if decision == "decline" {
 		newStatus = models.PatchStatusExcluded
 	}
-	clause, sargs := agentScopeClause(scopeType, scopeID, 2)
-	args := append([]any{patchID}, sargs...)
+	clause, sargs := agentScopeClause(scopeType, scopeID, 3)
+	args := append([]any{patchID, left}, sargs...)
 	tag, err := tx.Exec(ctx, `UPDATE agent_patches SET status=$`+itoa(len(args)+1)+`, error=''
-		WHERE patch_id=$1 AND status IN ('missing','approved','excluded','failed')
+		WHERE patch_id=$1 AND agent_id <> ALL($2::uuid[]) AND status IN ('missing','approved','excluded','failed')
 		AND status <> $`+itoa(len(args)+1)+` AND `+clause,
 		append(args, newStatus)...)
 	if err != nil {
@@ -576,8 +866,7 @@ func (s *Store) ClaimApprovedPatches(ctx context.Context, agentID string, identi
 // would only look ready to install. Approvals a person recorded are kept.
 func (s *Store) ResetAutomaticFeatureUpdateApprovals(ctx context.Context) (int, error) {
 	tag, err := s.pool.Exec(ctx, `UPDATE agent_patches ap SET status='missing'
-		FROM patches p WHERE p.id=ap.patch_id AND ap.status='approved'
-		AND p.classification = '`+models.PatchClassUpgrade+`' AND NOT `+explicitlyApprovedSQL)
+		FROM patches p WHERE p.id=ap.patch_id AND `+automaticFeatureUpdateSQL)
 	if err != nil {
 		return 0, err
 	}

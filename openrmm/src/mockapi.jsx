@@ -27,9 +27,34 @@ let session = (() => {
   try { return JSON.parse(sessionStorage.getItem(AUTH_KEY) || 'null'); } catch (e) { return null; }
 })();
 function setSession(s) {
+  const before = session?.token;
   session = s;
-  try { s ? sessionStorage.setItem(AUTH_KEY, JSON.stringify(s)) : sessionStorage.removeItem(AUTH_KEY); } catch (e) {}
+  try { if (s) sessionStorage.setItem(AUTH_KEY, JSON.stringify(s)); } catch (e) {}
+  // The session this one replaces or ends does not stay behind, also when there
+  // was no room to write. Any other is a newer sign-in: the Back button can show
+  // a page from before it, which must leave it alone.
+  try {
+    if (before && before !== s?.token && JSON.parse(sessionStorage.getItem(AUTH_KEY))?.token === before) sessionStorage.removeItem(AUTH_KEY);
+  } catch (e) {}
 }
+
+// The sessions signed out in this browser. A tab that was on another page, asleep
+// or closed at that moment still holds its copy, and the server may not have
+// heard of the sign-out either. Kept as short checksums, which tell a session
+// apart and open nothing.
+const ENDED_KEY = 'rmm-ended-sessions';
+function sessionMark(token) {
+  let mark = 0x811c9dc5; // FNV-1a
+  for (let i = 0; i < token.length; i++) mark = Math.imul(mark ^ token.charCodeAt(i), 0x01000193);
+  return (mark >>> 0).toString(36);
+}
+function endedMarks() {
+  try { const marks = JSON.parse(localStorage.getItem(ENDED_KEY)); return Array.isArray(marks) ? marks : []; } catch (e) { return []; }
+}
+function rememberEnded(token) {
+  try { localStorage.setItem(ENDED_KEY, JSON.stringify([...endedMarks(), sessionMark(token)].slice(-50))); } catch (e) {}
+}
+function signedOutHere(token) { return endedMarks().includes(sessionMark(token)); }
 
 function normalizeSession(token, r) {
   const user = r.user || r;
@@ -51,10 +76,16 @@ function apiError(status, message) { const e = new Error(message); e.status = st
 /* ------------------------------- transport ------------------------------- */
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// How long to wait before trying again after a 429, honoring Retry-After.
+function retryWait(res, attempt) {
+  const ra = parseFloat(res?.headers.get('Retry-After'));
+  return Math.min(Number.isFinite(ra) && ra > 0 ? ra * 1000 : 350 * (attempt + 1) + Math.random() * 250, 4000);
+}
+
 async function request(method, path, body, attempt = 0, invalidate = true) {
-  const hadSession = !!session?.token;
+  const token = session?.token;
   const headers = { 'Content-Type': 'application/json' };
-  if (session && session.token) headers.Authorization = 'Bearer ' + session.token;
+  if (token) headers.Authorization = 'Bearer ' + token;
   let res;
   try {
     res = await fetch(API_BASE + path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
@@ -65,14 +96,17 @@ async function request(method, path, body, attempt = 0, invalidate = true) {
   // navigation, so retry a few times with backoff (honoring Retry-After) before
   // surfacing the error — this is what kept tabs occasionally rendering empty.
   if (res.status === 429 && attempt < 4) {
-    const ra = parseFloat(res.headers.get('Retry-After'));
-    const wait = Number.isFinite(ra) && ra > 0 ? ra * 1000 : 350 * (attempt + 1) + Math.random() * 250;
-    await sleep(Math.min(wait, 4000));
+    await sleep(retryWait(res, attempt));
+    // Signed out meanwhile: not to be sent again, least of all as someone else.
+    if (session?.token !== token) throw apiError(401, t('api.unauthorized'));
     return request(method, path, body, attempt + 1, invalidate);
   }
   if (res.status === 401) {
-    setSession(null);
-    if (hadSession && !path.startsWith('/api/auth/')) window.dispatchEvent(new Event('rmm-auth-expired'));
+    // A late answer to an earlier session says nothing about the present one.
+    if (session?.token === token) {
+      setSession(null);
+      if (token && !path.startsWith('/api/auth/')) window.dispatchEvent(new Event('rmm-auth-expired'));
+    }
     let j = {}; try { j = await res.json(); } catch (e) {}
     const err = apiError(401, j.error || t('api.unauthorized'));
     if (j.totp_required) err.totpRequired = true;
@@ -249,7 +283,7 @@ const api = {
   // same console bundle serves an install with no identity provider and one
   // behind Entra. Unauthenticated by necessity — the login screen asks it.
   async ssoStatus() {
-    try { return await GET('/api/auth/oidc'); } catch (e) { return { enabled: false }; }
+    try { return await GET('/api/auth/oidc'); } catch (e) { return null; } // not known
   },
   // The first step of signing in: how this username signs in, "sso" or
   // "password". Any failure reads as "password", which is what the screen
@@ -264,14 +298,17 @@ const api = {
     location.assign(API_BASE + '/api/auth/oidc/start' + q);
   },
   async loginWithToken(token) {
+    if (signedOutHere(token)) throw apiError(401, t('api.unauthorized'));
     setSession({ token, user: { id: '', username: '', role: 'readonly', created_at: '', permissions: [] }, role: 'readonly', permissions: [] });
     try {
       const user = await GET('/api/me');
+      // Signed out from another tab while the server was answering.
+      if (session?.token !== token || signedOutHere(token)) throw apiError(401, t('api.unauthorized'));
       const next = normalizeSession(token, user);
       setSession(next);
       return next;
     } catch (e) {
-      setSession(null);
+      if (session?.token === token) setSession(null); // not someone who signed in meanwhile
       throw e;
     }
   },
@@ -289,7 +326,32 @@ const api = {
     return next;
   },
   async me() { return GET('/api/me'); },
-  async logout() { try { await POST('/api/auth/logout'); } catch (e) {} finally { setSession(null); } },
+  // Forgotten here first: the server can be slow to answer, or unreachable, and
+  // a reload must not bring the session back meanwhile. keepalive lets the
+  // request finish when the tab is closed right after.
+  async logout() {
+    const token = session?.token;
+    setSession(null);
+    try { sessionStorage.removeItem(AUTH_KEY); } catch (e) {} // whichever it is: this tab is left
+    if (!token) return;
+    rememberEnded(token);
+    for (let attempt = 0; ; attempt++) {
+      let res = null; // no network
+      try { res = await fetch(API_BASE + '/api/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + token }, keepalive: true }); } catch (e) {}
+      if ((res && res.status !== 429 && res.status < 500) || attempt === 4) return;
+      await sleep(retryWait(res, attempt));
+    }
+  },
+  signedOutHere,
+  currentSession() { return session; },
+  // Another tab signed this session out: forget it here too. A tab signed in
+  // on its own, or as someone else, holds another token and is left alone.
+  dropSession(token) {
+    if (!token || session?.token !== token) return false;
+    setSession(null);
+    window.dispatchEvent(new Event('rmm-auth-expired'));
+    return true;
+  },
   currentRole() { return session ? session.role : null; },
   permissions() { return Array.from(sessionPerms()); },
   can(key) { return canPermission(key); },

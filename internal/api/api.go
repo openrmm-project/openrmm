@@ -43,6 +43,8 @@ import (
 // Per-IP rate limits (requests per minute).
 const (
 	authRateLimit = 10 // login / bootstrap — strict (anti brute-force)
+	// Signing out has its own: a busy network must not keep a session alive.
+	logoutRateLimit = 60
 
 	// MCP budgets. A single per-IP budget cannot survive an aggregating gateway:
 	// every consumer behind LiteLLM arrives from one address, and one proxied
@@ -254,13 +256,14 @@ func (s *Server) Router() http.Handler {
 		r.Handle("/mcp/*", mcpHandler)
 	})
 
+	r.With(s.rateLimit(logoutRateLimit), maxBody, s.authMiddleware).Post("/api/auth/logout", s.logout)
+
 	r.Route("/api", func(r chi.Router) {
 		r.Use(s.rateLimit(s.apiRateLimit())) // per-IP safety net (anti token-guessing)
 		r.Use(maxBody)                       // cap request body size (anti-DoS)
 		r.Use(s.authMiddleware)
 
 		// ---- account self-service (all authenticated principals) ----
-		r.Post("/auth/logout", s.logout)
 		r.Get("/me", s.me)
 		r.Post("/me/password", s.changePassword)
 		r.Post("/me/2fa/setup", s.setup2FA)
@@ -556,6 +559,8 @@ func (s *Server) Router() http.Handler {
 
 type authenticatedIdentity struct {
 	actor, proposalActor, role, scopeUser, relayPrincipal string
+	// login is the hash of the credential, empty for the bootstrap admin token.
+	login string
 }
 
 func (s *Server) authenticateToken(ctx context.Context, path, token string) (authenticatedIdentity, error) {
@@ -565,13 +570,18 @@ func (s *Server) authenticateToken(ctx context.Context, path, token string) (aut
 	if auth.ConstantTimeEqual(token, s.cfg.AdminToken) {
 		return authenticatedIdentity{actor: "admin", proposalActor: "admin", role: models.RoleAdmin, relayPrincipal: "admin"}, nil
 	}
-	hash := auth.Hash(token)
+	return s.authenticateHash(ctx, path, auth.Hash(token))
+}
+
+// authenticateHash is authenticateToken for a credential known by its hash:
+// a sign-in, an API token or an OAuth token as they stand right now.
+func (s *Server) authenticateHash(ctx context.Context, path, hash string) (authenticatedIdentity, error) {
 	if uid, role, err := s.store.SessionPrincipal(ctx, hash); err == nil {
 		scopeUser, err := s.effectiveScopeUser(ctx, uid)
 		if err != nil {
 			return authenticatedIdentity{}, err
 		}
-		return authenticatedIdentity{actor: uid, proposalActor: uid, role: role, scopeUser: scopeUser, relayPrincipal: uid}, nil
+		return authenticatedIdentity{actor: uid, proposalActor: uid, role: role, scopeUser: scopeUser, relayPrincipal: uid, login: hash}, nil
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return authenticatedIdentity{}, err
 	}
@@ -597,6 +607,7 @@ func (s *Server) authenticateToken(ctx context.Context, path, token string) (aut
 			role:           role,
 			scopeUser:      scopeUser,
 			relayPrincipal: principal,
+			login:          hash,
 		}, nil
 	}
 	if uid, role, ok, err := s.store.OAuthTokenPrincipal(ctx, hash); err != nil {
@@ -609,7 +620,7 @@ func (s *Server) authenticateToken(ctx context.Context, path, token string) (aut
 		if err != nil {
 			return authenticatedIdentity{}, err
 		}
-		return authenticatedIdentity{actor: uid, proposalActor: uid, role: role, scopeUser: scopeUser, relayPrincipal: uid}, nil
+		return authenticatedIdentity{actor: uid, proposalActor: uid, role: role, scopeUser: scopeUser, relayPrincipal: uid, login: hash}, nil
 	}
 	return authenticatedIdentity{}, store.ErrNotFound
 }

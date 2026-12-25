@@ -44,6 +44,10 @@ type Viewer struct {
 	Since           time.Time `json:"since"`
 	E2E             bool      `json:"-"`
 	PendingApproval bool      `json:"pending_approval,omitempty"`
+	// Login is the hash of the sign-in or API token the viewer connected with,
+	// so the session can end when that stops working. Empty for a guest and for
+	// the bootstrap admin token.
+	Login string `json:"-"`
 }
 
 func NewPresence() *Presence {

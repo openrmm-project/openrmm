@@ -138,5 +138,6 @@ designed defense-first. This summarizes the posture; details live in
 
 ## Reporting a vulnerability
 
-This is a self-hosted, open-source project. Please report security issues
-privately to the maintainer rather than opening a public issue.
+Please report security issues privately, through
+[GitHub's private vulnerability reporting](https://github.com/openrmm-project/openrmm/security/advisories/new),
+rather than opening a public issue. Only the maintainers see the report.

@@ -50,6 +50,33 @@ func TestConsoleIngressEnforcementRequiresTrustedProxy(t *testing.T) {
 	}
 }
 
+// The example values are public and long enough to pass the length check.
+func TestLoadRefusesTheExampleAdminToken(t *testing.T) {
+	example, err := os.ReadFile("../../.env.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, found := strings.Cut(string(example), "\nRMM_ADMIN_TOKEN=")
+	if !found {
+		t.Fatal(".env.example has no RMM_ADMIN_TOKEN")
+	}
+	fromExample, _, _ := strings.Cut(rest, "\n")
+	for _, token := range []string{
+		fromExample,
+		"change-me-to-a-long-random-string-min32", // docker-compose.yml's old default
+		"CHANGE-ME-TO-A-LONG-RANDOM-STRING",
+	} {
+		t.Setenv("RMM_ADMIN_TOKEN", token)
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "example value") {
+			t.Errorf("RMM_ADMIN_TOKEN=%q: err = %v, want the example value refused", token, err)
+		}
+	}
+	t.Setenv("RMM_ADMIN_TOKEN", strings.Repeat("a", 32))
+	if _, err := Load(); err != nil {
+		t.Fatalf("a token of its own: %v", err)
+	}
+}
+
 func TestLoadReadsFileBackedSecrets(t *testing.T) {
 	dir := t.TempDir()
 	writeSecret := func(name, value string) string {

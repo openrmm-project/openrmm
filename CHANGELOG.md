@@ -78,6 +78,11 @@ tag.
   rename and pin conversations with `PATCH /api/chat/sessions/{id}`.
   Migration 054 adds `chat_sessions.pinned_at` and `chat_sessions.title_custom`
   ([#408](https://github.com/openrmm-project/openrmm/pull/408)).
+- **Open a device from a console link.** `/?device=<device-id>` opens the
+  Devices detail panel after password, two-factor or single sign-on. Invalid
+  non-UUID values are ignored. Missing and out-of-scope devices show the same
+  generic load failure, and opening the panel does not start a remote session
+  ([#415](https://github.com/openrmm-project/openrmm/pull/415)).
 
 ### Changed
 
@@ -98,9 +103,37 @@ tag.
   check requires both of any cached image build
   ([#404](https://github.com/openrmm-project/openrmm/pull/404),
   [#405](https://github.com/openrmm-project/openrmm/pull/405)).
+- **A new console tab uses the sign-in of one already open.** Each tab kept its
+  own session, so a console link opened from a ticketing or documentation system
+  asked for the password and second factor again while the console was signed in
+  one tab over. The session still lives only in open tabs of the same browser,
+  and the server checks it before anything opens. **Sign out** now signs out every
+  tab that shares the session at once, and ends a remote session open in a tab of
+  its own. With different accounts in different tabs, a new one shows the sign-in
+  page. The address of the remote viewer connects only when the console opened it.
+  See
+  [docs/13-security-rollout.md](docs/13-security-rollout.md#frontend-csp)
+  ([#423](https://github.com/openrmm-project/openrmm/pull/423)).
 
 ### Fixed
 
+- **The development stack starts with the commands in the README.** On a new
+  database the server could not sign in: `docker-compose.yml` used the restricted
+  `openrmm_app` role, which has no login until someone gives it one. It now
+  connects as the owner, as the production Compose file does, and uses the
+  restricted role when `APP_DB_PASSWORD` is set. The guides also give the agent
+  the `-lab-mode` it needs over `ws://`, and CI starts this stack.
+- **The server refuses the example `RMM_ADMIN_TOKEN`.** The value in
+  `.env.example` is public and long enough to pass the length check, so a server
+  that kept it accepted a token anyone can read. It now stops at startup and says
+  how to generate one. The development stack no longer has a default token.
+- **A remote session ends with the access it was opened with.** When a
+  technician signs out, changes the password, or has the account disabled or
+  deleted, the server closes their desktop, terminal and file-transfer sessions
+  at once, and within 30 seconds when the sign-in expires or the role or scope
+  no longer allows them. The guests that technician let in leave too, and the
+  console says why instead of reconnecting
+  ([#426](https://github.com/openrmm-project/openrmm/pull/426)).
 - **A patch policy no longer approves Windows feature updates.** A feature
   update (a new Windows version, or the move from Windows 10 to 11) has no
   MSRC severity, so it was classified `other`, and a policy that auto-approves
@@ -203,6 +236,12 @@ tag.
   search and CSV export and shows a button to restore all columns for that
   report. The selection is remembered across reloads
   ([#414](https://github.com/openrmm-project/openrmm/pull/414)).
+- **A script or check that prints a NUL character is recorded.** The database
+  does not accept that character, so the result was refused: the job stayed
+  "sent" after the script had finished, a check kept its previous state, and the
+  agent sent the same result again every 20 seconds. The character is now
+  removed on the server, and results still waiting on a device are recorded
+  after the update.
 - **The review of a proposed edit shows every change it makes.** An edit that
   AI Chat or MCP proposed could name a device or policy by an id in uppercase or
   without dashes. The review compared ids as text and left that change out,

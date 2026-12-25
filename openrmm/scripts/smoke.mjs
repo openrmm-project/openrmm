@@ -402,6 +402,12 @@ const server = createServer(async (req, res) => {
         return json(res, 503, { error: 'device is offline', code: 'device_offline' });
       }
       if (/^\/api\/devices\/dev-[123]\/patches\/scan$/.test(pathname) && req.method === 'POST') return json(res, 200, { ok: true });
+      if (pathname === '/api/patches') return json(res, 200, { decide_fleet: true, patches: [{ id: 'patch-e2e', os: 'windows', identifier: 'KB1', kb: 'KB1', title: 'Fleet update', classification: 'security', approval: 'partial',
+        pending_count: 119, approved_count: 0, installing_count: 0, failed_count: 0, installed_count: 0, declined_count: 1, fleet_decision: '', approved_for: { count: 0 }, declined_for: { count: 1, name: 'PC-000' }, without_decision_count: 0 }] });
+      // The same site name in two clients, which only the tree tells apart.
+      if (pathname === '/api/patches/patch-e2e/devices') return json(res, 200, { decide_fleet: true, decisions: [{ scope_type: 'agent', scope_id: 'pdev-0', name: 'PC-000', where: 'Acme · Main', decision: 'decline' }],
+        devices: Array.from({ length: 120 }, (_, i) => ({ agent_id: 'pdev-' + i, hostname: 'PC-' + String(i).padStart(3, '0'), status: i ? 'missing' : 'excluded',
+          client_id: 'pc-' + i % 2, client: ['Acme', 'Globex'][i % 2], site_id: 'ps-' + i % 2, site: 'Main', group_id: '', group: '' })) });
       if (pathname === '/api/patches/scan' && req.method === 'POST') return json(res, 202, { dispatched: (payload?.agent_ids || []).length, busy: 0, offline: 0, failed: 0 });
       if (pathname === '/api/reports/hardware') return json(res, 200, { rows: hardwareRows });
       if (pathname === '/api/jobs/bulk' && req.method === 'POST') {
@@ -1268,6 +1274,41 @@ async function patchPolicyPickersBrowserFlow() {
   return true;
 }
 
+// Who an update is approved for opens in a panel of its own, not under the row.
+async function patchApprovalPanelBrowserFlow() {
+  const wait = async (fn) => {
+    for (let i = 0; i < 150; i++) { const value = fn(); if (value) return value; await new Promise((r) => setTimeout(r, 50)); }
+    throw new Error('Patch approval panel E2E timed out: ' + fn.toString());
+  };
+  const assert = (condition, message) => { if (!condition) throw new Error(message); };
+  const button = (label, root = document) => [...root.querySelectorAll('button')].find((el) => el.textContent.trim().startsWith(label));
+  const panel = () => document.querySelector('[role="dialog"][data-patch-approval="patch-e2e"]');
+  const groups = () => [...panel().querySelectorAll('tr[data-fleet-group]')].map((row) => row.textContent);
+  const devices = () => [...panel().querySelectorAll('tr[data-agent-id]')].map((row) => row.cells[0].textContent);
+  (await wait(() => button('Patches'))).click();
+  (await wait(() => button('Catalog'))).click();
+  const details = await wait(() => [...document.querySelectorAll('button[data-approval-details="patch-e2e"]')].find((el) => el.offsetParent));
+  assert(details.textContent.includes('119 undecided · 1 declined'), 'the summary under the badge says what is open: ' + details.textContent);
+  details.click();
+  await wait(() => panel() && groups().length === 2);
+  assert(document.activeElement.textContent === 'Fleet update', 'the panel takes the focus');
+  assert(groups().join('|') === 'ClientAcme59 agents|ClientGlobex60 agents' && devices().length === 0, 'a long list opens with its clients closed: ' + groups().join('|'));
+  button('ClientGlobex', panel()).click();
+  await wait(() => devices().length === 60);
+  assert(groups().includes('SiteMain60 agents'), 'the site is under its client');
+  const search = panel().querySelector('input');
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(search, 'pc-007'); search.dispatchEvent(new Event('input', { bubbles: true }));
+  await wait(() => devices().join() === 'PC-007');
+  assert(groups()[0] === 'ClientGlobex1 agent', 'the match keeps its client: ' + groups()[0]);
+  button('Decisions', panel()).click();
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(search, ''); search.dispatchEvent(new Event('input', { bubbles: true }));
+  await wait(() => panel().textContent.includes('Device · Acme · Main'));
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  await wait(() => !panel());
+  document.documentElement.dataset.patchApprovalPanelE2e = 'passed';
+  return true;
+}
+
 async function policyActivationBrowserFlow() {
   const wait = async (fn) => {
     for (let i = 0; i < 150; i++) { const value = fn(); if (value) return value; await new Promise((r) => setTimeout(r, 50)); }
@@ -1843,6 +1884,8 @@ try {
     assert.equal(scanRequests.length, 2);
     assert.ok(scanRequests.every((r) => r.payload?.refresh_metadata === true), 'fresh request option reached the endpoint');
     assert.equal(patchScanRequests.filter((r) => r.method === 'POST' && r.pathname === '/api/patches/scan').length, 1);
+    const approvalPanelFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: patchApprovalPanelBrowserFlow });
+    assertBrowser(approvalPanelFlow, /data-patch-approval-panel-e2e="passed"/);
     const patchPickersFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: patchPolicyPickersBrowserFlow });
     assertBrowser(patchPickersFlow, /data-patch-pickers-e2e="passed"/);
     assert.deepEqual(apiRequests.find((r) => r.method === 'POST' && r.pathname === '/api/patch-policies/patch-ai/assignments')?.payload,

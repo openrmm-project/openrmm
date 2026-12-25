@@ -5,11 +5,12 @@ import vm from 'node:vm';
 import { transformSync } from 'esbuild';
 
 // Patches > Catalog says what the approval badge leaves out: how many devices
-// are undecided or declined, whom a decision is for, and, on request, which
-// clients and devices are on each side.
+// are undecided or declined, whom a decision is for, and, in a panel of its
+// own, which clients and devices are on each side.
 
 const source = await readFile(new URL('../src/screens-patches.jsx', import.meta.url), 'utf8');
 const code = transformSync(source.slice(0, source.indexOf('function PoliciesTab(')), { loader: 'jsx' }).code;
+const fleetTree = transformSync(await readFile(new URL('../src/fleet-tree.jsx', import.meta.url), 'utf8'), { loader: 'jsx' }).code;
 
 const device = (n, status, extra = {}) => ({ agent_id: 'd' + n, hostname: 'PC-' + n, client_id: 'c1', client: 'Acme', site_id: 's1', site: 'Main', status, ...extra });
 const globex = { client_id: 'c2', client: 'Globex', site_id: 's2', site: 'Lisbon' };
@@ -34,25 +35,33 @@ function harness({ patches = [], devices = [], decisions = [], can = () => true,
     t: (key, values) => key + (values ? JSON.stringify(values) : ''), tn: (key, n) => key + '=' + n, tEnum: (key, value) => key + '.' + value,
     cx: (...args) => args.filter(Boolean).join(' '), Date, api: {},
     window: { osFamily: () => 'Windows' },
-    ...Object.fromEntries(['Card', 'Button', 'Icon', 'Input', 'Select', 'Skeleton', 'EmptyState', 'OsIcon', 'Modal'].map((name) => [name, name])),
+    ...Object.fromEntries(['Card', 'Button', 'Icon', 'Input', 'Select', 'Skeleton', 'EmptyState', 'OsIcon', 'Modal', 'Drawer', 'Tabs'].map((name) => [name, name])),
   };
   vm.createContext(sandbox);
+  vm.runInContext('{' + fleetTree + '}', sandbox);
   vm.runInContext(code, sandbox);
   let tree;
   const find = (node, predicate, results = []) => { if (!node || typeof node !== 'object') return results; if (predicate(node)) results.push(node); (node.children || []).flat(Infinity).forEach((child) => find(child, predicate, results)); return results; };
   const text = (node) => (typeof node === 'string' || typeof node === 'number' ? String(node) : (node?.children || []).flat(Infinity).map(text).join(' ')).replace(/\s+/g, ' ').trim();
-  const render = () => { tree = component(sandbox.CatalogTab, {}); };
-  const details = (id) => find(tree, (n) => n.type === 'tr' && n.props.id === 'patch-approval-' + id)[0];
-  const toggles = (id) => find(tree, (n) => n.type === 'button' && n.props['aria-controls'] === 'patch-approval-' + id);
-  const side = (id, name) => find(details(id), (n) => n.props['data-approval-side'] === name)[0];
+  // Twice: a new tab, search or view resets the page while rendering.
+  const render = () => { component(sandbox.CatalogTab, {}); tree = component(sandbox.CatalogTab, {}); };
+  const panel = () => find(tree, (n) => n.type === 'Drawer')[0];
+  const tabs = () => find(panel(), (n) => n.type === 'Tabs')[0];
   render();
   return {
-    asked, text, details, toggles, summary: (p) => sandbox.approvalSummary(p),
-    open(id) { toggles(id)[0].props.onClick(); render(); },
-    side: (id, name) => text(side(id, name)),
-    group(id, name, label) { find(side(id, name), (n) => n.type === 'button' && text(n).startsWith(label))[0].props.onClick(); render(); },
-    more(node, n = 0) { find(node, (b) => b.type === 'Button' && text(b).startsWith('inv.showMore'))[n].props.onClick(); render(); },
-    search(value) { find(tree, (n) => n.type === 'Input' && n.props['aria-label'] === 'nav.devices')[0].props.onChange({ target: { value } }); render(); },
+    asked, text, panel, summary: (p) => sandbox.approvalSummary(p),
+    toggles: (id) => find(tree, (n) => n.type === 'button' && n.props['data-approval-details'] === id),
+    open(id) { this.toggles(id)[0].props.onClick(); render(); },
+    close() { panel().props.onClose(); render(); },
+    counts: () => tabs().props.tabs.map((tab) => tab.value + ' ' + tab.count).join(', '),
+    tab: () => tabs().props.value,
+    choose(value) { tabs().props.onChange(value); render(); },
+    // Each line of the list: a client, site or department, or a device.
+    lines: () => find(panel(), (n) => n.type === 'tr' && (n.props['data-fleet-group'] || n.props['data-agent-id'])).map(text),
+    fold(label) { find(panel(), (n) => n.type === 'button' && 'aria-expanded' in n.props && text(n).includes(label))[0].props.onClick({ stopPropagation() {} }); render(); },
+    view(mode) { find(panel(), (n) => n.type === 'button' && text(n) === 'fleetTree.' + mode)[0].props.onClick(); render(); },
+    next() { find(panel(), (n) => n.type === 'Button' && n.props.title === 'rep.nextPage')[0].props.onClick(); render(); },
+    search(value) { find(panel(), (n) => n.type === 'Input')[0].props.onChange({ target: { value } }); render(); },
   };
 }
 
@@ -81,65 +90,90 @@ test('the summary says what the badge does not', () => {
   assert.equal(summary({ approval: 'approved', approved_count: 2 }), 'patches.approval.details');
 });
 
-test('a row opens the clients on each side, and asks for the devices only then', () => {
+test('a row opens a panel with the devices on each side, and asks for them only then', () => {
   const ui = harness({
     patches: [{ id: 'p1', title: 'Update', approval: 'partial', pending_count: 2, declined_count: 1, installed_count: 1, failed_count: 1 }, { id: 'p2', title: 'Other', approval: 'pending', pending_count: 1 }],
-    devices: [device(1, 'installed'), device(2, 'missing'), device(3, 'missing', globex), device(4, 'excluded', { group: 'Finance' }), device(5, 'failed'), device(6, 'missing', { client_id: '', client: '', site: '' })],
+    devices: [device(1, 'installed'), device(2, 'missing'), device(3, 'missing', globex), device(4, 'excluded', { group_id: 'g1', group: 'Finance' }), device(5, 'failed'), device(6, 'missing', { client_id: '', client: '', site_id: '', site: '' })],
     decisions: [{ scope_type: '', scope_id: '', name: '', where: '', decision: 'decline' }, { scope_type: 'site', scope_id: 's1', name: 'Main', where: 'Acme', decision: 'approve' }],
   });
   assert.deepEqual(ui.asked, []);
-  assert.equal(ui.details('p1'), undefined);
-  assert.equal(ui.toggles('p1')[0].props['aria-expanded'], false);
+  assert.equal(ui.panel(), undefined);
+  assert.equal(ui.toggles('p1')[0].props['aria-haspopup'], 'dialog');
   assert.match(ui.toggles('p1')[0].props['aria-label'], /undecided=2.*declined=1.*detailsFor\{"name":"Update"\}/);
   ui.open('p1');
   assert.deepEqual([...new Set(ui.asked)], ['p1']);
-  assert.ok(ui.toggles('p1').every((b) => b.props['aria-expanded'] === true));
-  // Few devices: every client is open, and one on two sides shows its share.
-  assert.equal(ui.side('p1', 'undecided'), 'patches.approval.side.undecided bulk.devices=3 Acme 1 / 4 PC-2 Main fleetTree.noClient 1 PC-6 Globex 1 PC-3 Lisbon');
-  assert.equal(ui.side('p1', 'declined'), 'patches.approval.side.declined bulk.devices=1 Acme 1 / 4 PC-4 Main · Finance');
-  assert.equal(ui.side('p1', 'approved'), 'patches.approval.side.approved bulk.devices=2 Acme 2 / 4 PC-1 Main patch.status.installed PC-5 Main patch.status.failed');
-  const all = ui.text(ui.details('p1'));
-  assert.match(all, /patches\.approval\.decisions patch\.approval\.declined patches\.decide\.fleet patch\.approval\.approved Main sup\.scope\.site · Acme patches\.approval\.later/);
-  assert.match(all, /patches\.col\.devices : patch\.status\.missing 2 · patch\.status\.failed 1/);
-  ui.group('p1', 'declined', 'Acme');
-  assert.equal(ui.side('p1', 'declined'), 'patches.approval.side.declined bulk.devices=1 Acme 1 / 4');
-  ui.open('p1');
-  assert.equal(ui.details('p1'), undefined);
+  assert.match(ui.text(ui.panel()), /Update.*patches\.col\.devices : patch\.status\.missing 2 · patch\.status\.failed 1/);
+  assert.equal(ui.counts(), 'undecided 3, declined 1, approved 2, decisions 2');
+  // It opens on the devices without a decision, by client and site.
+  assert.equal(ui.tab(), 'undecided');
+  assert.deepEqual(ui.lines(), ['devices.col.client Acme devices.agentCount=1', 'devices.col.site Main devices.agentCount=1', 'PC-2',
+    'devices.col.client Globex devices.agentCount=1', 'devices.col.site Lisbon devices.agentCount=1', 'PC-3',
+    'devices.col.client fleetTree.noClient devices.agentCount=1', 'devices.col.site fleetTree.noSite devices.agentCount=1', 'PC-6']);
+  ui.fold('Acme');
+  assert.deepEqual(ui.lines().slice(0, 2), ['devices.col.client Acme devices.agentCount=1', 'devices.col.client Globex devices.agentCount=1']);
+
+  ui.choose('declined');
+  assert.deepEqual(ui.lines(), ['devices.col.client Acme devices.agentCount=1', 'devices.col.site Main devices.agentCount=1', 'devices.col.department Finance devices.agentCount=1', 'PC-4'],
+    'a client closed on one tab stays open on another');
+  ui.choose('approved');
+  assert.deepEqual(ui.lines().slice(2), ['PC-1 patch.status.installed', 'PC-5 patch.status.failed']);
+  ui.view('flat');
+  assert.deepEqual(ui.lines(), ['PC-1 Acme Main — patch.status.installed', 'PC-5 Acme Main — patch.status.failed']);
+  ui.choose('decisions');
+  assert.match(ui.text(ui.panel()), /patches\.approval\.later patch\.approval\.declined patches\.decide\.fleet patch\.approval\.approved Main sup\.scope\.site · Acme/);
+  ui.close();
+  assert.equal(ui.panel(), undefined);
 });
 
-test('a large fleet starts with the clients closed, and can be searched', () => {
-  const devices = Array.from({ length: 150 }, (_, i) => device(i, 'missing')).concat(device(900, 'missing', globex));
-  const ui = harness({ patches: [{ id: 'p1', title: 'Update', approval: 'pending', pending_count: 151 }], devices });
+test('two thousand devices open with the clients closed, a page at a time, and can be searched', () => {
+  const devices = Array.from({ length: 1999 }, (_, i) => device(i, 'missing')).concat(device(9000, 'missing', globex));
+  const ui = harness({ patches: [{ id: 'p1', title: 'Update', approval: 'pending', pending_count: 2000 }], devices });
   ui.open('p1');
-  assert.equal(ui.side('p1', 'undecided'), 'patches.approval.side.undecided bulk.devices=151 Acme 150 Globex 1');
-  assert.match(ui.text(ui.details('p1')), /patches\.approval\.none/);
-  ui.group('p1', 'undecided', 'Acme');
-  assert.equal(ui.side('p1', 'undecided').match(/PC-/g).length, 100);
-  ui.more(ui.details('p1'));
-  assert.equal(ui.side('p1', 'undecided').match(/PC-/g).length, 150);
+  assert.deepEqual(ui.lines(), ['devices.col.client Acme devices.agentCount=1999', 'devices.col.client Globex devices.agentCount=1']);
+  ui.fold('Acme');
+  assert.equal(ui.lines().filter((line) => line.startsWith('PC-')).length, 100);
+  assert.match(ui.text(ui.panel()), /rep\.showing\{"range":"1–100","total":1999\}/);
+  ui.next();
+  assert.match(ui.text(ui.panel()), /rep\.showing\{"range":"101–200","total":1999\}/);
   ui.search('lisbon');
-  assert.equal(ui.side('p1', 'undecided'), 'patches.approval.side.undecided bulk.devices=1 Globex 1 PC-900 Lisbon');
+  assert.deepEqual(ui.lines(), ['devices.col.client Globex devices.agentCount=1', 'devices.col.site Lisbon devices.agentCount=1', 'PC-9000']);
+  ui.search('nobody');
+  assert.match(ui.text(ui.panel()), /ui\.noMatches/);
+  ui.search('');
+  assert.equal(ui.lines()[0], 'devices.col.client Acme devices.agentCount=1999');
 });
 
-test('many recorded decisions show a few first, and an automatic approval says so', () => {
-  const decisions = Array.from({ length: 9 }, (_, i) => ({ scope_type: 'agent', scope_id: 'd' + i, name: 'PC-' + i, where: 'Acme · Main', decision: 'decline' }));
+test('one client is not closed, however many devices it has', () => {
+  const ui = harness({ patches: [{ id: 'p1', title: 'Update', approval: 'pending', pending_count: 60 }], devices: Array.from({ length: 60 }, (_, i) => device(i, 'missing')) });
+  ui.open('p1');
+  assert.equal(ui.lines().filter((line) => line.startsWith('PC-')).length, 60);
+});
+
+test('recorded decisions are listed a page at a time and can be searched; an automatic approval says so', () => {
+  const decisions = Array.from({ length: 130 }, (_, i) => ({ scope_type: 'agent', scope_id: 'd' + i, name: 'PC-' + i, where: i === 7 ? 'Globex · Lisbon' : 'Acme · Main', decision: 'decline' }));
   const ui = harness({ patches: [{ id: 'p1', title: 'Update', approval: 'declined', declined_count: 9 }], devices: [], decisions });
   ui.open('p1');
-  assert.equal(ui.text(ui.details('p1')).match(/sup\.scope\.agent/g).length, 6);
-  ui.more(ui.details('p1'));
-  assert.equal(ui.text(ui.details('p1')).match(/sup\.scope\.agent/g).length, 9);
+  assert.equal(ui.tab(), 'decisions', 'no device has the patch now');
+  assert.equal(ui.text(ui.panel()).match(/sup\.scope\.agent/g).length, 100);
+  ui.next();
+  assert.equal(ui.text(ui.panel()).match(/sup\.scope\.agent/g).length, 30);
+  ui.search('lisbon');
+  assert.match(ui.text(ui.panel()), /PC-7 sup\.scope\.agent · Globex · Lisbon/);
+  assert.equal(ui.text(ui.panel()).match(/sup\.scope\.agent/g).length, 1);
 
   const auto = harness({ patches: [{ id: 'p1', title: 'Update', approval: 'approved', approved_count: 1 }], devices: [device(1, 'approved')] });
   auto.open('p1');
-  assert.match(auto.text(auto.details('p1')), /patches\.approval\.automaticInfo/);
+  assert.equal(auto.tab(), 'approved');
+  auto.choose('decisions');
+  assert.match(auto.text(auto.panel()), /patches\.approval\.automaticInfo/);
 });
 
 test('someone who can only view patches opens the details, and an error is shown', () => {
   const options = { patches: [{ id: 'p1', title: 'Update', approval: 'approved', approved_count: 1 }], can: (p) => p === 'patches.view' };
   const ui = harness({ ...options, devices: [device(1, 'approved')] });
   ui.open('p1');
-  assert.match(ui.side('p1', 'approved'), /PC-1/);
+  assert.ok(ui.lines().some((line) => line.startsWith('PC-1')));
   const failing = harness({ ...options, query: { error: new Error('no answer') } });
   failing.open('p1');
-  assert.match(failing.text(failing.details('p1')), /no answer/);
+  assert.match(failing.text(failing.panel()), /no answer/);
 });

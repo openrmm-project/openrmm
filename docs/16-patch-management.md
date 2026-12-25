@@ -329,9 +329,11 @@ decision covers, because a policy approved the patch there or it was installed
 already.
 
 The console shows this under the badge: how many devices are undecided or
-declined, or whom the decision is for ("Acme only"). Clicking it opens the
-recorded decisions and the clients and devices that are undecided, declined and
-approved. Anyone with `patches.view` can open it, within their access scope.
+declined, or whom the decision is for ("Acme only"). Clicking it opens a panel
+with a tab for the devices that are undecided, declined and approved, by client,
+site and department, and one for the recorded decisions. It has a search and
+shows a page at a time; a list of more than 50 devices opens with its clients
+closed. Anyone with `patches.view` can open it, within their access scope.
 
 `?approval=` lists the patches with at least one device in that state, so a
 partial patch appears in each list it has devices in. The console's Catalog tab

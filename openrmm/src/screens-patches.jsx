@@ -76,15 +76,15 @@ function approvalSummary(p) {
   if (n0(mine?.count) > 0 && !n0(p.without_decision_count)) return mine.count === 1 ? t('patches.approval.only', { name: mine.name }) : tn('patches.approval.places', mine.count);
   return mine && !p.fleet_decision && !n0(mine.count) && !n0(others?.count) ? t('patches.approval.automatic') : t('patches.approval.details');
 }
-function PatchApprovalSummary({ p, open, onToggle }) {
+function PatchApprovalSummary({ p, onOpen }) {
   const text = approvalSummary(p);
   return <div className="space-y-1">
     <ApprovalBadge a={p.approval} />
-    <button type="button" onClick={onToggle} aria-expanded={open} aria-controls={'patch-approval-' + p.id}
+    <button type="button" data-approval-details={p.id} onClick={onOpen} aria-haspopup="dialog"
       aria-label={text + '. ' + t('patches.approval.detailsFor', { name: p.title || p.identifier })}
       className="flex items-start gap-1 text-left text-[11.5px] text-muted hover:text-ink">
-      <Icon name={open ? 'chevdown' : 'chevright'} size={11} className="mt-[3px] shrink-0" />
       <span className="min-w-0 break-words">{text}</span>
+      <Icon name="chevright" size={11} className="mt-[3px] shrink-0" />
     </button>
     {n0(p.failed_count) > 0 && <div className="text-[11.5px] text-bad">{tn('patches.approval.failed', n0(p.failed_count))}</div>}
   </div>;
@@ -400,108 +400,115 @@ const CATALOG_PAGE_SIZE_KEY = 'rmm-patch-catalog-page-size';
 const CATALOG_OS_FAMILIES = ['Windows', 'macOS', 'Linux'];
 const APPROVAL_COL = 5; // the Approval column of the Catalog
 
-// The devices on one side of a patch's approval, by client. A client that is on
-// more than one side shows how many of its devices are on this one.
-function approvalGroups(devices, sides, totals) {
-  const groups = new Map();
-  for (const d of devices) {
-    if (!sides.includes(d.status)) continue;
-    const key = d.client_id || '';
-    if (!groups.has(key)) groups.set(key, { key, name: d.client || t('fleetTree.noClient'), total: totals.get(key), devices: [] });
-    groups.get(key).devices.push(d);
-  }
-  const place = (d) => [d.site, d.group, d.hostname].map((v) => v || '').join('\n').toLowerCase();
-  for (const g of groups.values()) g.devices.sort((a, b) => place(a).localeCompare(place(b)));
-  return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
-}
-
 const APPROVAL_SIDES = [
-  ['undecided', ['missing'], 'text-ink'],
-  ['declined', ['excluded'], 'text-bad'],
-  ['approved', ['approved', 'installing', 'failed', 'installed'], 'text-ok'],
+  ['undecided', ['missing']],
+  ['declined', ['excluded']],
+  ['approved', ['approved', 'installing', 'failed', 'installed']],
 ];
-const DECISIONS_SHOWN = 6; // recorded decisions listed before "Show more"
+const APPROVAL_PAGE_SIZE_KEY = 'rmm-patch-approval-page-size';
 
-// Who a patch is approved, undecided and declined for, under its Catalog row.
-// Read only: whoever may see patches sees it, without opening the dialog.
-function PatchApprovalDetails({ patch }) {
+// Who a patch is undecided, declined and approved for, in a panel of its own: a
+// fleet of thousands does not fit under a row of the Catalog. Each side is a
+// tab with its devices by client, site and department, a page at a time. Read
+// only: whoever may see patches sees it, without opening the decision dialog.
+function PatchApprovalDrawer({ patch, onClose }) {
   const q = useQuery(['patch-devices', patch.id], () => api.patchDevices(patch.id), { invalidateOn: ['patches'] });
+  const [chosen, setChosen] = useState('');
   const [search, setSearch] = useState('');
-  const [open, setOpen] = useState({}); // side:client -> opened or closed by hand
-  const [rows, setRows] = useState({}); // side:client -> devices drawn
-  const [decisionRows, setDecisionRows] = useState(DECISIONS_SHOWN);
-  const all = q.data?.devices || [], decisions = q.data?.decisions || [];
+  const title = useRef(null);
+  useEffect(() => { title.current?.focus(); }, []);
+  const devices = q.data?.devices || [], decisions = q.data?.decisions || [];
+  const sides = APPROVAL_SIDES.map(([value, statuses]) => ({ value, devices: devices.filter((d) => statuses.includes(d.status)) }));
+  const tab = chosen || sides.find((s) => s.devices.length)?.value || 'decisions';
+  const side = sides.find((s) => s.value === tab);
   const term = search.trim().toLowerCase();
-  const devices = term ? all.filter((d) => [d.hostname, d.client, d.site, d.group].some((v) => String(v || '').toLowerCase().includes(term))) : all;
-  const totals = new Map();
-  for (const d of all) totals.set(d.client_id || '', (totals.get(d.client_id || '') || 0) + 1);
+  const matching = (rows, fields) => (term ? rows.filter((row) => fields.some((f) => String(row[f] || '').toLowerCase().includes(term))) : rows);
+  const found = side ? matching(side.devices, ['hostname', 'client', 'site', 'group']).sort((a, b) => a.hostname.localeCompare(b.hostname))
+    : matching(decisions, ['name', 'where']);
+  const tree = window.FleetTree.use('patch-approval', devices.some((d) => d.client_id || d.site_id), search);
+  const inTree = !!side && tree.mode === 'tree';
+  const project = (closed) => window.FleetTree.project(found, (d) => ({ ...d, department: d.group }), (d) => d.agent_id, closed);
+  // A long list opens with its clients closed, each with its number of devices.
+  // What is opened or closed by hand holds for this tab and search.
+  const [folded, setFolded] = useState({});
+  const view = tab + '\n' + term;
+  const clients = inTree && !term && found.length > PATCH_PAGE_SIZES[0] ? project({}).filter((entry) => entry.kind === 'client') : [];
+  const closed = { ...(clients.length > 1 ? Object.fromEntries(clients.map((c) => [c.key, true])) : {}), ...folded[view] };
+  const toggle = (key) => setFolded({ ...folded, [view]: { ...folded[view], [key]: !closed[key] } });
+  const [pageSize, setPageSize] = useState(() => readPageSize(APPROVAL_PAGE_SIZE_KEY));
+  // Another tab, search, view or page size starts at the first page.
+  const pagingKey = [tab, term, tree.mode, pageSize].join('\n');
+  const [paging, setPaging] = useState({ key: pagingKey, page: 0 });
+  if (paging.key !== pagingKey) setPaging({ key: pagingKey, page: 0 });
+  const projected = inTree ? project(closed)
+    : found.map((row) => ({ kind: 'agent', key: row.agent_id || row.scope_type + ':' + row.scope_id, row }));
+  const paged = window.FleetTree.page(projected, paging.key === pagingKey ? paging.page : 0, pageSize);
   const kind = { client: t('sup.scope.client'), site: t('sup.scope.site'), group: t('sup.scope.group'), agent: t('sup.scope.agent') };
-  const showMore = (left, onClick) => left > 0 && <Button size="sm" variant="ghost" onClick={onClick}>{t('inv.showMore', { n: left })}</Button>;
-  if (q.loading) return <div className="p-4"><Skeleton className="h-16 w-full" /></div>;
-  if (q.error) return <div role="alert" className="p-4 text-[12.5px] text-bad">{q.error.message}</div>;
+  // Only the approved side holds more than one state.
+  const columns = [t('patches.col.host'), ...(inTree ? [] : [t('devices.col.client'), t('devices.col.site'), t('devices.col.department')]), ...(tab === 'approved' ? [t('patches.col.status')] : [])];
   return (
-    <div role="region" aria-label={t('patches.approval.detailsFor', { name: patch.title || patch.identifier })} className="p-4 space-y-4 text-[12.5px] text-muted">
-      <div className="space-y-2">
-        <div className="font-medium text-ink">{t('patches.approval.decisions')}</div>
-        {!decisions.length ? <div>{t(patch.approval === 'pending' ? 'patches.approval.none' : 'patches.approval.automaticInfo')}</div> : <>
-          <ul className="space-y-1.5">
-            {decisions.slice(0, decisionRows).map((d) => (
-              <li key={d.scope_type + ':' + d.scope_id} className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <ApprovalBadge a={d.decision === 'decline' ? 'declined' : 'approved'} />
-                <span className="text-ink break-words min-w-0">{d.scope_type ? d.name : t('patches.decide.fleet')}</span>
-                {d.scope_type && <span className="break-words min-w-0">{[kind[d.scope_type], d.where].filter(Boolean).join(' · ')}</span>}
-              </li>
-            ))}
-          </ul>
-          {showMore(decisions.length - decisionRows, () => setDecisionRows(decisions.length))}
-          <div>{t('patches.approval.later')}</div>
-        </>}
-      </div>
-      {all.length > 8 && <div className="relative max-w-xs">
-        <Icon name="search" size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
-        <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('ui.search')} aria-label={t('nav.devices')} className="pl-9 h-8" />
-      </div>}
-      <div className="grid gap-4 @3xl:grid-cols-3 items-start">
-        {APPROVAL_SIDES.map(([side, statuses, tone]) => {
-          const groups = approvalGroups(devices, statuses, totals);
-          const count = groups.reduce((sum, g) => sum + g.devices.length, 0);
-          return (
-            <section key={side} data-approval-side={side} aria-label={t('patches.approval.side.' + side)} className="min-w-0 rounded-xl border border-line bg-card">
-              <div className="flex items-baseline justify-between gap-3 px-3.5 py-2 border-b border-line">
-                <span className={cx('font-medium', count ? tone : 'text-muted')}>{t('patches.approval.side.' + side)}</span>
-                <span className="tabular">{tn('bulk.devices', count)}</span>
+    <Drawer open onClose={onClose}>
+      <div role="dialog" aria-modal="true" aria-labelledby="patch-approval-title" data-patch-approval={patch.id} className="flex flex-col h-full min-h-0">
+        <div className="px-5 py-4 border-b border-line flex items-start gap-3">
+          <div className="flex-1 min-w-0">
+            <h2 id="patch-approval-title" ref={title} tabIndex={-1} className="text-[16px] font-semibold text-ink break-words focus:outline-hidden">{patch.title || patch.identifier}</h2>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[12px] text-muted">
+              <ApprovalBadge a={patch.approval} /><ClassBadge c={patch.classification} /><OsIcon os={patch.os} />{patch.kb && <span className="mono">{patch.kb}</span>}
+            </div>
+            <div className="mt-1.5 text-[12px] text-muted">{t('patches.col.devices')}: {approvalBreakdown(patch)}</div>
+          </div>
+          <button type="button" onClick={onClose} aria-label={t('action.close')} className="text-faint hover:text-ink p-1"><Icon name="close" size={18} /></button>
+        </div>
+        {q.loading ? <div className="p-5 space-y-2">{Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-7 w-full" />)}</div>
+          : q.error ? <div role="alert" className="p-5 text-[12.5px] text-bad">{q.error.message}</div> : <>
+            <div className="overflow-x-auto shrink-0">
+              <Tabs className="px-5 min-w-max" value={tab} onChange={setChosen} tabs={[...sides.map((s) => ({ value: s.value, label: t('patches.approval.side.' + s.value), count: s.devices.length })),
+                { value: 'decisions', label: t('patches.approval.decisions'), count: decisions.length }]} />
+            </div>
+            <div className="flex flex-wrap items-center gap-2 px-5 py-2.5 border-b border-line">
+              <div className="relative flex-1 min-w-[180px] max-w-xs">
+                <Icon name="search" size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+                <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('ui.search')} aria-label={t('ui.search')} className="pl-9 h-8" />
               </div>
-              {groups.map((g) => {
-                const key = side + ':' + g.key, shown = open[key] ?? (!!term || count <= 8), limit = rows[key] || DECISION_ROWS;
-                return (
-                  <div key={g.key} className="border-b border-line last:border-b-0">
-                    <button type="button" aria-expanded={shown} onClick={() => setOpen({ ...open, [key]: !shown })}
-                      className="w-full flex items-center gap-2 px-3.5 py-2 text-left text-ink hover:bg-elevated/60">
-                      <Icon name={shown ? 'chevdown' : 'chevright'} size={12} className="shrink-0" />
-                      <span className="min-w-0 flex-1 break-words">{g.name}</span>
-                      <span className="shrink-0 tabular text-muted">{g.devices.length < g.total ? g.devices.length + ' / ' + g.total : g.total}</span>
-                    </button>
-                    {shown && <ul className="max-h-[260px] overflow-y-auto scroll-area pb-1.5">
-                      {g.devices.slice(0, limit).map((d) => (
-                        <li key={d.agent_id} className="flex items-baseline gap-3 ps-9 pe-3.5 py-1">
-                          <span className="min-w-0 flex-1 break-words">
-                            <span className="text-ink">{d.hostname}</span>
-                            {(d.site || d.group) && <span className="block text-[11.5px]">{[d.site, d.group].filter(Boolean).join(' · ')}</span>}
-                          </span>
-                          {side === 'approved' && <span className={cx('shrink-0 text-[11.5px]', d.status === 'failed' && 'text-bad')}>{tEnum('patch.status', d.status)}</span>}
-                        </li>
-                      ))}
-                      {g.devices.length > limit && <li className="ps-9 py-1">{showMore(Math.min(DECISION_ROWS, g.devices.length - limit), () => setRows({ ...rows, [key]: limit + DECISION_ROWS }))}</li>}
-                    </ul>}
-                  </div>
-                );
-              })}
-            </section>
-          );
-        })}
+              <div className="flex-1" />
+              {side && <window.FleetTree.Choice tree={tree} />}
+            </div>
+            {!side && <div className="px-5 pt-3 text-[12.5px] text-muted">{t(decisions.length ? 'patches.approval.later' : patch.approval === 'pending' ? 'patches.approval.none' : 'patches.approval.automaticInfo')}</div>}
+            <div className="flex-1 min-h-0 overflow-auto scroll-area">
+              {!found.length ? <div className="px-5 py-8 text-center text-[12.5px] text-faint">{term ? t('ui.noMatches') : side ? t('patches.noDevices') : null}</div>
+                : side ? (
+                  <table className="w-full text-[12.5px] border-collapse">
+                    <thead className="sticky top-0 z-10 bg-panel [&_th]:shadow-[inset_0_-1px_0_var(--line)] text-left text-faint">
+                      <tr>{columns.map((h) => <th key={h} className="font-medium px-4 py-2.5 whitespace-nowrap">{h}</th>)}</tr>
+                    </thead>
+                    <tbody>
+                      {paged.entries.map((entry) => {
+                        if (entry.kind !== 'agent') return <window.FleetTree.GroupRow key={entry.key} node={entry} colSpan={columns.length} onToggle={toggle} />;
+                        const d = entry.row;
+                        return <tr key={entry.key} data-agent-id={d.agent_id} className="border-b border-line">
+                          <td className={cx('py-2 text-ink break-words', inTree ? (entry.depth === 3 ? 'ps-16 pe-4' : 'ps-12 pe-4') : 'px-4')}>{d.hostname}</td>
+                          {!inTree && [d.client, d.site, d.group].map((v, i) => <td key={i} className="px-4 py-2 text-muted">{v || '—'}</td>)}
+                          {tab === 'approved' && <td className={cx('px-4 py-2', d.status === 'failed' ? 'text-bad' : 'text-muted')}>{tEnum('patch.status', d.status)}</td>}
+                        </tr>;
+                      })}
+                    </tbody>
+                  </table>
+                ) : (
+                  <ul className="px-5 py-2 divide-y divide-line text-[12.5px] text-muted">
+                    {paged.entries.map(({ key, row: d }) => (
+                      <li key={key} className="flex flex-wrap items-center gap-x-2 gap-y-1 py-2">
+                        <ApprovalBadge a={d.decision === 'decline' ? 'declined' : 'approved'} />
+                        <span className="text-ink break-words min-w-0">{d.scope_type ? d.name : t('patches.decide.fleet')}</span>
+                        {d.scope_type && <span className="break-words min-w-0">{[kind[d.scope_type], d.where].filter(Boolean).join(' · ')}</span>}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+            </div>
+            <PatchPager name="patch-approval" pageSize={pageSize} onPageSize={(n) => setPageSize(savePageSize(APPROVAL_PAGE_SIZE_KEY, n))} info={paged} onPage={(page) => setPaging({ key: pagingKey, page })} />
+          </>}
       </div>
-      <div>{t('patches.col.devices')}: {approvalBreakdown(patch)}</div>
-    </div>
+    </Drawer>
   );
 }
 
@@ -515,7 +522,7 @@ function CatalogTab() {
   const [pageSize, setPageSize] = useState(() => readPageSize(CATALOG_PAGE_SIZE_KEY));
   const [page, setPage] = useState(0);
   const [deciding, setDeciding] = useState(null); // { patch, decision, retry }
-  const [openRows, setOpenRows] = useState({}); // patch id -> approval details shown
+  const [viewing, setViewing] = useState(''); // the patch whose approval details are open
   const all = q.data?.patches || [];
   const inList = (p) => (PATCH_LISTS[list] || PATCH_LISTS.all)(p);
   // The list counts follow the chosen system, so they add up to what it shows.
@@ -533,7 +540,8 @@ function CatalogTab() {
   const firstShown = rows.length ? current * pageSize + 1 : 0;
   const lastShown = Math.min(rows.length, (current + 1) * pageSize);
   const decide = (patch, decision, retry = false) => setDeciding({ patch, decision, retry });
-  const summary = (p) => <PatchApprovalSummary p={p} open={!!openRows[p.id]} onToggle={() => setOpenRows((open) => ({ ...open, [p.id]: !open[p.id] }))} />;
+  const viewed = all.find((p) => p.id === viewing);
+  const summary = (p) => <PatchApprovalSummary p={p} onOpen={() => setViewing(p.id)} />;
   return (
     <Card className="overflow-hidden">
       <div className="flex items-start gap-2.5 px-4 py-2.5 border-b border-line bg-brandsoft/40 text-[12px] text-muted">
@@ -562,13 +570,13 @@ function CatalogTab() {
         : !all.length ? <EmptyState icon="shield" title={t('patches.none')} msg={t('patches.noneMsg')} />
           : !rows.length ? <EmptyState icon="shield" title={t('patches.noneInList')} />
           : (<>
-            <div className="@container overflow-auto scroll-area max-h-[calc(100vh-260px)]">
+            <div className="overflow-auto scroll-area max-h-[calc(100vh-260px)]">
               <table className="w-full text-[12.5px] border-collapse">
                 <thead className="sticky top-0 z-10 bg-card [&_th]:shadow-[inset_0_-1px_0_var(--line)] text-left text-faint">
                   <tr>{[t('patches.col.class'), t('patches.col.title'), t('devices.col.os'), 'KB', t('patches.col.devices'), t('patches.col.approval'), t('patches.col.reboot'), ''].map((h, i) => <th key={i} className={cx('font-medium px-4 py-2.5 whitespace-nowrap', i === APPROVAL_COL && 'hidden md:table-cell')}>{h}</th>)}</tr>
                 </thead>
                 <tbody>
-                  {pageRows.flatMap((p) => [
+                  {pageRows.map((p) => (
                     <tr key={p.id} className="border-b border-line hover:bg-white/[0.02] [.light_&]:hover:bg-elevated">
                       <td className="px-4 py-2"><ClassBadge c={p.classification} /></td>
                       <td className="px-4 py-2 text-ink max-w-[240px] md:max-w-[300px]">
@@ -592,17 +600,14 @@ function CatalogTab() {
                           </span>
                         )}
                       </td>
-                    </tr>,
-                    // The panel stays as wide as what is on screen, however wide the table is.
-                    openRows[p.id] && <tr key={p.id + ':approval'} id={'patch-approval-' + p.id} className="border-b border-line bg-elevated/40">
-                      <td colSpan={8} className="p-0"><div className="sticky left-0 w-[100cqw]"><PatchApprovalDetails patch={p} /></div></td>
-                    </tr>,
-                  ])}
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>
             <PatchPager name="catalog" pageSize={pageSize} onPageSize={changePageSize} info={{ total: rows.length, first: firstShown, last: lastShown, current, pageCount }} onPage={setPage} />
           </>)}
+      {viewed && <PatchApprovalDrawer patch={viewed} onClose={() => setViewing('')} />}
       {deciding && <PatchDecisionModal {...deciding} onClose={() => setDeciding(null)} />}
     </Card>
   );

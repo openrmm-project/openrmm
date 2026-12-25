@@ -2,6 +2,7 @@ package models
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/p1ngu/rmm/internal/protocol"
@@ -663,6 +664,16 @@ type Patch struct {
 	RebootRequired bool      `json:"reboot_required"`
 	FirstSeen      time.Time `json:"first_seen"`
 	LastSeen       time.Time `json:"last_seen"`
+}
+
+// InstallsOSVersion reports whether the update installs a version of the
+// operating system itself: a Windows feature update or an update of macOS.
+// `softwareupdate -l` labels the latter "macOS ...", both for the next update
+// of the installed macOS and for a newer macOS, and the same label can be
+// either, depending on the Mac. A Linux package manager lists updates within
+// the installed release only.
+func (p Patch) InstallsOSVersion() bool {
+	return p.Classification == PatchClassUpgrade || (p.OS == "darwin" && strings.HasPrefix(p.Identifier, "macOS "))
 }
 
 // AgentPatch is a patch's state on one device (joined with catalog fields for

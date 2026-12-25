@@ -10,11 +10,11 @@
 2. The agent shells out to the native OS update mechanism and sends a
    `patch_report` of currently missing updates.
 3. The server upserts the global `(os, identifier)` catalog and per-device state.
-4. An operator creates an approval/decline decision at global, client, site or
-   device scope, or a policy auto-approves matching classifications after the
+4. An operator creates an approval/decline decision at global, client, site,
+   department or device scope, or a policy auto-approves matching classifications after the
    configured age. A device that reports the patch later, or reports it again
    after an install, takes the most specific decision that covers it (device,
-   then site, then client, then global); without one it is pending. The newest
+   then department, site, client and global); without one it is pending. The newest
    decision replaces the narrower ones inside its scope, so a fleet-wide
    approval is not undone by a site's older decline on that site's next scan.
    Approving again moves failed installs back to approved, which retries them.
@@ -196,6 +196,7 @@ has a classification of its own, `upgrade`:
   auto-approve classes (the API, the console and AI Chat/MCP refuse it), and
   automatic approval skips it even for a policy saved before that check.
 - It installs only once a person approves it, at any scope, in Patches. The
+  Catalog asks where the approval applies (see "Where a decision applies"). The
   install claims a feature update only when the most specific recorded decision
   for the device is an approval; automatic approval records no decision. A
   feature update a policy approved while it was still `other` goes back to
@@ -236,7 +237,7 @@ has a classification of its own, `upgrade`:
 - `agent_patches`: device state (`missing`, `approved`, `installing`, `installed`,
   `failed`, `excluded`), available version, timestamps and error.
 - `patch_approvals`: latest manual/policy `approve` or `decline` decision at
-  global, client, site or agent scope.
+  global, client, site, department (`group`) or agent scope.
 - `patch_policies`: enabled flag, auto-approve classifications/age, exclusions,
   maintenance window in the policy's time zone, and reboot mode.
 - `patch_policy_assignments`: policy to client/site/agent.
@@ -259,13 +260,53 @@ POST /api/patches/scan                   { agent_ids?: [...], refresh_metadata?:
 POST /api/devices/{id}/patches/install   { identifiers: [...] }
 POST /api/devices/{id}/reboot            { force?: false }
 GET  /api/patches[?approval=pending|approved|declined]
-POST /api/patches/{id}/approve           { scope_type, scope_id, decision }
+GET  /api/patches/{id}/devices
+POST /api/patches/{id}/approve           { scope_type, scope_id, decision, except_agent_ids?, confirm_fleet? }
 GET  /api/reports/compliance
 GET  /api/reports/compliance/csv[?scope=client|site|group&id=]
 GET/POST/PUT/DELETE /api/patch-policies...
 GET  /api/patch-policies/{id}/review
 POST /api/patch-policies/{id}/activate   { fingerprint }
 ```
+
+### Where a decision applies
+
+Approving, retrying or declining a patch in the Catalog asks where it applies:
+every device, a client, a site, a department or one device. The dialog lists the
+devices each choice reaches. Clearing a device in an approval leaves it out: the
+patch is declined for that device in the same request, for example because
+software on it does not work with the update yet.
+
+- Nothing is chosen beforehand: whoever approves or declines says where, every
+  time.
+- The most specific decision wins on a device: its own, then its department,
+  site, client and the fleet.
+- A new decision replaces the narrower ones inside its scope. A device whose
+  patch was declined by itself starts cleared in the dialog, so approving its
+  client or site again keeps it out until someone selects it.
+- A device that starts reporting the patch later, or joins the scope, takes the
+  decision that covers it.
+- A restricted user chooses among the scopes they may decide for.
+
+`GET /api/patches/{id}/devices` is what the dialog reads: the devices that have
+the patch, with the client, site, department and state of each, whether it was
+declined by itself (`declined`), and which scopes the caller may decide for
+(`decide_client`, `decide_site`, `decide_group`, `decide_fleet`). `decisions`
+lists the recorded decisions that cover a device the caller sees.
+
+`os_version` in the catalog marks an update that installs a version of the
+operating system: a Windows feature update (`upgrade`), or a macOS update. Apple
+lists the next update of the installed macOS and a newer macOS in the same way,
+so both are marked. Linux agents only offer updates within the installed
+release. Approving such an update for the whole fleet needs `confirm_fleet` in
+the request, which the dialog sends. Without it the answer is `409`
+`fleet_confirmation_required`: a console page opened before the server was
+updated has to be reloaded first.
+
+The audit log records the scope of each decision by name, how many devices it
+changed and which ones were left out.
+
+### Catalog
 
 Each catalog row counts the in-scope devices in every state (`pending_count`,
 `approved_count` waiting to install, `installing_count`, `failed_count`,
@@ -277,6 +318,22 @@ Each catalog row counts the in-scope devices in every state (`pending_count`,
 - `declined`: declined on every device that reports it;
 - `partial`: a mix, such as approved for one client and declined for another,
   or undecided on some devices.
+
+`approval` covers the devices that report the patch today, so an approval for
+one client reads `approved` while no other client has the patch. The recorded
+decisions say whom it is for: `fleet_decision` (`approve`, `decline` or empty),
+and `approved_for` and `declined_for`, the number of clients, sites,
+departments and devices with a decision of their own, with the name when there
+is one. `without_decision_count` is the devices past pending that no recorded
+decision covers, because a policy approved the patch there or it was installed
+already.
+
+The console shows this under the badge: how many devices are undecided or
+declined, or whom the decision is for ("Acme only"). Clicking it opens a panel
+with a tab for the devices that are undecided, declined and approved, by client,
+site and department, and one for the recorded decisions. It has a search and
+shows a page at a time; a list of more than 50 devices opens with its clients
+closed. Anyone with `patches.view` can open it, within their access scope.
 
 `?approval=` lists the patches with at least one device in that state, so a
 partial patch appears in each list it has devices in. The console's Catalog tab

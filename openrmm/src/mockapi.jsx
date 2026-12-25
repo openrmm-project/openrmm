@@ -695,6 +695,7 @@ const api = {
   installDevicePatches(id, identifiers) { return POST('/api/devices/' + id + '/patches/install', { identifiers: identifiers || [] }); },
   rebootDevice(id) { return POST('/api/devices/' + id + '/reboot'); },
   patchCatalog() { return GET('/api/patches'); },
+  patchDevices(id) { return GET('/api/patches/' + id + '/devices'); },
   approvePatch(id, body) { return POST('/api/patches/' + id + '/approve', body); },
   compliance() { return GET('/api/reports/compliance'); },
   // The same rows as a CSV the server builds, filtered by the caller's access

@@ -8,6 +8,26 @@ tag.
 
 ### Added
 
+- **Choose where each patch is approved or declined.** The Catalog decided for
+  the whole fleet with one click. Approving, retrying and declining now ask
+  where the decision applies: every device, a client, a site, a department or
+  one device, and list the devices it reaches. Nothing is chosen beforehand.
+  - An approval can leave devices out, for example one with software that does
+    not work with the update yet. The patch is declined there, and stays
+    declined until someone selects the device again.
+  - A console tab left open while the server was updated has to be reloaded
+    before it can approve a new version of Windows or macOS for every device.
+  - Restricted users choose among the scopes they may decide for. Their
+    approvals from the Catalog were refused before, because they were sent for
+    the whole fleet.
+  - The Catalog says what an approval leaves open. "Approved" also showed for a
+    patch approved for one client, as if it were for everybody. Under the badge
+    there is now how many devices are undecided or declined, or whom the
+    decision is for. Clicking it opens a panel with the devices on each side by
+    client, site and department, with a search.
+  - The audit log records where each decision applies and the devices left out.
+    In the API, `POST /api/patches/{id}/approve` accepts the scope `group`
+    (department), `except_agent_ids` and `confirm_fleet`.
 - **End-user remote access approval, active session indicator, and chat branding.**
   - Added a dedicated `devices.remote.approval` permission (granted only to the built-in `admin` role by default) and hierarchical tri-state remote desktop approval (`agent → department → site → client → false`, off by default), configurable from Clients & Sites (Client, Site, and Department 3-dots menus, plus bulk checkbox selection via `POST /api/devices/bulk/remote-approval`) and Device Detail (`PUT /api/{clients|sites|groups|devices}/{id}/remote-approval`). Setting a lower level (`site`, `department`, or `device`) to **Not required** explicitly disables approval for it even when a parent requires it. A restricted user cannot lift a requirement set above their scope, directly or by moving devices, and the console says how many devices stay exempt when a higher level is set to **Required**.
   - Added human-reviewed AI/MCP proposals (`propose_remote_approval`, migration `053_remote_approval_proposals.sql`) that store pending changes (`GET/POST /api/remote-approval-proposals/{id}/{approve|reject}`) reviewed in **Clients & Sites** and **Devices** — never auto-approved and never covered by AI/MCP autonomy.

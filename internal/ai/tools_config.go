@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -385,36 +386,70 @@ func proposalScopes(ctx context.Context, tc ToolContext, in []proposedScope, all
 	return out, nil
 }
 
-// maxProposalExclusions bounds the devices one proposal may leave out.
+// maxProposalExclusions bounds what one proposal may leave out.
 const maxProposalExclusions = 100
 
-// proposalExclusions validates the devices a proposal leaves out: each must be
-// a known device, named once.
-func proposalExclusions(ctx context.Context, tc ToolContext, ids []string) ([]string, error) {
-	if len(ids) > maxProposalExclusions {
-		return nil, fmt.Errorf("at most %d excluded devices in one proposal", maxProposalExclusions)
+// proposalExclusions validates what a proposal leaves out — devices by id
+// (exclude_devices) and clients, sites, departments or devices by scope
+// (exclude_scopes) — and names each once. Every one must exist. A filter is
+// refused rather than ignored: "the servers of this site" is not an exception
+// a policy can hold, and dropping the filter would leave out the whole site.
+func proposalExclusions(ctx context.Context, tc ToolContext, devices []string, scopes []proposedScope) ([]models.ScopeRef, error) {
+	if len(devices)+len(scopes) > maxProposalExclusions {
+		return nil, fmt.Errorf("at most %d exceptions in one proposal", maxProposalExclusions)
 	}
-	seen := map[string]bool{}
-	var out []string
-	for _, id := range ids {
+	var out []models.ScopeRef
+	add := func(ref models.ScopeRef, notFound string) error {
+		if slices.Contains(out, ref) {
+			return nil
+		}
+		ok, err := tc.Store.ScopeExists(ctx, ref.ScopeType, ref.ScopeID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New(notFound)
+		}
+		out = append(out, ref)
+		return nil
+	}
+	for _, id := range devices {
 		canonical, err := uuidCanonical(strings.TrimSpace(id))
 		if err != nil {
 			return nil, fmt.Errorf("exclude_devices: %q is not a device id (use list_devices)", id)
 		}
-		if seen[canonical] {
-			continue
-		}
-		seen[canonical] = true
-		ok, err := tc.Store.ScopeExists(ctx, models.ScopeAgent, canonical)
-		if err != nil {
+		if err := add(models.DeviceScope(canonical), "exclude_devices: device not found: "+canonical); err != nil {
 			return nil, err
 		}
-		if !ok {
-			return nil, fmt.Errorf("exclude_devices: device not found: %s", canonical)
+	}
+	for _, sc := range scopes {
+		if sc.OS != "" || sc.Role != "" {
+			return nil, errors.New("exclude_scopes: an exception leaves out everything in its scope and takes no os or role; narrow the assignment instead")
 		}
-		out = append(out, canonical)
+		ref, err := canonicalException(models.ScopeRef{ScopeType: sc.ScopeType, ScopeID: sc.ScopeID})
+		if err != nil {
+			return nil, fmt.Errorf("exclude_scopes: %w", err)
+		}
+		if err := add(ref, "exclude_scopes: scope not found: "+ref.ScopeType+" "+ref.ScopeID); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
+}
+
+// canonicalException validates an exception's scope type and gives its id one
+// spelling, so two spellings of an id are not two exceptions.
+func canonicalException(ref models.ScopeRef) (models.ScopeRef, error) {
+	ref.ScopeType, ref.ScopeID = strings.TrimSpace(ref.ScopeType), strings.TrimSpace(ref.ScopeID)
+	if err := ref.ValidateException(); err != nil {
+		return ref, err
+	}
+	canonical, err := uuidCanonical(ref.ScopeID)
+	if err != nil {
+		return ref, fmt.Errorf("scope_id %q is not an id (use list_org or list_devices)", ref.ScopeID)
+	}
+	ref.ScopeID = canonical
+	return ref, nil
 }
 
 // uuidCanonical returns the one spelling of an id.
@@ -438,6 +473,7 @@ func proposePolicy(ctx context.Context, tc ToolContext, args json.RawMessage) (a
 		Tasks          []proposedTaskArgs  `json:"tasks"`
 		Checks         []proposedCheckArgs `json:"checks"`
 		ExcludeDevices []string            `json:"exclude_devices"`
+		ExcludeScopes  []proposedScope     `json:"exclude_scopes"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, err
@@ -467,11 +503,11 @@ func proposePolicy(ctx context.Context, tc ToolContext, args json.RawMessage) (a
 	}
 	// Everything is validated before anything is written: the proposal is one
 	// transaction, and a refusal leaves nothing half-created behind.
-	excluded, err := proposalExclusions(ctx, tc, in.ExcludeDevices)
+	excluded, err := proposalExclusions(ctx, tc, in.ExcludeDevices, in.ExcludeScopes)
 	if err != nil {
 		return nil, err
 	}
-	p := &store.PolicyProposal{Name: strings.TrimSpace(in.Name), Description: in.Description, ProposedBy: tc.proposalActor(), ExcludedAgents: excluded}
+	p := &store.PolicyProposal{Name: strings.TrimSpace(in.Name), Description: in.Description, ProposedBy: tc.proposalActor(), Excluded: excluded}
 	for _, a := range scopes {
 		p.Assignments = append(p.Assignments, models.PolicyAssignment{ScopeType: a.ScopeType, ScopeID: a.ScopeID, OS: a.OS, Role: a.Role})
 	}

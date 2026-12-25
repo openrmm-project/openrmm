@@ -63,8 +63,9 @@ OpenRMM is an open-source, self-hosted RMM built around three choices:
 - **Classic RMM, too** — Client→Site→Agent hierarchy, RBAC users, script library
   with scoped variables and encrypted secrets, monitoring checks + alerts,
   scheduled tasks, and inherited policies you can switch on and off and target by
-  OS and device role, with per-device exceptions. The agent installs as a system
-  service and reports rich inventory, including who is logged in.
+  OS and device role, leaving out any client, site, department or device. The
+  agent installs as a system service and reports rich inventory, including who
+  is logged in.
 - **Patch management** — inventory of missing OS updates on Windows, Linux and
   macOS, approval by hand or by policy, maintenance windows, restart control and a
   compliance report ([docs/16-patch-management.md](docs/16-patch-management.md)).

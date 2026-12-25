@@ -371,18 +371,26 @@ human API/UI or preconfigured policy automation.
 ### Targeting and exceptions
 
 Patch policy assignments take the same `os` and `role` filters and the global
-scope as policies (docs/10), and a patch policy can leave chosen devices out
-(`GET/POST /api/patch-policies/{id}/exclusions`,
-`DELETE /api/patch-policies/{id}/exclusions/{agentID}`, audited as
-`patch.policy.exclude` / `patch.policy.include`). `PatchPoliciesForAgent`
-resolves them with the same reach definition as policies.
+scope as policies (docs/10), and a patch policy can leave out clients, sites,
+departments and devices (`GET/POST /api/patch-policies/{id}/exclusions`,
+`DELETE /api/patch-policies/{id}/exclusions/{scopeType}/{scopeID}`, audited as
+`patch.policy.exclude` / `patch.policy.include`). The rules are those of
+[policy exceptions](10-monitoring-policies.md#targeting-by-os-and-device-role-and-exceptions):
+an exception always wins, and one for a client, site or department covers every
+device in it, including later ones. `PatchPoliciesForAgent` resolves them with
+the same reach definition as policies.
+
+Deleting a client or department also removes its exceptions. A patch policy
+that still reaches its devices, for example one assigned to every device, then
+approves, installs and restarts on them.
 
 ### Patch policies proposed by AI Chat and MCP
 
 `propose_patch_policy` (with `patches.policies.manage`, unrestricted principals
 only) proposes a patch policy — the classifications to auto-approve and after how
-many days, exclusions, the maintenance window in an IANA time zone, reboot
-behaviour, and the clients, sites or devices it covers. It is written in one
+many days, KB exclusions, the maintenance window in an IANA time zone, reboot
+behaviour, the clients, sites or devices it covers, and the clients, sites,
+departments or devices it leaves out. It is written in one
 transaction **switched off** and attributed (`proposed_by`); until a person
 activates it, it approves, installs and reboots nothing (`PatchPoliciesForAgent`
 selects `WHERE enabled`). `list_patch_policies` lets the model see what already

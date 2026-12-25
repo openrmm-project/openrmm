@@ -79,6 +79,18 @@ tag.
   has no `codesign`, publishes the `.adhoc` name as a copy, so a build without a
   Mac still serves every Mac its update
   ([#402](https://github.com/openrmm-project/openrmm/pull/402)).
+- **A policy can leave out a client, a site or a department, not only a
+  device.** This applies to policies and to patch policies. The exception
+  covers every device in that client, site or department, including the ones
+  that join later, and always wins over an assignment. Pick it in the
+  Exceptions tab of a policy or in the form of a patch policy; each exception
+  shows its kind and how many devices it leaves out, and so do the reviews.
+  `/api/policies/{id}/exclusions` and `/api/patch-policies/{id}/exclusions`
+  take `{scope_type, scope_id}`; `{agent_id}` keeps working. AI Chat and MCP can
+  propose the same with `exclude_scopes`. Existing exceptions are kept
+  (migration 057), and an exception is removed when its client, site,
+  department or device is deleted. See
+  [docs/10-monitoring-policies.md](docs/10-monitoring-policies.md).
 - **Pin, rename or delete assistant conversations from the ⋮ menu.**
   Chat opens the most recently pinned conversation, or the newest one if
   none are pinned. A renamed conversation keeps its title. Creating and
@@ -256,6 +268,11 @@ tag.
   agent sent the same result again every 20 seconds. The character is now
   removed on the server, and results still waiting on a device are recorded
   after the update.
+- **The review of a proposed edit shows every change it makes.** An edit that
+  AI Chat or MCP proposed could name a device or policy by an id in uppercase or
+  without dashes. The review compared ids as text and left that change out,
+  while applying it worked. Ids are now brought to one form first, and a value
+  that is not an id is refused when the edit is proposed.
 
 ## [0.14.2] - 2026-12-16
 

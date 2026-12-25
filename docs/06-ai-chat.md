@@ -77,9 +77,9 @@ server (`11-mcp`).
 | `propose_bulk_deploy` | `jobs.create` | **write (gated)** | Mass deployment: one script across many devices, **split into one approval-gated batch per company** — never executes, never spans companies |
 | `propose_task` | `tasks.manage` | **write (gated)** | Create a scheduled task **disabled** and stamped `proposed_by` — the scheduler selects `WHERE enabled`, so it never runs until a person enables it. With `schedule_kind` `on_check_failure` and `trigger_check_ids` it proposes a [task that runs on check failure](10-monitoring-policies.md#run-on-check-failure): no `agent_id` or `policy_id`, `checks.view`, and every check must be one the user may change; `propose_policy` cannot carry one |
 | `propose_check` | `checks.manage` | **write (gated)** | Same, for a monitoring check or a server alert rule ([24-alert-rules](24-alert-rules.md)) |
-| `propose_policy` | `policies.manage` | **write (gated)** | A whole policy in one call — scopes (narrowed by OS and role, or global), devices left out, tasks (`tasks.manage`) and checks (`checks.manage`) — **switched off**; a person reviews all of it and activates it in Policies ([10-monitoring-policies](10-monitoring-policies.md#policies-proposed-by-ai-chat-and-mcp)). Unrestricted admins only |
+| `propose_policy` | `policies.manage` | **write (gated)** | A whole policy in one call — scopes (narrowed by OS and role, or global), exceptions (clients, sites, departments or devices left out), tasks (`tasks.manage`) and checks (`checks.manage`) — **switched off**; a person reviews all of it and activates it in Policies ([10-monitoring-policies](10-monitoring-policies.md#policies-proposed-by-ai-chat-and-mcp)). Unrestricted admins only |
 | `list_patch_policies` | `patches.policies.manage` | read | Patch policies, whether each is switched on and whether it is an AI proposal awaiting review |
-| `propose_patch_policy` | `patches.policies.manage` | **write (gated)** | A patch policy (auto-approval, exclusions, window, reboot, scopes) **switched off** until a person activates it in Patches ▸ Policies ([16-patch-management](16-patch-management.md#patch-policies-proposed-by-ai-chat-and-mcp)). Unrestricted admins only |
+| `propose_patch_policy` | `patches.policies.manage` | **write (gated)** | A patch policy (auto-approval, KB exclusions, window, reboot, scopes, and the clients, sites, departments or devices left out) **switched off** until a person activates it in Patches ▸ Policies ([16-patch-management](16-patch-management.md#patch-policies-proposed-by-ai-chat-and-mcp)). Unrestricted admins only |
 | `list_script_variables` | `scripts.view` | read | Script variable names, descriptions and review state; never values ([25-script-variables](25-script-variables.md#ai-chat-and-mcp)) |
 | `propose_script_variable` | `scripts.variables` | **write (gated)** | A variable definition awaiting review, without a value. Unrestricted admins only |
 | `propose_library_script` | `scripts.manage` | **write (gated)** | A library script awaiting review: it cannot run, be scheduled or be released until approved. Unrestricted admins only |
@@ -87,8 +87,8 @@ server (`11-mcp`).
 | `propose_delete_devices` | `devices.delete` | **write (gated)** | Propose deleting up to 500 devices. The approver must type the device count |
 | `propose_remote_approval` | `devices.remote.approval` | **write (gated)** | Propose requiring the user's approval for remote desktop, turning it off, or inheriting it, on a client, site, department or up to 500 devices, with a reason. Changes nothing until a person approves it in Clients & Sites or Devices |
 | `list_scripts` | `scripts.view` | read | Library scripts: id, name, category, shell, parameters and variable names, review state. No body |
-| `get_editable_object` | the object's view permission | read | What an edit proposal can change of a script, check, task, policy or patch policy: its editable fields, where a check or task applies, a policy's assignments and excluded devices, with names. Scope-filtered |
-| `propose_script_edit` / `propose_check_edit` / `propose_task_edit` / `propose_policy_edit` / `propose_patch_policy_edit` | `scripts.manage` / `checks.manage` / `tasks.manage` / `policies.manage` / `patches.policies.manage` | **write (gated)** | Propose an edit to an existing object (fields, a check's or task's attachments, a policy's assignments and exclusions). **Nothing changes** until a person applies it in the object's screen; see [Edits proposed by the AI](#edits-proposed-by-the-ai). Scripts and policies: unrestricted admins only |
+| `get_editable_object` | the object's view permission | read | What an edit proposal can change of a script, check, task, policy or patch policy: its editable fields, where a check or task applies, a policy's assignments and exceptions, with names. Scope-filtered |
+| `propose_script_edit` / `propose_check_edit` / `propose_task_edit` / `propose_policy_edit` / `propose_patch_policy_edit` | `scripts.manage` / `checks.manage` / `tasks.manage` / `policies.manage` / `patches.policies.manage` | **write (gated)** | Propose an edit to an existing object (fields, a check's or task's attachments, a policy's assignments and exceptions). **Nothing changes** until a person applies it in the object's screen; see [Edits proposed by the AI](#edits-proposed-by-the-ai). Scripts and policies: unrestricted admins only |
 
 ### Configuration is proposed too, and here is why
 
@@ -155,7 +155,7 @@ row in `edit_proposals`; the object does not change.
 - **Reviewed where the object lives.** Scripts, Checks, Scheduled tasks,
   Policies and Patches ▸ Policies list the edits waiting for them. The review
   shows each changed field before and after, and the attachments, assignments
-  and exclusions added or removed, with names.
+  and exceptions added or removed, with names.
 - **Decided as the person.** Applying or rejecting requires management
   permission over the whole object. The server accepts one decision at a
   time. Applying uses the same validation as a manual edit. Its changes,
@@ -174,8 +174,8 @@ row in `edit_proposals`; the object does not change.
   with the devices and policies outside their scope left out. Detailed
   decision outcomes are shown to unrestricted readers. Policy and patch
   policy proposals are for unrestricted administrators. Reading a policy
-  through `get_editable_object` returns only the assignments and device
-  exclusions visible to the caller.
+  through `get_editable_object` returns only the assignments and exceptions
+  visible to the caller.
 
 ### Why the write tools only *propose*
 

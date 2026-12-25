@@ -290,7 +290,11 @@ provided the policy is switched on: `enabled` (migration 032, default true)
 gates every resolution, and `approved_at` records when an AI proposal was
 reviewed. Since migration 033 an assignment can be narrowed by `os` and `role`
 (empty = any) or be `global`; `policy_exclusions` / `patch_policy_exclusions`
-(policy_id, agent_id) list devices a policy leaves out; `agents.os_role`
+list what a policy leaves out. Since migration 057 an exception is a
+`scope_type` (`client`/`site`/`group`/`agent`) + `scope_id`, like an
+assignment, unique per policy; exceptions made before it are kept as `agent`.
+Triggers remove an exception when its client, site, department or device is
+deleted. `agents.os_role`
 (detected) and `agents.role_override` (an administrator's correction) give a
 device's role. Since migration 034 `agents.logged_in_user` (text, `''` when no
 one is logged in or the agent is older than 0.11) holds the user of the active
@@ -361,7 +365,7 @@ made, and dropped the columns. An item with no row is Not in use.
 Edits the AI proposed to existing objects (migration 038): `kind` (script, check,
 task, policy, patch_policy), `target_id`, `base_hash` (the object's editable view
 as the proposal saw it), `changes` (JSONB: fields, attachments, assignments,
-exclusions), `reason`, `proposed_by`, `status` (pending, applied, rejected,
+exceptions), `reason`, `proposed_by`, `status` (pending, applied, rejected,
 stale, superseded, failed), `decided_by`, `outcome`, `created_at`,
 `decided_at`. One pending row per object (partial unique index). A decision
 locks both the proposal and its target. The edit, outcome and audit commit in

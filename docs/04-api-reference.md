@@ -598,8 +598,8 @@ Two profiles; details in [20-email-notifications](20-email-notifications.md).
 | GET | `/api/policies/{id}/assignments` | `policies.view` | List assignments |
 | POST | `/api/policies/{id}/assignments` | `policies.manage` | `{scope_type: client\|site\|group\|agent, scope_id}` (`group` = department) |
 | DELETE | `/api/policies/assignments/{aid}` | `policies.manage` | Remove assignment. Assignments take optional `os` (`windows`/`macos`/`linux`) and `role` (`workstation`/`server`) filters, and `scope_type: global` (unrestricted principals only). Audited as `policy.assign` / `policy.unassign` |
-| GET/POST | `/api/policies/{id}/exclusions` | `policies.view` / `policies.manage` | List, or add `{agent_id}`: devices the policy leaves out whichever assignment reaches them. Audited as `policy.exclude` |
-| DELETE | `/api/policies/{id}/exclusions/{agentID}` | `policies.manage` | Put the device back. Audited as `policy.include` |
+| GET/POST | `/api/policies/{id}/exclusions` | `policies.view` / `policies.manage` | What the policy leaves out, whichever assignment reaches it. List → `{exclusions: [{scope_type, scope_id, name, created_by, created_at}]}` (a device also has `agent_id` and `hostname`), or add `{scope_type: client\|site\|group\|agent, scope_id}`. A client, site or department covers every device in it, including later ones. `{agent_id}` still adds a device. `global`, `os` and `role` are refused (400). Audited as `policy.exclude` |
+| DELETE | `/api/policies/{id}/exclusions/{scopeType}/{scopeID}` | `policies.manage` | Remove an exception; **404** when the policy has no such exception. `/exclusions/{agentID}` still removes a device. Audited as `policy.include` |
 | GET | `/api/policies/{id}/review` | `policies.view` | Everything switching the policy on puts into effect — scopes, tasks, checks, pending AI proposals — sealed with a `fingerprint`. Tasks need `tasks.view` and checks `checks.view`; a review missing either, or read by a restricted principal (who sees only its own scopes), has no fingerprint |
 | POST | `/api/policies/{id}/activate` | `policies.manage`, `tasks.view`, `checks.view` (+ `tasks.manage` / `checks.manage` when it carries AI proposals of them) | `{fingerprint}` of the review read. Switches the policy on and approves its AI proposals in one transaction; **409** when the policy changed after the review. Unrestricted principals only. Audited as `policy.activate` |
 | POST | `/api/policies/{id}/deactivate` | `policies.manage` | Switch the policy off: it applies nothing until activated again. Audited as `policy.deactivate` |
@@ -649,7 +649,8 @@ must be visible to the caller.
 | GET | `/api/patch-policies/{id}/review` | `patches.policies.manage` | The policy's settings and scopes, sealed with a `fingerprint`. A restricted principal sees only the scopes that intersect its own, without a fingerprint |
 | POST | `/api/patch-policies/{id}/activate` | `patches.policies.manage` | `{fingerprint}`. Switches the patch policy on, approving it when it is an AI proposal; **409** for a stale review. Unrestricted principals only. Audited as `patch.policy.activate` |
 | GET/POST | `/api/patch-policies/{id}/assignments` | `patches.policies.manage` | List/add client/site/agent/global assignment, with optional `os` and `role` filters |
-| GET/POST/DELETE | `/api/patch-policies/{id}/exclusions[/{agentID}]` | `patches.policies.manage` | Devices the patch policy leaves out |
+| GET/POST | `/api/patch-policies/{id}/exclusions` | `patches.policies.manage` | What the patch policy leaves out: a client, site, department or device, with the same body and answer as for `/api/policies`. Audited as `patch.policy.exclude` |
+| DELETE | `/api/patch-policies/{id}/exclusions/{scopeType}/{scopeID}` | `patches.policies.manage` | Remove an exception (`/exclusions/{agentID}` still removes a device). Audited as `patch.policy.include` |
 | DELETE | `/api/patch-policies/assignments/{aid}` | `patches.policies.manage` | Delete an assignment |
 
 Patch policy definitions are global and cannot be mutated by a restricted

@@ -559,13 +559,10 @@ func (s *Server) reviewPatchPolicy(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		review.Assignments, review.Fingerprint = visible, ""
-		excluded := review.Exclusions[:0]
-		for _, e := range review.Exclusions {
-			if s.agentAllowed(r, e.AgentID) {
-				excluded = append(excluded, e)
-			}
+		if review.Exclusions, err = s.visibleExclusions(r, review.Exclusions); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
 		}
-		review.Exclusions = excluded
 	}
 	writeJSON(w, http.StatusOK, review)
 }

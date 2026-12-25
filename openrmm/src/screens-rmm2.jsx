@@ -647,7 +647,7 @@ function PolicyOffBadge() {
 // approves. The review is sealed with a fingerprint; if the policy changed
 // after it was read (an assistant proposed one more task, a colleague edited a
 // script), the server refuses and the review reloads for a second reading.
-function PolicyActivation({ policy, scopeName, onClose, onActivated }) {
+function PolicyActivation({ policy, scopeName, devMap, sites, onClose, onActivated }) {
   const toast = useToast();
   const [review, setReview] = useState(null);
   const [error, setError] = useState('');
@@ -686,7 +686,7 @@ function PolicyActivation({ policy, scopeName, onClose, onActivated }) {
           </ReviewSection>
           {(review.exclusions || []).length > 0 && (
             <ReviewSection title={t('pol.reviewExclusions')}>
-              <p className="text-[12.5px] text-ink">{review.exclusions.map((e) => e.hostname || e.agent_id).join(', ')}</p>
+              <ul className="space-y-1">{review.exclusions.map((e) => <li key={e.scope_type + e.scope_id} className="text-[12.5px] flex"><ExceptionLabel exception={e} name={scopeName(e)} devMap={devMap} sites={sites} /></li>)}</ul>
             </ReviewSection>
           )}
           <ReviewSection title={t('pol.reviewTasks')}>
@@ -804,7 +804,7 @@ function PolicyDetail({ policy, onClose, onSaved }) {
   const clients = clientsQ.data?.clients || [], sites = sitesQ.data?.sites || [], groups = groupsQ.data?.groups || [];
   // Two sites may each have a department of the same name, so a department is
   // shown with its site.
-  const groupLabel = (g) => { const site = sites.find((s) => s.id === g.site_id); return site ? t('pol.groupInSite', { name: g.name, site: site.name }) : g.name; };
+  const groupLabel = (g) => departmentLabel(g, sites);
   const scopeName = (a) => {
     if (a.scope_type === 'global') return t('pol.globalName');
     if (a.scope_type === 'agent') return devMap[a.scope_id]?.hostname;
@@ -812,6 +812,16 @@ function PolicyDetail({ policy, onClose, onSaved }) {
     if (a.scope_type === 'site') return sites.find((s) => s.id === a.scope_id)?.name;
     return clients.find((c) => c.id === a.scope_id)?.name;
   };
+
+  // What an assignment or an exception can name. Only an assignment can also be
+  // every device, and what is already left out is not offered again.
+  const scopeOptions = [
+    ...clients.map((c) => ({ value: 'client:' + c.id, label: t('pol.clientAllSites', { name: c.name }), group: t('pol.group.clients') })),
+    ...sites.map((s) => ({ value: 'site:' + s.id, label: s.name, group: t('pol.group.sites') })),
+    ...groups.map((g) => ({ value: 'group:' + g.id, label: groupLabel(g), group: t('pol.group.groups') })),
+    ...Object.values(devMap).map((d) => ({ value: 'agent:' + d.id, label: d.hostname, group: t('pol.group.agents') })),
+  ];
+  const leftOut = new Set(exclusions.map((e) => e.scope_type + ':' + e.scope_id));
 
   const addAssignment = async () => {
     if (!addScope) return;
@@ -824,11 +834,12 @@ function PolicyDetail({ policy, onClose, onSaved }) {
   };
   const exclude = async () => {
     if (!addExcluded) return;
-    try { await api.addPolicyExclusion(policy.id, addExcluded); setAddExcluded(''); toast.info(t('pol.excluded')); }
+    const [scope_type, scope_id] = addExcluded.split(':');
+    try { await api.addPolicyExclusion(policy.id, { scope_type, scope_id }); setAddExcluded(''); toast.info(t('pol.excluded')); }
     catch (e) { toast.error(t('common.failed'), e.message); }
   };
-  const include = async (agentId) => {
-    try { await api.removePolicyExclusion(policy.id, agentId); toast.info(t('pol.included')); }
+  const include = async (scope) => {
+    try { await api.removePolicyExclusion(policy.id, scope); toast.info(t('pol.included')); }
     catch (e) { toast.error(t('common.failed'), e.message); }
   };
   const removeAssignment = async (aid) => { await api.deleteAssignment(aid); toast.info(t('pol.assignmentRemoved')); };
@@ -911,10 +922,7 @@ function PolicyDetail({ policy, onClose, onSaved }) {
                 <Combobox value={addScope} onChange={setAddScope} className="flex-1 min-w-[220px]" placeholder={t('pol.addAssignment')}
                   options={[
                     { value: 'global:', label: t('pol.globalOption'), group: t('pol.group.global') },
-                    ...clients.map((c) => ({ value: 'client:' + c.id, label: t('pol.clientAllSites', { name: c.name }), group: t('pol.group.clients') })),
-                    ...sites.map((s) => ({ value: 'site:' + s.id, label: s.name, group: t('pol.group.sites') })),
-                    ...groups.map((g) => ({ value: 'group:' + g.id, label: groupLabel(g), group: t('pol.group.groups') })),
-                    ...Object.values(devMap).map((d) => ({ value: 'agent:' + d.id, label: d.hostname, group: t('pol.group.agents') })),
+                    ...scopeOptions,
                   ]} />
                 <TargetSelects os={addOs} role={addRole} onOs={setAddOs} onRole={setAddRole} />
                 <Button variant="primary" icon="plus" onClick={addAssignment} disabled={!addScope}>{t('pol.assign')}</Button>
@@ -923,7 +931,7 @@ function PolicyDetail({ policy, onClose, onSaved }) {
             <div className="space-y-2">
               {asg.map((a) => (
                 <div key={a.id} className="flex items-center gap-3 rounded-xl border border-line bg-card px-3.5 py-2.5">
-                  <span className={cx('inline-flex items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[10.5px] font-semibold uppercase', a.scope_type === 'agent' ? 'text-run bg-runsoft border-run/25' : a.scope_type === 'group' ? 'text-ok bg-oksoft border-ok/25' : a.scope_type === 'site' ? 'text-warn bg-warnsoft border-warn/25' : 'text-brandhi bg-brandsoft border-brand/25')}>{tEnum('pol.scope', a.scope_type)}</span>
+                  <ScopeBadge type={a.scope_type} />
                   <span className="flex-1 text-[13px] text-ink flex flex-wrap items-center gap-2">{scopeName(a) || a.scope_id}<TargetChips os={a.os} role={a.role} /></span>
                   {can('policies.manage') && <button onClick={() => removeAssignment(a.id)} aria-label={t('action.delete')} className="text-faint hover:text-bad p-1"><Icon name="trash" size={15} /></button>}
                 </div>
@@ -938,15 +946,15 @@ function PolicyDetail({ policy, onClose, onSaved }) {
             {can('policies.manage') && (
               <div className="flex items-center gap-2">
                 <Combobox value={addExcluded} onChange={setAddExcluded} className="flex-1" placeholder={t('pol.addExclusion')}
-                  options={Object.values(devMap).filter((d) => !exclusions.some((e) => e.agent_id === d.id)).map((d) => ({ value: d.id, label: d.hostname, group: t('pol.group.agents') }))} />
+                  options={scopeOptions.filter((o) => !leftOut.has(o.value))} />
                 <Button variant="secondary" icon="close" onClick={exclude} disabled={!addExcluded}>{t('pol.exclude')}</Button>
               </div>
             )}
             <div className="space-y-2">
               {exclusions.map((e) => (
-                <div key={e.agent_id} className="flex items-center gap-3 rounded-xl border border-line bg-card px-3.5 py-2.5">
-                  <span className="flex-1 text-[13px] text-ink">{e.hostname || devMap[e.agent_id]?.hostname || e.agent_id}</span>
-                  {can('policies.manage') && <button onClick={() => include(e.agent_id)} aria-label={t('pol.includeBack')} className="text-faint hover:text-ink p-1"><Icon name="close" size={15} /></button>}
+                <div key={e.scope_type + e.scope_id} className="flex items-center gap-3 rounded-xl border border-line bg-card px-3.5 py-2.5 text-[13px]">
+                  <ExceptionLabel exception={e} name={scopeName(e)} devMap={devMap} sites={sites} />
+                  {can('policies.manage') && <button onClick={() => include(e)} aria-label={t('pol.includeBack')} className="text-faint hover:text-ink p-1"><Icon name="close" size={15} /></button>}
                 </div>
               ))}
               {exclusions.length === 0 && <div className="text-center text-[12.5px] text-faint py-4">{t('pol.noExclusions')}</div>}
@@ -962,7 +970,7 @@ function PolicyDetail({ policy, onClose, onSaved }) {
       <ConfirmDialog open={confirmDel} onClose={() => setConfirmDel(false)} onConfirm={del} danger title={t('pol.deleteTitle')} body={t('pol.deleteBody', { name: policy.name })} confirmLabel={t('pol.delete')} />
       <ConfirmDialog open={confirmOff} onClose={() => setConfirmOff(false)} onConfirm={deactivate} danger
         title={t('pol.deactivateTitle', { name: policy.name })} body={t('pol.deactivateBody')} confirmLabel={t('pol.deactivate')} />
-      {activating && <PolicyActivation policy={policy} scopeName={scopeName} onClose={() => setActivating(false)} onActivated={(p) => onSaved?.(p)} />}
+      {activating && <PolicyActivation policy={policy} scopeName={scopeName} devMap={devMap} sites={sites} onClose={() => setActivating(false)} onActivated={(p) => onSaved?.(p)} />}
       <ReviewModal open={!!reviewTask} onClose={() => setReviewTask(null)} busy={reviewBusy}
         title={reviewTask && t('review.taskTitle', { name: reviewTask.name })} intro={t('review.taskIntro')} confirmLabel={t('review.approve')}
         onConfirm={async () => { setReviewBusy(true); try { await toggleTask(reviewTask); setReviewTask(null); } finally { setReviewBusy(false); } }}>

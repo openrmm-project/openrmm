@@ -198,6 +198,9 @@ var migrationV55SQL string
 //go:embed migrations/056_patch_install_request.sql
 var migrationV56SQL string
 
+//go:embed migrations/057_policy_scope_exceptions.sql
+var migrationV57SQL string
+
 var migrations = []migration{
 	{version: 1, name: "baseline", sql: migrationV1SQL},
 	{version: 2, name: "pending_totp_secret", sql: migrationV2SQL},
@@ -255,6 +258,7 @@ var migrations = []migration{
 	{version: 54, name: "chat_session_pin", sql: migrationV54SQL},
 	{version: 55, name: "device_events", sql: migrationV55SQL},
 	{version: 56, name: "patch_install_request", sql: migrationV56SQL},
+	{version: 57, name: "policy_scope_exceptions", sql: migrationV57SQL},
 }
 
 // Migrate applies pending migrations atomically. The transaction-scoped lock

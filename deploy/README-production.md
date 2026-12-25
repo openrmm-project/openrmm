@@ -282,8 +282,8 @@ when building one yourself.
 ## 6. Database migrations
 
 Server startup applies immutable, embedded, forward-only migrations in one
-transaction under a PostgreSQL advisory lock — `internal/store/migrations`,
-from `001_baseline` to `019_oidc_browser_handoff` today.
+transaction under a PostgreSQL advisory lock — the numbered files in
+`internal/store/migrations`.
 
 `rmm-server -migrate-only` applies them and exits. Use it to keep the schema
 owner's credential out of the serving process. This compose file's database URL

@@ -266,6 +266,8 @@ Container images are published to GHCR by separate workflows:
 the minor line, `latest` for releases, `main` for every push to main) and
 `openrmm-artifacts` (`release.yml`: the signed `/dl` set, for Kubernetes; see
 [`docs/02-getting-started.md`](../docs/02-getting-started.md#serving-dl-on-kubernetes)).
+`release.yml` asks for the approval that signs and publishes a release only once
+the server and frontend images of its tag are published and scanned.
 Once all three are out, `release.yml` checks that each was built from the tag
 by this repository's workflows (`gh attestation verify`), attaches
 `docker-compose.images.yml` pinned to them to the release, and pushes

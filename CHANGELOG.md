@@ -6,6 +6,19 @@ tag.
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-26
+
+### Fixed
+
+- **The server and console images are published again.** Version 0.15.0 has
+  neither: their build on a release tag combined two cache options that Docker
+  does not accept together, and stopped before it began. This release is 0.15.0
+  with those images: the server, the console and the agents have the same code.
+  What is new is in the
+  [0.15.0 release notes](https://github.com/openrmm-project/openrmm/releases/tag/v0.15.0).
+  CI now refuses that combination
+  ([#433](https://github.com/openrmm-project/openrmm/pull/433)).
+
 ## [0.15.0] - 2026-12-26
 
 ### Added

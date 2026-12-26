@@ -207,6 +207,9 @@ task's timeout; `GET /api/tasks/{id}/targets` returns the agent
 count so the UI can confirm before firing. Both resolve a policy task's agents
 via `AgentIDsForPolicy` and are narrowed to the caller's access scope.
 
+For a task that waits for an extra backup while a local timer handles the
+nightly runs, see [Monitor a Linux backup](30-monitor-linux-backups.md).
+
 ### Run on check failure
 
 A task with `schedule_kind` `on_check_failure` is a fix that runs where a

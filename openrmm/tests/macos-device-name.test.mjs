@@ -23,9 +23,10 @@ test('a device is found by every name it has, each once', () => {
   assert.deepEqual(deviceNames(null), []);
 });
 
-test('the device list and the deployment picker search every name', () => {
+test('the device list and every device picker search every name', async () => {
   const uses = devices.match(/window\.deviceNames\(d\)\.some\(/g) || [];
-  assert.equal(uses.length, 2, 'both searches go through deviceNames');
+  assert.equal(uses.length, 1, 'the list goes through deviceNames');
+  assert.match(await readFile(new URL('../src/scope-tree.jsx', import.meta.url), 'utf8'), /window\.deviceNames\(node\.data\)/, 'and so does the tree the pickers use');
   assert.doesNotMatch(devices, /d\.hostname\.toLowerCase\(\)\.includes\(/, 'no search matches the shown hostname alone');
 });
 

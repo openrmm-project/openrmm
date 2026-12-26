@@ -658,25 +658,34 @@ function PatchDecisionModal({ patch, decision, retry = false, onClose }) {
   const approving = decision === 'approve';
   const fleet = q.data?.decide_fleet === true;
   const scopes = useMemo(() => decisionScopes(q.data?.devices || [], fleet, retry), [q.data, retry]);
+  // The tree has the clients, sites and departments of these devices, and the
+  // devices the decision reaches.
+  const org = useMemo(() => {
+    const reached = new Set(scopes.filter((s) => s.type === 'agent').map((s) => s.id));
+    // Without the places that hold nothing to choose.
+    const devices = (q.data?.devices || []).filter((d) => reached.has(d.agent_id) || (!retry && (d.decide_client || d.decide_site || d.decide_group)));
+    const unique = (rows) => [...new Map(rows.filter((x) => x.id).map((x) => [x.id, x])).values()];
+    return { index: scopeIndex({
+      clients: unique(devices.map((d) => ({ id: d.client_id, name: d.client }))),
+      sites: unique(devices.map((d) => ({ id: d.site_id, name: d.site, client_id: d.client_id }))),
+      groups: unique(devices.map((d) => ({ id: d.group_id, name: d.group, site_id: d.site_id }))),
+      devices: devices.filter((d) => reached.has(d.agent_id)).map((d) => ({ id: d.agent_id, hostname: d.hostname, site_id: d.site_id, group_id: d.group_id })),
+    }) };
+  }, [q.data, scopes, retry]);
   const [picked, setPicked] = useState(''); // nothing: the person says where, every time
   const [kept, setKept] = useState({}); // agent id -> kept in or left out by hand
-  const [search, setSearch] = useState('');
   const [deviceSearch, setDeviceSearch] = useState('');
-  const [rows, setRows] = useState(DECISION_ROWS);
   const [deviceRows, setDeviceRows] = useState(DECISION_ROWS);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const title = useRef(null);
   useEffect(() => { title.current?.focus(); }, []);
-  const scope = scopes.find((s) => s.value === picked);
+  const byKey = new Map(scopes.map((s) => [scopeKey(s.type || 'global', s.id), s]));
+  const scope = byKey.get(picked);
   const pick = (value) => { setPicked(value); setDeviceSearch(''); setDeviceRows(DECISION_ROWS); };
   const count = (list) => tn('bulk.devices', list.length);
   const kind = { client: t('sup.scope.client'), site: t('sup.scope.site'), group: t('sup.scope.group'), agent: t('sup.scope.agent') };
   const matches = (text, term) => String(text).toLowerCase().includes(term.trim().toLowerCase());
-  // The chosen scope is always on screen, whatever the search or its place.
-  const found = scopes.filter((s) => s === scope || matches(s.name, search));
-  const listed = found.slice(0, rows);
-  if (scope && !listed.includes(scope)) listed.unshift(scope);
   const canLeaveOut = approving && !!scope && scope.type !== 'agent';
   // A device where the patch was declined by itself stays out until it is
   // selected again: someone had a reason.
@@ -707,12 +716,6 @@ function PatchDecisionModal({ patch, decision, retry = false, onClose }) {
   const rowCls = 'flex items-center gap-3 px-3.5 py-2.5';
   const empty = (text) => <div className="px-3.5 py-3 text-[12.5px] text-muted">{text}</div>;
   const more = (left, show) => left > 0 && <div className="p-2 text-center"><Button size="sm" variant="ghost" onClick={() => show((n) => n + DECISION_ROWS)}>{t('inv.showMore', { n: Math.min(left, DECISION_ROWS) })}</Button></div>;
-  const searchBox = (value, onChange, label) => (
-    <div className="relative">
-      <Icon name="search" size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
-      <Input value={value} onChange={(e) => onChange(e.target.value)} placeholder={t('ui.search')} aria-label={label} className="pl-9 h-9" />
-    </div>
-  );
   return (
     <Modal open onClose={busy ? () => {} : onClose} width="max-w-4xl">
       <div role="dialog" aria-modal="true" aria-labelledby="patch-decision-title" aria-describedby="patch-decision-note">
@@ -728,28 +731,18 @@ function PatchDecisionModal({ patch, decision, retry = false, onClose }) {
                   <div className="grid gap-5 md:grid-cols-2">
                     <div className="space-y-2 min-w-0">
                       <div className="text-[12px] font-medium text-muted">{t('patches.decide.scope')}</div>
-                      {searchBox(search, (v) => { setSearch(v); setRows(DECISION_ROWS); }, t('patches.decide.scope'))}
-                      <div role="radiogroup" aria-label={t('patches.decide.scope')} className={listCls}>
-                        {!listed.length && empty(t('ui.noMatches'))}
-                        {listed.map((s) => (
-                          <label key={s.value} className={cx(rowCls, 'cursor-pointer transition', s === scope ? 'bg-brandsoft' : 'hover:bg-elevated/60')}>
-                            <input type="radio" name="patch-decision-scope" value={s.value} checked={s === scope} onChange={() => pick(s.value)} className="h-4 w-4 accent-brand shrink-0" />
-                            <span className="min-w-0 flex-1 break-words">
-                              <span className="block text-[13px] text-ink">{s.name}</span>
-                              {s.type && <span className="block text-[11.5px] text-muted">{[kind[s.type], s.where].filter(Boolean).join(' · ')}</span>}
-                            </span>
-                            {s.type !== 'agent' && <span className="shrink-0 text-[11.5px] text-muted tabular">{count(s.devices)}</span>}
-                          </label>
-                        ))}
-                        {more(found.length - rows, setRows)}
-                      </div>
+                      <ScopeTree org={org} label={t('patches.decide.scope')} single everyone={byKey.has(scopeKey('global')) ? t('patches.decide.fleet') : undefined}
+                        pickable={(node) => byKey.has(node.key)} selected={picked ? [picked] : []} onChange={([key]) => pick(key)} height="h-[26vh] md:h-[34vh] min-h-[150px]" />
                     </div>
                     <div className="space-y-2 min-w-0">
                       <div className="flex justify-between gap-3 text-[12px] font-medium text-muted">
                         <span>{t('nav.devices')}</span>
                         {scope && shown.length < scope.devices.length && <span className="tabular">{shown.length} / {scope.devices.length}</span>}
                       </div>
-                      {searchBox(deviceSearch, (v) => { setDeviceSearch(v); setDeviceRows(DECISION_ROWS); }, t('nav.devices'))}
+                      <div className="relative">
+                        <Icon name="search" size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+                        <Input value={deviceSearch} onChange={(e) => { setDeviceSearch(e.target.value); setDeviceRows(DECISION_ROWS); }} placeholder={t('ui.search')} aria-label={t('nav.devices')} className="pl-9 h-9" />
+                      </div>
                       <div role="group" aria-label={t('nav.devices')} aria-describedby="patch-decision-summary" data-decision-scope={scope?.value || ''} className={listCls}>
                         {!scope ? empty(t('patches.decide.choose')) : !shown.length && empty(t(scope.devices.length ? 'ui.noMatches' : 'patches.decide.nothing'))}
                         {shown.slice(0, deviceRows).map((d) => (
@@ -881,23 +874,12 @@ function PoliciesTab() {
   );
 }
 
-// exceptionName adds the site to a department's name; anything else reads by
-// the name the server sent.
-function exceptionName(e, groups, sites) {
-  const group = e.scope_type === 'group' && groups.find((g) => g.id === e.scope_id);
-  return group ? departmentLabel(group, sites) : e.name;
-}
-
 // PatchPolicyActivation switches a patch policy on after the person read what
 // it will approve, install and reboot, and where. Sealed like a policy review:
 // a change after it was opened makes the server refuse and the review reload.
 function PatchPolicyActivation({ policy, onClose }) {
-  const { can } = useAuth();
   const toast = useToast();
-  const clientsQ = useQuery(['clients'], () => can('clients.view') ? api.listClients() : Promise.resolve({ clients: [] }), { invalidateOn: ['org'] });
-  const sitesQ = useQuery(['sites'], () => can('clients.view') ? api.listSites() : Promise.resolve({ sites: [] }), { invalidateOn: ['org'] });
-  const groupsQ = useQuery(['groups'], () => can('clients.view') ? api.listGroups() : Promise.resolve({ groups: [] }), { invalidateOn: ['groups', 'org'] });
-  const devMap = useDeviceMap();
+  const org = useScopeOrg();
   const [review, setReview] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -917,13 +899,6 @@ function PatchPolicyActivation({ policy, onClose }) {
       else setError(e.message);
     } finally { setBusy(false); }
   };
-  const clients = clientsQ.data?.clients || [], sites = sitesQ.data?.sites || [], groups = groupsQ.data?.groups || [];
-  const scopeLabel = (a) => {
-    if (a.scope_type === 'global') return t('pol.globalName');
-    if (a.scope_type === 'client') return t('patchpol.clientScope', { name: clients.find((c) => c.id === a.scope_id)?.name || a.scope_id });
-    if (a.scope_type === 'site') return t('patchpol.siteScope', { name: sites.find((x) => x.id === a.scope_id)?.name || a.scope_id });
-    return devMap[a.scope_id]?.hostname || a.scope_id;
-  };
   const p = review?.policy || policy;
   const classes = asList(p.auto_approve);
   return (
@@ -933,12 +908,12 @@ function PatchPolicyActivation({ policy, onClose }) {
         <>
           <ReviewSection title={t('pol.reviewScopes')}>
             {review.assignments.length
-              ? <ul className="space-y-1">{review.assignments.map((a) => <li key={a.id} className="text-[12.5px] text-ink flex flex-wrap items-center gap-1.5">{scopeLabel(a)}<TargetChips os={a.os} role={a.role} /></li>)}</ul>
+              ? <ul className="space-y-1">{review.assignments.map((a) => <li key={a.id} className="text-[12.5px] text-ink flex flex-wrap items-center gap-1.5"><ScopePlace org={org} type={a.scope_type} id={a.scope_id} /><TargetChips os={a.os} role={a.role} /></li>)}</ul>
               : <p className="text-[12.5px] text-warn">{t('pol.reviewNoScopes')}</p>}
           </ReviewSection>
           {(review.exclusions || []).length > 0 && (
             <ReviewSection title={t('pol.reviewExclusions')}>
-              <ul className="space-y-1">{review.exclusions.map((e) => <li key={e.scope_type + e.scope_id} className="text-[12.5px] flex"><ExceptionLabel exception={e} name={exceptionName(e, groups, sites)} devMap={devMap} sites={sites} /></li>)}</ul>
+              <ul className="space-y-1">{review.exclusions.map((e) => <li key={e.scope_type + e.scope_id} className="text-[12.5px] flex"><ExceptionLabel exception={e} org={org} /></li>)}</ul>
             </ReviewSection>
           )}
           <ReviewSection title={t('patchpol.reviewSettings')}>
@@ -1034,78 +1009,43 @@ function PolicyModal({ policy, onClose }) {
 }
 
 function PolicyAssignments({ policyId }) {
-  const { can } = useAuth();
   const toast = useToast();
   const q = useQuery(['patch-assign', policyId], () => api.listPatchAssignments(policyId), { invalidateOn: ['patch-assign'] });
-  const clientsQ = useQuery(['clients'], () => can('clients.view') ? api.listClients() : Promise.resolve({ clients: [] }), { invalidateOn: ['org'] });
-  const sitesQ = useQuery(['sites'], () => can('clients.view') ? api.listSites() : Promise.resolve({ sites: [] }), { invalidateOn: ['org'] });
-  const groupsQ = useQuery(['groups'], () => can('clients.view') ? api.listGroups() : Promise.resolve({ groups: [] }), { invalidateOn: ['groups', 'org'] });
-  const [val, setVal] = useState('');
+  const org = useScopeOrg();
   const [os, setOs] = useState('');
   const [role, setRole] = useState('');
-  const [excluded, setExcluded] = useState('');
-  const devMap = useDeviceMap();
   const exclQ = useQuery(['patch-excl', policyId], () => api.listPatchPolicyExclusions(policyId), { invalidateOn: ['patch-assign'] });
   const exclusions = exclQ.data?.exclusions || [];
-  const clients = clientsQ.data?.clients || [], sites = sitesQ.data?.sites || [], groups = groupsQ.data?.groups || [];
   const assigns = q.data?.assignments || [];
-  const label = (a) => {
-    if (a.scope_type === 'global') return t('pol.globalName');
-    if (a.scope_type === 'client') return t('patchpol.clientScope', { name: clients.find((c) => c.id === a.scope_id)?.name || a.scope_id });
-    if (a.scope_type === 'site') return t('patchpol.siteScope', { name: sites.find((s) => s.id === a.scope_id)?.name || a.scope_id });
-    if (a.scope_type === 'agent') return devMap[a.scope_id]?.hostname || a.scope_id;
-    return a.scope_type + ': ' + a.scope_id;
-  };
-  // Searchable pickers: a fleet can have hundreds of clients, sites and devices.
-  const places = [
-    ...clients.map((c) => ({ value: 'client:' + c.id, label: c.name, group: t('patchpol.clients') })),
-    ...sites.map((s) => ({ value: 'site:' + s.id, label: s.name, group: t('patchpol.sites') })),
-  ];
-  const devices = Object.values(devMap).map((d) => ({ value: 'agent:' + d.id, label: d.hostname, group: t('pol.group.agents') }));
-  const scopeOptions = [{ value: 'global:', label: t('pol.globalOption'), group: t('pol.group.global') }, ...places, ...devices];
-  // An exception can also be a department, which a patch policy is not
-  // assigned to. What is already left out is not offered again.
-  const leftOut = new Set(exclusions.map((e) => e.scope_type + ':' + e.scope_id));
-  const excludable = [...places, ...groups.map((g) => ({ value: 'group:' + g.id, label: departmentLabel(g, sites), group: t('pol.group.groups') })), ...devices]
-    .filter((o) => !leftOut.has(o.value));
-  const add = async () => {
-    if (!val) return; const [scope_type, scope_id] = val.split(':');
-    try { await api.addPatchAssignment(policyId, { scope_type, scope_id: scope_id || '', os, role }); setVal(''); setOs(''); setRole(''); window.dataBus.emit('patch-assign'); } catch (e) { toast.error(t('common.failed'), e.message); }
-  };
-  const exclude = async () => {
-    if (!excluded) return;
-    const [scope_type, scope_id] = excluded.split(':');
-    try { await api.addPatchPolicyExclusion(policyId, { scope_type, scope_id }); setExcluded(''); window.dataBus.emit('patch-assign'); } catch (e) { toast.error(t('common.failed'), e.message); }
-  };
+  const changed = () => window.dataBus.emit('patch-assign');
   const include = async (scope) => {
     try { await api.removePatchPolicyExclusion(policyId, scope); window.dataBus.emit('patch-assign'); } catch (e) { toast.error(t('common.failed'), e.message); }
   };
   const remove = async (a) => { try { await api.deletePatchAssignment(a.id); window.dataBus.emit('patch-assign'); } catch (e) { toast.error(t('common.failed'), e.message); } };
   return (
-    <Field label={t('patchpol.assignedTo')} hint={t('patchpol.assignedHint')}>
+    <Field group label={t('patchpol.assignedTo')} hint={t('patchpol.assignedHint')}>
       <div className="space-y-1.5">
         {assigns.map((a) => (
           <div key={a.id} className="flex items-center gap-2 text-[12.5px] bg-elevated/50 rounded-lg px-2.5 py-1.5">
-            <Icon name="building" size={13} className="text-faint" /><span className="flex-1 text-ink flex flex-wrap items-center gap-1.5">{label(a)}<TargetChips os={a.os} role={a.role} /></span>
+            <Icon name="building" size={13} className="text-faint" /><span className="flex-1 text-ink flex flex-wrap items-center gap-1.5"><ScopePlace org={org} type={a.scope_type} id={a.scope_id} /><TargetChips os={a.os} role={a.role} /></span>
             <button onClick={() => remove(a)} className="text-faint hover:text-bad"><Icon name="close" size={14} /></button>
           </div>
         ))}
-        <div className="flex flex-wrap gap-2">
-          <Combobox value={val} onChange={setVal} className="flex-1 min-w-[200px]" placeholder={t('patchpol.addAssignment')} options={scopeOptions} />
+        {/* A patch policy is not assigned to a department. */}
+        <ScopeAdder org={org} label={t('patchpol.addAssignment')} action={t('action.add')} everyone={t('pol.globalOption')} pickable={(node) => node.type !== 'group'}
+          taken={assigns.filter((a) => (a.os || '') === os && (a.role || '') === role).map((a) => scopeKey(a.scope_type, a.scope_id))}
+          onAdd={(scope) => api.addPatchAssignment(policyId, { ...scope, os, role })} onDone={changed}>
           <TargetSelects os={os} role={role} onOs={setOs} onRole={setRole} />
-          <Button variant="secondary" onClick={add} disabled={!val}>{t('action.add')}</Button>
-        </div>
+        </ScopeAdder>
         <div className="pt-2 text-[12px] text-muted">{t('pol.exclusionsInfo')}</div>
         {exclusions.map((e) => (
           <div key={e.scope_type + e.scope_id} className="flex items-center gap-2 text-[12.5px] bg-elevated/50 rounded-lg px-2.5 py-1.5">
-            <Icon name="close" size={13} className="text-faint" /><ExceptionLabel exception={e} name={exceptionName(e, groups, sites)} devMap={devMap} sites={sites} />
+            <Icon name="close" size={13} className="text-faint" /><ExceptionLabel exception={e} org={org} />
             <button onClick={() => include(e)} aria-label={t('pol.includeBack')} className="text-faint hover:text-ink"><Icon name="close" size={14} /></button>
           </div>
         ))}
-        <div className="flex gap-2">
-          <Combobox value={excluded} onChange={setExcluded} className="flex-1" placeholder={t('pol.addExclusion')} options={excludable} />
-          <Button variant="secondary" onClick={exclude} disabled={!excluded}>{t('pol.exclude')}</Button>
-        </div>
+        <ScopeAdder org={org} label={t('pol.addExclusion')} action={t('pol.exclude')} icon="close" taken={exclusions.map((e) => scopeKey(e.scope_type, e.scope_id))} takenCovers
+          onAdd={(scope) => api.addPatchPolicyExclusion(policyId, scope)} onDone={changed} />
       </div>
     </Field>
   );

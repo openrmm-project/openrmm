@@ -77,14 +77,7 @@ function ScriptsScreen() {
 function ScriptVariablesPanel() {
   const toast = useToast();
   const query = useQuery(['script-variables'], () => api.listScriptVariables(), { invalidateOn: ['scripts'] });
-  const targetsQ = useQuery(['script-variable-targets'], async () => {
-    const responses = await Promise.allSettled([api.listClients(), api.listSites(), api.listGroups(), api.listDevices()]);
-    const names = {};
-    ['clients', 'sites', 'groups', 'devices'].forEach((key, i) => {
-      if (responses[i].status === 'fulfilled') (responses[i].value[key] || []).forEach((item) => { names[item.id] = item.name || item.hostname; });
-    });
-    return names;
-  });
+  const org = useScopeOrg();
   const [editing, setEditing] = useState(null);
   const [setting, setSetting] = useState(null);
   const [removing, setRemoving] = useState(null);
@@ -124,14 +117,14 @@ function ScriptVariablesPanel() {
       <div className="flex items-center gap-2 min-h-10"><button type="button" aria-expanded={open === v.id} aria-label={t(open === v.id ? 'vars.hideValues' : 'vars.showValues') + ': ' + v.name} onClick={() => setOpen(open === v.id ? null : v.id)} className="flex-1 min-w-0 text-left"><code className="block truncate text-[12.5px] text-ink" title={v.name}>{v.name}</code>{v.description && <span className="block truncate text-[11.5px] text-muted" title={v.description}>{v.description}</span>}</button>{v.secret && <span className="text-faint text-[12px]">{t('vars.secret')}</span>}{v.pending && <span className="rounded-md bg-warn/10 border border-warn/30 text-warn px-1.5 py-0.5 text-[10.5px] font-semibold whitespace-nowrap" title={t('proposal.by', { who: v.proposed_by })}>{t('proposal.awaiting')}</span>}{v.pending && <Button size="sm" variant="primary" onClick={() => setReviewing(v)}>{t('proposal.approve')}</Button>}<span className="text-faint text-[11.5px] whitespace-nowrap">{t('vars.valuesCount', { count: (v.values || []).length })}</span><Button size="sm" onClick={() => setEditing(v)}>{t('action.edit')}</Button><Button size="sm" onClick={() => setRemoving(v)}>{t('action.delete')}</Button></div>
       {open === v.id && <div className="space-y-2 pb-1">
       {!(v.values || []).length && <p className="text-[12px] text-muted">{t('vars.noValues')}</p>}
-      {(v.values || []).map((value) => <div key={value.scope_type + ':' + value.scope_id} className="flex flex-wrap items-center gap-2 text-[12px]"><span>{value.scope_type === 'global' ? t('vars.global') : t('sup.scope.' + value.scope_type)} {targetsQ.data?.[value.scope_id] || value.scope_id}</span><code className="flex-1 break-all">{v.secret ? t('vars.masked') : value.value}</code><Button size="sm" onClick={() => setSetting({ variable: v, value })}>{t('action.edit')}</Button><Button size="sm" onClick={() => setRemoving({ ...v, value })}>{t('action.remove')}</Button></div>)}
+      {(v.values || []).map((value) => <div key={value.scope_type + ':' + value.scope_id} className="flex flex-wrap items-center gap-2 text-[12px]"><span className="min-w-0">{value.scope_type === 'global' ? t('vars.global') : <>{t('sup.scope.' + value.scope_type)} <ScopePlace org={org} type={value.scope_type} id={value.scope_id} /></>}</span><code className="flex-1 break-all">{v.secret ? t('vars.masked') : value.value}</code><Button size="sm" onClick={() => setSetting({ variable: v, value })}>{t('action.edit')}</Button><Button size="sm" onClick={() => setRemoving({ ...v, value })}>{t('action.remove')}</Button></div>)}
       {v.pending ? <p className="text-[12px] text-warn">{t('vars.pendingHint', { who: v.proposed_by })}</p> : <Button size="sm" onClick={() => setSetting({ variable: v })}>{t('vars.setValue')}</Button>}
       </div>}
     </div>)}
     </div>}
     {!query.loading && items.length === 0 && <p className="text-muted text-[12px]">{all.length ? t('vars.noMatches') : t('vars.none')}</p>}
     {editing && <ScriptVariableDefinition variable={editing} onClose={() => setEditing(null)} />}
-    {setting && <ScriptVariableValueEditor {...setting} onClose={() => setSetting(null)} />}
+    {setting && <ScriptVariableValueEditor {...setting} org={org} onClose={() => setSetting(null)} />}
     <ConfirmDialog open={!!removing} onClose={() => setRemoving(null)} onConfirm={remove} danger title={t('vars.deleteTitle')} body={t('vars.deleteHint')} confirmLabel={t('action.delete')} />
     <ReviewModal open={!!reviewing} onClose={() => setReviewing(null)} busy={approving} onConfirm={() => approve(reviewing)}
       title={reviewing && t('review.variableTitle', { name: reviewing.name })} intro={t('review.variableIntro')} confirmLabel={t('proposal.approve')}>
@@ -170,35 +163,23 @@ function ScriptVariableDefinition({ variable, onClose }) {
   </div></Modal>;
 }
 
-function ScriptVariableValueEditor({ variable, value: existing, onClose }) {
+function ScriptVariableValueEditor({ variable, value: existing, org, onClose }) {
   const toast = useToast();
-  const [scope, setScope] = useState(existing?.scope_type || 'global');
-  const [scopeTarget, setScopeTarget] = useState(existing?.scope_id || '');
+  const [scope, setScope] = useState(scopeKey(existing?.scope_type || 'global', existing?.scope_id));
   const [value, setValue] = useState(variable.secret ? '' : existing?.value || '');
   const [busy, setBusy] = useState(false);
-  const [options, setOptions] = useState([]);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    let cancelled = false;
-    setOptions([]); setError('');
-    if (scope !== 'global') {
-      const load = { client: () => api.listClients(), site: () => api.listSites(), group: () => api.listGroups(), agent: () => api.listDevices() };
-      load[scope]().then((result) => { if (!cancelled) setOptions((result[{ client: 'clients', site: 'sites', group: 'groups', agent: 'devices' }[scope]] || []).map((item) => ({ value: item.id, label: item.name || item.hostname }))); }).catch((e) => { if (!cancelled) setError(e.message); });
-    }
-    return () => { cancelled = true; };
-  }, [scope]);
   const save = async () => {
     setBusy(true);
-    try { await api.setScriptVariableValue(variable.id, { scope_type: scope, scope_id: scope === 'global' ? '' : scopeTarget, value }); setValue(''); onClose(); }
+    try { await api.setScriptVariableValue(variable.id, { ...scopeOf(scope), value }); setValue(''); onClose(); }
     catch (e) { toast.error(t('common.failed'), e.message); } finally { setBusy(false); }
   };
   return <Modal open onClose={onClose} width="max-w-lg"><div role="dialog" aria-label={t('vars.value')} className="p-5 space-y-4">
     <code>{variable.name}</code>
-    <Field label={t('vars.scope')}><Select aria-label={t('vars.scope')} value={scope} onChange={(e) => { setScope(e.target.value); setScopeTarget(''); }} disabled={!!existing}><option value="global">{t('vars.global')}</option>{['client', 'site', 'group', 'agent'].map((key) => <option key={key} value={key}>{t('sup.scope.' + key)}</option>)}</Select></Field>
-    {scope !== 'global' && <Field label={t('vars.target')}><Combobox value={scopeTarget} onChange={setScopeTarget} options={options} disabled={!!existing} placeholder={t('vars.target')} /></Field>}
-    {error && <div role="alert" className="text-bad text-[12px]">{error}</div>}
+    <Field group label={t('vars.scope')}>
+      {existing ? <div className="text-[13px]">{existing.scope_type === 'global' ? t('vars.global') : <ScopePlace org={org} type={existing.scope_type} id={existing.scope_id} />}</div>
+        : <ScopeTree org={org} label={t('vars.scope')} single everyone={t('vars.global')} selected={[scope]} onChange={([key]) => setScope(key)} />}</Field>
     <Field label={t('vars.value')} hint={variable.secret ? t('vars.secretHint') : undefined}><Input aria-label={t('vars.value')} type={variable.secret ? 'password' : 'text'} value={value} onChange={(e) => setValue(e.target.value)} autoComplete="new-password" /></Field>
-    <div className="flex justify-end gap-2"><Button onClick={onClose}>{t('action.cancel')}</Button><Button variant="primary" loading={busy} disabled={!value || (scope !== 'global' && !scopeTarget)} onClick={save}>{t('action.save')}</Button></div>
+    <div className="flex justify-end gap-2"><Button onClick={onClose}>{t('action.cancel')}</Button><Button variant="primary" loading={busy} disabled={!value} onClick={save}>{t('action.save')}</Button></div>
   </div></Modal>;
 }
 
@@ -427,7 +408,7 @@ function RunOnDevice({ script, devMap, onClose, onDone }) {
   const [busy, setBusy] = useState(false);
   const declared = script.params || [];
   const [values, setValues] = useState(() => Object.fromEntries(declared.map((p) => [p.name, p.kind === 'enum' ? (p.values || [])[0] || '' : ''])));
-  const devices = Object.values(devMap);
+  const org = useScopeOrg(devMap);
   const missing = declared.some((p) => !values[p.name]);
   const run = async () => {
     setBusy(true);
@@ -443,11 +424,12 @@ function RunOnDevice({ script, devMap, onClose, onDone }) {
     catch (e) { toast.error(t('common.failed'), e.message); } finally { setBusy(false); }
   };
   return (
-    <Modal open onClose={onClose} width="max-w-md">
+    <Modal open onClose={onClose} width="max-w-lg">
       <div className="p-5">
         <div className="text-[15px] font-semibold text-ink mb-1">{t('script.runTitle', { name: script.name })}</div>
         <div className="text-[12.5px] text-muted mb-4">{t('script.runHint')}</div>
-        <Field label={t('script.targetDevice')}><Select value={dev} onChange={(e) => setDev(e.target.value)}><option value="">{t('script.chooseDevice')}</option>{devices.map((d) => <option key={d.id} value={d.id}>{t('script.deviceOption', { host: d.hostname, status: statusLabel(d.status) })}</option>)}</Select></Field>
+        <Field group label={t('script.targetDevice')}>
+          <ScopeTree org={org} label={t('script.targetDevice')} single pickable={(node) => node.type === 'agent'} selected={dev ? [scopeKey('agent', dev)] : []} onChange={([key]) => setDev(scopeOf(key).scope_id)} /></Field>
         {declared.map((p) => (
           <Field key={p.name} label={p.name} hint={p.description || undefined} className="mt-3">
             {p.kind === 'enum'
@@ -647,7 +629,7 @@ function PolicyOffBadge() {
 // approves. The review is sealed with a fingerprint; if the policy changed
 // after it was read (an assistant proposed one more task, a colleague edited a
 // script), the server refuses and the review reloads for a second reading.
-function PolicyActivation({ policy, scopeName, devMap, sites, onClose, onActivated }) {
+function PolicyActivation({ policy, org, onClose, onActivated }) {
   const toast = useToast();
   const [review, setReview] = useState(null);
   const [error, setError] = useState('');
@@ -681,12 +663,12 @@ function PolicyActivation({ policy, scopeName, devMap, sites, onClose, onActivat
         <>
           <ReviewSection title={t('pol.reviewScopes')}>
             {scopes.length
-              ? <ul className="space-y-1">{scopes.map((a) => <li key={a.id} className="text-[12.5px] text-ink flex flex-wrap items-center gap-1.5"><span className="text-faint">{tEnum('pol.scope', a.scope_type)}</span> · {scopeName(a) || a.scope_id}<TargetChips os={a.os} role={a.role} /></li>)}</ul>
+              ? <ul className="space-y-1">{scopes.map((a) => <li key={a.id} className="text-[12.5px] text-ink flex flex-wrap items-center gap-1.5"><span className="text-faint">{tEnum('pol.scope', a.scope_type)}</span> · <ScopePlace org={org} type={a.scope_type} id={a.scope_id} /><TargetChips os={a.os} role={a.role} /></li>)}</ul>
               : <p className="text-[12.5px] text-warn">{t('pol.reviewNoScopes')}</p>}
           </ReviewSection>
           {(review.exclusions || []).length > 0 && (
             <ReviewSection title={t('pol.reviewExclusions')}>
-              <ul className="space-y-1">{review.exclusions.map((e) => <li key={e.scope_type + e.scope_id} className="text-[12.5px] flex"><ExceptionLabel exception={e} name={scopeName(e)} devMap={devMap} sites={sites} /></li>)}</ul>
+              <ul className="space-y-1">{review.exclusions.map((e) => <li key={e.scope_type + e.scope_id} className="text-[12.5px] flex"><ExceptionLabel exception={e} org={org} /></li>)}</ul>
             </ReviewSection>
           )}
           <ReviewSection title={t('pol.reviewTasks')}>
@@ -745,15 +727,11 @@ function PolicyDetail({ policy, onClose, onSaved }) {
   const checksQ = useQuery([policy.id, 'pcd'], () => can('checks.view') ? api.listChecks({ policy_id: policy.id }) : Promise.resolve({ checks: [] }), { invalidateOn: ['checks'] });
   const tasksQ = useQuery([policy.id, 'ptd'], () => can('tasks.view') ? api.listTasks({ policy_id: policy.id }) : Promise.resolve({ tasks: [] }), { invalidateOn: ['tasks'] });
   const asgQ = useQuery([policy.id, 'pad'], () => api.listAssignments(policy.id), { invalidateOn: ['policies'] });
-  const clientsQ = useQuery(['cl-pol'], () => can('clients.view') ? api.listClients() : Promise.resolve({ clients: [] }), { invalidateOn: ['org'] });
-  const sitesQ = useQuery(['st-pol'], () => can('clients.view') ? api.listSites() : Promise.resolve({ sites: [] }), { invalidateOn: ['org'] });
-  const groupsQ = useQuery(['gr-pol'], () => can('clients.view') ? api.listGroups() : Promise.resolve({ groups: [] }), { invalidateOn: ['groups', 'org'] });
   const devMap = useDeviceMap();
-  const [addScope, setAddScope] = useState('');
+  const org = useScopeOrg(devMap);
   // Narrow the next assignment to one OS and/or role (empty = any).
   const [addOs, setAddOs] = useState('');
   const [addRole, setAddRole] = useState('');
-  const [addExcluded, setAddExcluded] = useState('');
   const exclQ = useQuery([policy.id, 'pex'], () => api.listPolicyExclusions(policy.id), { invalidateOn: ['policies'] });
   const exclusions = exclQ.data?.exclusions || [];
   // Editing a policy's checks and tasks in place. The editors come from
@@ -801,43 +779,8 @@ function PolicyDetail({ policy, onClose, onSaved }) {
   };
 
   const checks = checksQ.data?.checks || [], tasks = tasksQ.data?.tasks || [], asg = asgQ.data?.assignments || [];
-  const clients = clientsQ.data?.clients || [], sites = sitesQ.data?.sites || [], groups = groupsQ.data?.groups || [];
-  // Two sites may each have a department of the same name, so a department is
-  // shown with its site.
-  const groupLabel = (g) => departmentLabel(g, sites);
-  const scopeName = (a) => {
-    if (a.scope_type === 'global') return t('pol.globalName');
-    if (a.scope_type === 'agent') return devMap[a.scope_id]?.hostname;
-    if (a.scope_type === 'group') { const g = groups.find((x) => x.id === a.scope_id); return g && groupLabel(g); }
-    if (a.scope_type === 'site') return sites.find((s) => s.id === a.scope_id)?.name;
-    return clients.find((c) => c.id === a.scope_id)?.name;
-  };
-
-  // What an assignment or an exception can name. Only an assignment can also be
-  // every device, and what is already left out is not offered again.
-  const scopeOptions = [
-    ...clients.map((c) => ({ value: 'client:' + c.id, label: t('pol.clientAllSites', { name: c.name }), group: t('pol.group.clients') })),
-    ...sites.map((s) => ({ value: 'site:' + s.id, label: s.name, group: t('pol.group.sites') })),
-    ...groups.map((g) => ({ value: 'group:' + g.id, label: groupLabel(g), group: t('pol.group.groups') })),
-    ...Object.values(devMap).map((d) => ({ value: 'agent:' + d.id, label: d.hostname, group: t('pol.group.agents') })),
-  ];
-  const leftOut = new Set(exclusions.map((e) => e.scope_type + ':' + e.scope_id));
-
-  const addAssignment = async () => {
-    if (!addScope) return;
-    const [type, id] = addScope.split(':');
-    try {
-      await api.createAssignment(policy.id, { scope_type: type, scope_id: id || '', os: addOs, role: addRole });
-      setAddScope(''); setAddOs(''); setAddRole('');
-      toast.success(t('pol.assignedToast'), t('pol.assignedToastMsg'));
-    } catch (e) { toast.error(t('common.failed'), e.message); }
-  };
-  const exclude = async () => {
-    if (!addExcluded) return;
-    const [scope_type, scope_id] = addExcluded.split(':');
-    try { await api.addPolicyExclusion(policy.id, { scope_type, scope_id }); setAddExcluded(''); toast.info(t('pol.excluded')); }
-    catch (e) { toast.error(t('common.failed'), e.message); }
-  };
+  // The places that already have this policy with the OS and role chosen.
+  const assigned = asg.filter((a) => (a.os || '') === addOs && (a.role || '') === addRole).map((a) => scopeKey(a.scope_type, a.scope_id));
   const include = async (scope) => {
     try { await api.removePolicyExclusion(policy.id, scope); toast.info(t('pol.included')); }
     catch (e) { toast.error(t('common.failed'), e.message); }
@@ -918,21 +861,16 @@ function PolicyDetail({ policy, onClose, onSaved }) {
           <div className="space-y-4">
             <div className="flex items-start gap-2.5 rounded-xl border border-brand/25 bg-brandsoft px-3.5 py-3"><Icon name="info" size={16} className="text-brandhi mt-0.5 shrink-0" /><div className="text-[12.5px] text-ink leading-relaxed">{t('pol.assignInfo')}</div></div>
             {can('policies.manage') && (
-              <div className="flex flex-wrap items-center gap-2">
-                <Combobox value={addScope} onChange={setAddScope} className="flex-1 min-w-[220px]" placeholder={t('pol.addAssignment')}
-                  options={[
-                    { value: 'global:', label: t('pol.globalOption'), group: t('pol.group.global') },
-                    ...scopeOptions,
-                  ]} />
+              <ScopeAdder org={org} label={t('pol.addAssignment')} action={t('pol.assign')} everyone={t('pol.globalOption')} taken={assigned}
+                onAdd={(scope) => api.createAssignment(policy.id, { ...scope, os: addOs, role: addRole })} onDone={() => toast.success(t('pol.assignedToast'), t('pol.assignedToastMsg'))}>
                 <TargetSelects os={addOs} role={addRole} onOs={setAddOs} onRole={setAddRole} />
-                <Button variant="primary" icon="plus" onClick={addAssignment} disabled={!addScope}>{t('pol.assign')}</Button>
-              </div>
+              </ScopeAdder>
             )}
             <div className="space-y-2">
               {asg.map((a) => (
                 <div key={a.id} className="flex items-center gap-3 rounded-xl border border-line bg-card px-3.5 py-2.5">
                   <ScopeBadge type={a.scope_type} />
-                  <span className="flex-1 text-[13px] text-ink flex flex-wrap items-center gap-2">{scopeName(a) || a.scope_id}<TargetChips os={a.os} role={a.role} /></span>
+                  <span className="flex-1 text-[13px] text-ink flex flex-wrap items-center gap-2"><ScopePlace org={org} type={a.scope_type} id={a.scope_id} /><TargetChips os={a.os} role={a.role} /></span>
                   {can('policies.manage') && <button onClick={() => removeAssignment(a.id)} aria-label={t('action.delete')} className="text-faint hover:text-bad p-1"><Icon name="trash" size={15} /></button>}
                 </div>
               ))}
@@ -944,16 +882,13 @@ function PolicyDetail({ policy, onClose, onSaved }) {
           <div className="space-y-4">
             <div className="flex items-start gap-2.5 rounded-xl border border-brand/25 bg-brandsoft px-3.5 py-3"><Icon name="info" size={16} className="text-brandhi mt-0.5 shrink-0" /><div className="text-[12.5px] text-ink leading-relaxed">{t('pol.exclusionsInfo')}</div></div>
             {can('policies.manage') && (
-              <div className="flex items-center gap-2">
-                <Combobox value={addExcluded} onChange={setAddExcluded} className="flex-1" placeholder={t('pol.addExclusion')}
-                  options={scopeOptions.filter((o) => !leftOut.has(o.value))} />
-                <Button variant="secondary" icon="close" onClick={exclude} disabled={!addExcluded}>{t('pol.exclude')}</Button>
-              </div>
+              <ScopeAdder org={org} label={t('pol.addExclusion')} action={t('pol.exclude')} icon="close" taken={exclusions.map((e) => scopeKey(e.scope_type, e.scope_id))} takenCovers
+                onAdd={(scope) => api.addPolicyExclusion(policy.id, scope)} onDone={() => toast.info(t('pol.excluded'))} />
             )}
             <div className="space-y-2">
               {exclusions.map((e) => (
                 <div key={e.scope_type + e.scope_id} className="flex items-center gap-3 rounded-xl border border-line bg-card px-3.5 py-2.5 text-[13px]">
-                  <ExceptionLabel exception={e} name={scopeName(e)} devMap={devMap} sites={sites} />
+                  <ExceptionLabel exception={e} org={org} />
                   {can('policies.manage') && <button onClick={() => include(e)} aria-label={t('pol.includeBack')} className="text-faint hover:text-ink p-1"><Icon name="close" size={15} /></button>}
                 </div>
               ))}
@@ -970,7 +905,7 @@ function PolicyDetail({ policy, onClose, onSaved }) {
       <ConfirmDialog open={confirmDel} onClose={() => setConfirmDel(false)} onConfirm={del} danger title={t('pol.deleteTitle')} body={t('pol.deleteBody', { name: policy.name })} confirmLabel={t('pol.delete')} />
       <ConfirmDialog open={confirmOff} onClose={() => setConfirmOff(false)} onConfirm={deactivate} danger
         title={t('pol.deactivateTitle', { name: policy.name })} body={t('pol.deactivateBody')} confirmLabel={t('pol.deactivate')} />
-      {activating && <PolicyActivation policy={policy} scopeName={scopeName} devMap={devMap} sites={sites} onClose={() => setActivating(false)} onActivated={(p) => onSaved?.(p)} />}
+      {activating && <PolicyActivation policy={policy} org={org} onClose={() => setActivating(false)} onActivated={(p) => onSaved?.(p)} />}
       <ReviewModal open={!!reviewTask} onClose={() => setReviewTask(null)} busy={reviewBusy}
         title={reviewTask && t('review.taskTitle', { name: reviewTask.name })} intro={t('review.taskIntro')} confirmLabel={t('review.approve')}
         onConfirm={async () => { setReviewBusy(true); try { await toggleTask(reviewTask); setReviewTask(null); } finally { setReviewBusy(false); } }}>
@@ -1114,8 +1049,7 @@ function RemoteApprovalProposalsPanel() {
     if (p.scope_type === 'agent') {
       return window.DeviceBulk ? window.DeviceBulk.countLabel((p.agent_ids || []).length) : String((p.agent_ids || []).length);
     }
-    const kind = t('approval.scope.' + p.scope_type);
-    return kind + ': ' + (p.target_name || p.target_id || '');
+    return <>{t('approval.scope.' + p.scope_type)}: <ScopeName type={p.scope_type} id={p.target_id} name={p.target_name} /></>;
   };
   return (
     <Card className="mb-4 border-warn/40" data-remote-approval-proposals="">
@@ -1153,7 +1087,7 @@ function RemoteApprovalProposalReview({ proposal, onClose, canDecide }) {
   const weakens = !effectiveProposed;
   const targetTitle = proposal.scope_type === 'agent'
     ? (window.DeviceBulk ? window.DeviceBulk.countLabel((proposal.agent_ids || []).length) : String((proposal.agent_ids || []).length))
-    : (t('approval.scope.' + proposal.scope_type) + ': ' + (proposal.target_name || proposal.target_id || ''));
+    : <>{t('approval.scope.' + proposal.scope_type)}: <ScopeName type={proposal.scope_type} id={proposal.target_id} name={proposal.target_name} /></>;
   const agentRows = proposal.agents && proposal.agents.length
     ? proposal.agents
     : (proposal.agent_ids || []).map((id, i) => ({
@@ -2848,7 +2782,7 @@ function UsersPanel({ canAdmin }) {
             <Field label={t('users.col.role')}><Select value={newRole} onChange={(e) => { setNewRole(e.target.value); clearCreateError(); }}>{roles.map((r) => <option key={r.key} value={r.key}>{roleLabel(r)}</option>)}</Select></Field>
             {newRole === 'admin'
               ? <div className="text-[11.5px] text-muted flex items-center gap-1.5"><Icon name="info" size={13} className="shrink-0" />{t('users.adminsFull')}</div>
-              : <Field label={t('users.accessScope')}><ScopePicker scopes={scopes} setScopes={setScopes} mode={scopeMode} setMode={setScopeMode} /></Field>}
+              : <Field group label={t('users.accessScope')}><ScopePicker scopes={scopes} setScopes={setScopes} mode={scopeMode} setMode={setScopeMode} /></Field>}
           </div>
           <div className="flex justify-end gap-2 mt-5"><Button variant="ghost" onClick={reset} disabled={createBusy}>{t('action.cancel')}</Button><Button variant="primary" loading={createBusy} onClick={create}
             disabled={createBusy || !!usernameErr || !!pwErr || !!emailErr || (newRole !== 'admin' && scopeIncomplete(scopeMode, scopes))}
@@ -3040,182 +2974,23 @@ function RoleEditor({ role, roles, permissions, onClose }) {
   );
 }
 
-// ScopePicker builds a user's access scope as a lazy-loaded, searchable tree
-// (Company -> Site -> Department -> Machine). Scales to thousands of machines:
-// sites load when a company is expanded, machines when a site is expanded.
-// Empty = full access. Machines without a department stay directly under the
-// site. scopes is [{scope_type, scope_id}]; selection keys are "type:id".
+// ScopePicker builds a user's access scope in the tree of clients, sites,
+// departments and devices. Empty = full access. scopes is [{scope_type,
+// scope_id}].
 // mode/setMode are owned by the caller: "Restricted to…" with nothing selected
 // is indistinguishable from full access in the payload (both send []), so the
 // caller has to see the mode to refuse that save rather than silently widening
 // the user's access. See the callers' scopeIncomplete.
 function ScopePicker({ scopes, setScopes, mode, setMode }) {
-  const [clients, setClients] = useState(null);
-  const [sitesBy, setSitesBy] = useState({});   // clientId -> [sites]
-  const [devsBy, setDevsBy] = useState({});      // siteId -> [devices]
-  const [groups, setGroups] = useState(null);    // departments across all sites
-  const [expC, setExpC] = useState({});          // expanded clients
-  const [expS, setExpS] = useState({});          // expanded sites
-  const [q, setQ] = useState('');
-  const [allSites, setAllSites] = useState(null); // every site (for search + parent lookup)
-  const [found, setFound] = useState([]);          // device search results
-  // Mode is independent of the selection so "Restricted" works before any node is
-  // picked; the caller refuses to save that state rather than reading it as full
-  // access.
+  const org = useScopeOrg();
   const restricted = mode === 'restricted';
-  const searching = q.trim().length > 0;
-  const scopeKey = scopes.map((s) => s.scope_type + ':' + s.scope_id).sort().join('|');
-  const sel = new Set(scopes.map((s) => s.scope_type + ':' + s.scope_id));
-
-  const loadClients = async () => { try { const r = await api.listClients(); setClients(r.clients || []); return r.clients || []; } catch (e) { setClients([]); return []; } };
-  const loadGroups = async () => { try { const r = await api.listGroups(); setGroups(r.groups || []); return r.groups || []; } catch (e) { setGroups([]); return []; } };
-  const loadSites = async (cid) => { if (sitesBy[cid]) return sitesBy[cid]; try { const r = await api.listSites(cid); const sites = r.sites || []; setSitesBy((m) => ({ ...m, [cid]: sites })); return sites; } catch (e) { return []; } };
-  const loadDevs = async (sid) => { if (devsBy[sid]) return devsBy[sid]; try { const r = await api.listDevices({ site_id: sid }); const devs = r.devices || []; setDevsBy((m) => ({ ...m, [sid]: devs })); return devs; } catch (e) { return []; } };
-
-  useEffect(() => { if (restricted) { if (clients === null) loadClients(); if (groups === null) loadGroups(); } }, [mode]);
-
-  // When editing an existing user, expand the tree down to the saved scopes so
-  // the admin immediately sees the selected company/site/department/device.
-  useEffect(() => {
-    if (!restricted || !scopeKey) return;
-    let cancelled = false;
-    (async () => {
-      const [cr, sr, gr, dr] = await Promise.all([api.listClients(), api.listSites(), api.listGroups(), api.listDevices()]);
-      if (cancelled) return;
-      const cs = cr.clients || [], ss = sr.sites || [], gs = gr.groups || [], ds = dr.devices || [];
-      const siteByID = {}; ss.forEach((s) => { siteByID[s.id] = s; });
-      const groupByID = {}; gs.forEach((g) => { groupByID[g.id] = g; });
-      const devByID = {}; ds.forEach((d) => { devByID[d.id] = d; });
-      const nextC = {}, nextS = {};
-      const includeSite = (sid) => { const st = siteByID[sid]; if (!st) return; nextC[st.client_id] = true; nextS[st.id] = true; };
-      scopes.forEach((sc) => {
-        if (sc.scope_type === 'client') nextC[sc.scope_id] = true;
-        if (sc.scope_type === 'site') includeSite(sc.scope_id);
-        if (sc.scope_type === 'group') includeSite(groupByID[sc.scope_id]?.site_id);
-        if (sc.scope_type === 'agent') includeSite(devByID[sc.scope_id]?.site_id);
-      });
-      const nextSitesBy = {}; Object.keys(nextC).forEach((cid) => { nextSitesBy[cid] = ss.filter((s) => s.client_id === cid); });
-      const nextDevsBy = {}; Object.keys(nextS).forEach((sid) => { nextDevsBy[sid] = ds.filter((d) => d.site_id === sid); });
-      setClients(cs); setAllSites(ss); setGroups(gs);
-      setExpC((m) => ({ ...m, ...nextC })); setExpS((m) => ({ ...m, ...nextS }));
-      setSitesBy((m) => ({ ...m, ...nextSitesBy })); setDevsBy((m) => ({ ...m, ...nextDevsBy }));
-    })();
-    return () => { cancelled = true; };
-  }, [restricted, scopeKey]);
-
-  // Search across the whole org (not just loaded/expanded nodes): devices via the
-  // server (?q=), companies/sites/departments client-side. Debounced.
-  useEffect(() => {
-    if (!searching) { setFound([]); return; }
-    if (allSites === null) api.listSites().then((r) => setAllSites(r.sites || [])).catch(() => setAllSites([]));
-    if (groups === null) api.listGroups().then((r) => setGroups(r.groups || [])).catch(() => setGroups([]));
-    const timer = setTimeout(() => { api.listDevices({ q: q.trim() }).then((r) => setFound(r.devices || [])).catch(() => setFound([])); }, 250);
-    return () => clearTimeout(timer);
-  }, [q]);
-
-  const toggle = (type, id) => {
-    const k = type + ':' + id;
-    setScopes(sel.has(k) ? scopes.filter((s) => s.scope_type + ':' + s.scope_id !== k) : [...scopes, { scope_type: type, scope_id: id }]);
-  };
-  const match = (name) => !q || (name || '').toLowerCase().includes(q.toLowerCase());
-  const groupsForSite = (sid) => (groups || []).filter((g) => g.site_id === sid);
-  const deviceCovered = (siteCovered, d) => siteCovered || (d.group_id && sel.has('group:' + d.group_id));
-
-  const Row = ({ depth, icon, name, checked, disabled, onCheck, expandable, expanded, onExpand, hint }) => (
-    <div className={cx('flex items-center gap-1.5 py-1 hover:bg-elevated rounded-sm', `tree-depth-${depth}`)}>
-      {expandable
-        ? <button onClick={onExpand} className="text-faint hover:text-ink w-4"><Icon name={expanded ? 'chevdown' : 'chevright'} size={14} /></button>
-        : <span className="w-4" />}
-      <input type="checkbox" checked={checked} disabled={disabled} onChange={onCheck} className="h-3.5 w-3.5 accent-brand disabled:opacity-50" />
-      <Icon name={icon} size={13} className="text-muted shrink-0" />
-      <span className={cx('text-[12.5px] truncate', disabled ? 'text-faint' : 'text-ink')}>{name}</span>
-      {hint && <span className="text-[10.5px] text-faint">· {hint}</span>}
-    </div>
-  );
-
   return (
     <div className="space-y-2">
       <div className="flex gap-4 text-[12px]">
         <label className="flex items-center gap-1.5 cursor-pointer"><input type="radio" checked={!restricted} onChange={() => { setMode('full'); setScopes([]); }} className="accent-brand" />{t('scope.full')}</label>
-        <label className="flex items-center gap-1.5 cursor-pointer"><input type="radio" checked={restricted} onChange={() => { setMode('restricted'); if (clients === null) loadClients(); if (groups === null) loadGroups(); }} className="accent-brand" />{t('scope.restricted')}</label>
-        {restricted && <span className="ml-auto text-[11px] text-muted tabular">{t('scope.selected', { n: scopes.length })}</span>}
+        <label className="flex items-center gap-1.5 cursor-pointer"><input type="radio" checked={restricted} onChange={() => setMode('restricted')} className="accent-brand" />{t('scope.restricted')}</label>
       </div>
-      {restricted && (
-        <div className="rounded-xl border border-line overflow-hidden">
-          <div className="p-2 border-b border-line"><Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('scope.search')} className="text-[12px] h-8" /></div>
-          <div className="max-h-72 overflow-y-auto p-1">
-            {searching ? (() => {
-              if (allSites === null || clients === null || groups === null) return <div className="p-3 text-center text-faint text-[12px]">{t('scope.searching')}</div>;
-              const m = (n) => (n || '').toLowerCase().includes(q.trim().toLowerCase());
-              const siteObj = {}; allSites.forEach((s) => { siteObj[s.id] = s; });
-              const clientObj = {}; clients.forEach((c) => { clientObj[c.id] = c; });
-              const devBySite = {}; found.forEach((d) => { (devBySite[d.site_id] = devBySite[d.site_id] || []).push(d); });
-              const groupBySite = {}; groups.forEach((g) => { (groupBySite[g.site_id] = groupBySite[g.site_id] || []).push(g); });
-              const siteIds = new Set([...Object.keys(devBySite), ...allSites.filter((s) => m(s.name)).map((s) => s.id), ...groups.filter((g) => m(g.name)).map((g) => g.site_id)]);
-              const clientIds = new Set(clients.filter((c) => m(c.name)).map((c) => c.id));
-              siteIds.forEach((sid) => { const s = siteObj[sid]; if (s) clientIds.add(s.client_id); });
-              if (clientIds.size === 0) return <div className="p-3 text-center text-faint text-[12px]">{t('scope.noResults', { q })}</div>;
-              return [...clientIds].map((cid) => {
-                const c = clientObj[cid]; if (!c) return null;
-                const clientCov = sel.has('client:' + cid);
-                const sitesUnder = [...siteIds].map((id) => siteObj[id]).filter((s) => s && s.client_id === cid);
-                return (
-                  <div key={cid}>
-                    <Row depth={0} icon="building" name={c.name} checked={clientCov} onCheck={() => toggle('client', cid)} />
-                    {sitesUnder.map((s) => {
-                      const siteCov = clientCov || sel.has('site:' + s.id);
-                      const siteDevices = devBySite[s.id] || [];
-                      const siteGroups = (groupBySite[s.id] || []).filter((g) => m(g.name) || siteDevices.some((d) => d.group_id === g.id));
-                      const ungroupedDevices = siteDevices.filter((d) => !d.group_id || !siteGroups.some((g) => g.id === d.group_id));
-                      return (
-                        <div key={s.id}>
-                          <Row depth={1} icon="pin" name={s.name} checked={siteCov} disabled={clientCov} onCheck={() => toggle('site', s.id)} />
-                          {siteGroups.map((g) => {
-                            const groupDevices = siteDevices.filter((d) => d.group_id === g.id);
-                            return <div key={g.id}><Row depth={2} icon="building" name={g.name} hint={t('org.department')} checked={siteCov || sel.has('group:' + g.id)} disabled={siteCov} onCheck={() => toggle('group', g.id)} />{groupDevices.map((d) => { const cov = deviceCovered(siteCov, d); return <Row key={d.id} depth={3} icon="devices" name={d.hostname} hint={statusLabel(d.status)} checked={cov || sel.has('agent:' + d.id)} disabled={cov} onCheck={() => toggle('agent', d.id)} />; })}</div>;
-                          })}
-                          {ungroupedDevices.map((d) => { const cov = deviceCovered(siteCov, d); return <Row key={d.id} depth={2} icon="devices" name={d.hostname} hint={statusLabel(d.status || '') + ' · ' + t('scope.noDepartment')} checked={cov || sel.has('agent:' + d.id)} disabled={cov} onCheck={() => toggle('agent', d.id)} />; })}
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              });
-            })() : <>
-            {clients === null && <div className="p-3 text-center text-faint text-[12px]">{t('common.loading')}</div>}
-            {clients && clients.length === 0 && <div className="p-3 text-center text-faint text-[12px]">{t('scope.noCompanies')}</div>}
-            {(clients || []).filter((c) => match(c.name) || expC[c.id]).map((c) => (
-              <div key={c.id}>
-                <Row depth={0} icon="building" name={c.name} checked={sel.has('client:' + c.id)} onCheck={() => toggle('client', c.id)}
-                  expandable expanded={!!expC[c.id]} onExpand={() => { setExpC((m) => ({ ...m, [c.id]: !m[c.id] })); loadSites(c.id); }} />
-                {expC[c.id] && (sitesBy[c.id] || []).filter((st) => match(st.name)).map((st) => {
-                  const siteCovered = sel.has('client:' + c.id) || sel.has('site:' + st.id);
-                  const siteDevices = (devsBy[st.id] || []).filter((d) => match(d.hostname));
-                  const siteGroups = groupsForSite(st.id).filter((g) => match(g.name) || siteDevices.some((d) => d.group_id === g.id));
-                  const ungroupedDevices = siteDevices.filter((d) => !d.group_id || !siteGroups.some((g) => g.id === d.group_id));
-                  return (
-                    <div key={st.id}>
-                      <Row depth={1} icon="pin" name={st.name} checked={siteCovered} disabled={sel.has('client:' + c.id)} onCheck={() => toggle('site', st.id)}
-                        expandable expanded={!!expS[st.id]} onExpand={() => { setExpS((m) => ({ ...m, [st.id]: !m[st.id] })); loadDevs(st.id); }} />
-                      {expS[st.id] && siteGroups.map((g) => {
-                        const groupDevices = siteDevices.filter((d) => d.group_id === g.id);
-                        return <div key={g.id}><Row depth={2} icon="building" name={g.name} hint={t('org.department')} checked={siteCovered || sel.has('group:' + g.id)} disabled={siteCovered} onCheck={() => toggle('group', g.id)} />{groupDevices.map((d) => { const covered = deviceCovered(siteCovered, d); return <Row key={d.id} depth={3} icon="devices" name={d.hostname} hint={statusLabel(d.status)} checked={covered || sel.has('agent:' + d.id)} disabled={covered} onCheck={() => toggle('agent', d.id)} />; })}</div>;
-                      })}
-                      {expS[st.id] && ungroupedDevices.map((d) => {
-                        const covered = deviceCovered(siteCovered, d);
-                        return <Row key={d.id} depth={2} icon="devices" name={d.hostname} hint={statusLabel(d.status || '') + ' · ' + t('scope.noDepartment')} checked={covered || sel.has('agent:' + d.id)} disabled={covered} onCheck={() => toggle('agent', d.id)} />;
-                      })}
-                      {expS[st.id] && siteGroups.length === 0 && siteDevices.length === 0 && <div className="tree-empty-depth-2 text-[11px] text-faint py-1">{t('scope.nothingUnder')}</div>}
-                    </div>
-                  );
-                })}
-                {expC[c.id] && (sitesBy[c.id] || []).length === 0 && <div className="tree-empty-depth-1 text-[11px] text-faint py-1">{t('scope.noSites')}</div>}
-              </div>
-            ))}
-            </>}
-          </div>
-        </div>
-      )}
+      {restricted && <ScopeTree org={org} label={t('users.accessScope')} selected={scopes.map((s) => scopeKey(s.scope_type, s.scope_id))} onChange={(keys) => setScopes(keys.map(scopeOf))} />}
       {restricted && scopes.length === 0
         ? <div className="text-[11.5px] text-bad flex items-start gap-1.5"><Icon name="alert" size={14} className="mt-0.5 shrink-0" /><span>{t('scope.mustSelect')}</span></div>
         : <div className="text-[11.5px] text-muted">{t('scope.union')}</div>}

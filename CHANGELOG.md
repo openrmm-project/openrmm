@@ -106,6 +106,20 @@ tag.
 
 ### Changed
 
+- **Clients, sites, departments and devices are chosen in a tree everywhere.**
+  Most screens listed them one below the other, so two sites called "Main
+  office" looked the same. They now use the tree of a user's access scope, with
+  a search, and lists show each place with its client and site ("Acme ▸ Main
+  office"). It covers policy and patch policy assignments and exceptions, checks
+  and tasks, alert silences, script variables, **Run on device**, **Deploy to
+  many**, approving and declining patches, and the reviews of proposals.
+  - Several assignments or exceptions can be added at once, and what is already
+    in the list is marked.
+  - **Deploy to many** searches the whole fleet instead of filtering by company,
+    site and department in turn, and a client, site or department can be
+    selected with one click.
+  - Clicking an empty area of **Access scope** on a user no longer switches it to
+    full access.
 - **The console image is built on nginx 1.30.9 (Alpine 3.24).** Its previous
   base, `nginx:1.29-alpine`, is no longer rebuilt upstream; 1.30 is the
   current stable line. Builds from source (`deploy/docker-compose.prod.yml`),

@@ -3,16 +3,16 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 import { transformSync } from 'esbuild';
+import { scopeGlobals } from './scope-tree-helpers.mjs';
 
 // Patches ▸ Policies ▸ Assigned to / exceptions: a fleet can have hundreds of
-// clients, sites and devices, so both pickers are searchable (Combobox), the
-// assignment picker offers every scope the API accepts for a patch policy
-// (every device, client, site, device), and a device assignment reads by name.
+// clients, sites and devices, some of the same name, so both are chosen in the
+// tree. The assignment tree offers every scope the API accepts for a patch policy
+// (every device, client, site, device), and each row reads with its client and site.
 // An exception can be a client, a site, a department or a device.
 const src = await readFile(new URL('../src/screens-patches.jsx', import.meta.url), 'utf8');
 const rmm = await readFile(new URL('../src/screens-rmm.jsx', import.meta.url), 'utf8');
 const code = rmm.slice(rmm.indexOf('function ScopeBadge('), rmm.indexOf('// TaskReview shows'))
-  + src.slice(src.indexOf('function exceptionName('), src.indexOf('// PatchPolicyActivation switches'))
   + src.slice(src.indexOf('function PolicyAssignments('), src.indexOf('window.PatchesScreen = PatchesScreen;'));
 
 function harness({ fail = [] } = {}) {
@@ -25,12 +25,12 @@ function harness({ fail = [] } = {}) {
     'patch-excl': { exclusions: [{ scope_type: 'group', scope_id: 'g1', name: 'Finance' }, { agent_id: 'dev-2', hostname: 'ALPHA-WS', scope_type: 'agent', scope_id: 'dev-2', name: 'ALPHA-WS' }] },
   };
   const sandbox = {
+    ...scopeGlobals({ ...data.clients, ...data.sites, ...data.groups, devices: [{ id: 'dev-1', hostname: 'SMOKE-PC', site_id: 's1', group_id: 'g1' }, { id: 'dev-2', hostname: 'ALPHA-WS' }, { id: 'dev-3', hostname: 'BETA-SRV' }] }),
     React: { createElement(type, props, ...children) { return typeof type === 'function' ? type({ ...props, children }) : { type, props: props || {}, children }; } },
     useState(initial) { const i = cursor++; if (!(i in states)) states[i] = typeof initial === 'function' ? initial() : initial; return [states[i], (v) => { states[i] = typeof v === 'function' ? v(states[i]) : v; }]; },
     useAuth: () => ({ can: () => true }),
     useToast: () => ({ error(...args) { calls.push({ name: 'toast.error', args }); } }),
     useQuery: (key) => ({ data: data[key[0]] }),
-    useDeviceMap: () => ({ 'dev-1': { id: 'dev-1', hostname: 'SMOKE-PC', site_id: 's1', group_id: 'g1' }, 'dev-2': { id: 'dev-2', hostname: 'ALPHA-WS' }, 'dev-3': { id: 'dev-3', hostname: 'BETA-SRV' } }),
     t: (key, vars) => (vars ? key + ' ' + JSON.stringify(vars) : key), tEnum: (ns, v) => ns + '.' + v, tn: (key, n) => key + '=' + n, cx: (...v) => v.filter(Boolean).join(' '),
     window: { dataBus: { emit(name) { emitted.push(name); } } },
     api: Object.fromEntries(['listPatchAssignments', 'listClients', 'listSites', 'listGroups', 'listPatchPolicyExclusions', 'addPatchAssignment', 'addPatchPolicyExclusion', 'removePatchPolicyExclusion', 'deletePatchAssignment']
@@ -47,50 +47,44 @@ function harness({ fail = [] } = {}) {
   return { calls, emitted, render, find: (predicate) => find(tree, predicate), text: () => text(tree) };
 }
 
-test('both patch policy pickers are searchable and offer every scope a patch policy takes', () => {
+const adders = (ui) => ui.find((n) => n.type === 'ScopeAdder').map((n) => n.props);
+
+test('both are chosen in the tree, with every scope a patch policy takes', () => {
   const ui = harness();
-  assert.equal(ui.find((n) => n.type === 'Select').length, 0, 'no plain select is left for scopes or devices');
-  const [scopes, exceptions] = ui.find((n) => n.type === 'Combobox');
-  assert.equal(scopes.props.placeholder, 'patchpol.addAssignment');
-  assert.deepEqual([...scopes.props.options].map((o) => o.value), ['global:', 'client:c1', 'client:c2', 'site:s1', 'agent:dev-1', 'agent:dev-2', 'agent:dev-3']);
-  assert.deepEqual([...new Set([...scopes.props.options].map((o) => o.group))], ['pol.group.global', 'patchpol.clients', 'patchpol.sites', 'pol.group.agents']);
-  assert.ok(!scopes.props.options.some((o) => o.value.startsWith('group:')), 'a patch policy is not assigned to a department');
-  assert.equal(exceptions.props.placeholder, 'pol.addExclusion');
-  assert.deepEqual([...exceptions.props.options].map((o) => o.value), ['client:c1', 'client:c2', 'site:s1', 'group:g2', 'agent:dev-1', 'agent:dev-3'],
-    'every kind can be left out, except every device and what is already left out');
-  assert.deepEqual([...new Set([...exceptions.props.options].map((o) => o.group))], ['patchpol.clients', 'patchpol.sites', 'pol.group.groups', 'pol.group.agents']);
-  assert.equal([...exceptions.props.options].find((o) => o.value === 'group:g2').label, 'pol.groupInSite {"name":"Lab","site":"Main office"}', 'a department is named with its site');
+  assert.equal(ui.find((n) => n.type === 'Select' || n.type === 'Combobox').length, 0, 'no flat list of clients, sites or devices is left');
+  const [assign, exclude] = adders(ui);
+  assert.equal(assign.label, 'patchpol.addAssignment');
+  assert.equal(assign.everyone, 'pol.globalOption');
+  const pickable = (tree) => [...tree.org.index.nodes.values()].filter(tree.pickable || (() => true)).map((n) => n.key);
+  assert.deepEqual(pickable(assign), ['client:c1', 'client:c2', 'site:s1', 'agent:dev-1', 'agent:dev-2', 'agent:dev-3'], 'a patch policy is not assigned to a department');
+  assert.deepEqual([...assign.taken], ['agent:dev-1'], 'the client has it only for Windows servers, so it can get it for every device');
+  assert.equal(assign.takenCovers, undefined, 'a device in an assigned client can still have an assignment of its own');
+  assert.equal(exclude.label, 'pol.addExclusion');
+  assert.equal(exclude.everyone, undefined, 'every device cannot be left out');
+  assert.ok(pickable(exclude).includes('group:g2'));
+  assert.deepEqual([[...exclude.taken], exclude.takenCovers], [['group:g1', 'agent:dev-2'], true], 'what is already left out is locked, with what is in it');
 });
 
-test('each exception shows its kind, its name and how many devices it leaves out', () => {
-  const rows = harness().find((n) => n.type === 'span' && n.props.className?.startsWith('flex-1 min-w-0 flex flex-wrap'));
-  const text = (node) => (typeof node === 'string' ? node : (node?.children || []).flat(Infinity).map(text).join('|'));
-  assert.deepEqual(rows.map(text), ['pol.scope.group|pol.groupInSite {"name":"Finance","site":"Main office"}|bulk.devices=1', 'pol.scope.agent|ALPHA-WS|']);
+test('each row reads with its client and site, and says how many devices an exception leaves out', () => {
+  const ui = harness();
+  const text = (node) => (typeof node === 'string' ? node : (node?.children || []).flat(Infinity).map(text).filter(Boolean).join('|'));
+  const rows = ui.find((n) => n.type === 'span' && n.props.className?.startsWith('flex-1 min-w-0 flex flex-wrap'));
+  assert.deepEqual(rows.map(text), ['pol.scope.group|Acme ▸ Main office ▸ Finance|bulk.devices=1', 'pol.scope.agent|fleetTree.noSite ▸ ALPHA-WS']);
+  assert.match(ui.text(), /Acme ▸ Main office ▸ Finance ▸ SMOKE-PC/, 'the device assignment');
 });
 
-test('a device assignment reads by name and the pickers send what was chosen', async () => {
+test('each place chosen is sent, with the OS and role of an assignment', async () => {
   const ui = harness();
-  assert.match(ui.text(), /SMOKE-PC/, 'the device assignment shows its hostname');
-  assert.doesNotMatch(ui.text(), /agent: dev-1/);
-  let [scopes] = ui.find((n) => n.type === 'Combobox');
-  scopes.props.onChange('agent:dev-3'); ui.render();
-  const add =ui.find((n) => n.type === 'Button' && n.children.flat(Infinity).includes('action.add'))[0];
-  await add.props.onClick();
-  assert.deepEqual(ui.calls.find((c) => c.name === 'addPatchAssignment')?.args, ['pp-1', { scope_type: 'agent', scope_id: 'dev-3', os: '', role: '' }]);
-  ui.render();
-  [scopes] = ui.find((n) => n.type === 'Combobox');
-  scopes.props.onChange('global:'); ui.render();
-  await ui.find((n) => n.type === 'Button' && n.children.flat(Infinity).includes('action.add'))[0].props.onClick();
-  assert.deepEqual(ui.calls.filter((c) => c.name === 'addPatchAssignment').at(-1).args, ['pp-1', { scope_type: 'global', scope_id: '', os: '', role: '' }]);
-  ui.render();
-  for (const chosen of ['agent:dev-3', 'group:g2', 'site:s1', 'client:c2']) {
-    ui.find((n) => n.type === 'Combobox')[1].props.onChange(chosen); ui.render();
-    await ui.find((n) => n.type === 'Button' && n.children.flat(Infinity).includes('pol.exclude'))[0].props.onClick();
-    ui.render();
-  }
-  assert.deepEqual(ui.calls.filter((c) => c.name === 'addPatchPolicyExclusion').map((c) => c.args), [
-    ['pp-1', { scope_type: 'agent', scope_id: 'dev-3' }], ['pp-1', { scope_type: 'group', scope_id: 'g2' }],
-    ['pp-1', { scope_type: 'site', scope_id: 's1' }], ['pp-1', { scope_type: 'client', scope_id: 'c2' }]]);
+  const filters = ui.find((n) => n.type === 'TargetSelects')[0].props;
+  filters.onOs('windows'); filters.onRole('server'); ui.render();
+  assert.deepEqual([...adders(ui)[0].taken], ['client:c1'], 'now the client already has it');
+  await adders(ui)[0].onAdd({ scope_type: 'agent', scope_id: 'dev-3' });
+  assert.deepEqual(ui.calls.find((c) => c.name === 'addPatchAssignment')?.args, ['pp-1', { scope_type: 'agent', scope_id: 'dev-3', os: 'windows', role: 'server' }]);
+  await adders(ui)[1].onAdd({ scope_type: 'group', scope_id: 'g2' });
+  assert.deepEqual(ui.calls.find((c) => c.name === 'addPatchPolicyExclusion')?.args, ['pp-1', { scope_type: 'group', scope_id: 'g2' }]);
+  assert.deepEqual(ui.emitted, [], 'the lists reload once, at the end');
+  adders(ui)[0].onDone(); adders(ui)[1].onDone();
+  assert.deepEqual(ui.emitted, ['patch-assign', 'patch-assign']);
 });
 
 // The rows' own buttons: an exception is put back by its type and id, an

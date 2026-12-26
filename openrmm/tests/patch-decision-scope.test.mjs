@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 import { transformSync } from 'esbuild';
+import { scopeGlobals } from './scope-tree-helpers.mjs';
 
 // Patches > Catalog asks where every approval, retry and decline applies, shows
 // the devices it reaches, and lets an approval leave devices out. Nothing is
@@ -28,6 +29,7 @@ function harness({ patches = [upgrade, fix], decideFleet = true, devices = [], r
     try { return type(props); } finally { current = parent; }
   };
   const sandbox = {
+    ...scopeGlobals(),
     React: { createElement(type, props, ...children) { return typeof type === 'function' ? component(type, { ...props, children }) : { type, props: props || {}, children }; }, Fragment: 'Fragment' },
     useState(initial) { const c = current, i = c.cursor++; if (!(i in c.state)) c.state[i] = typeof initial === 'function' ? initial() : initial; return [c.state[i], (v) => { c.state[i] = typeof v === 'function' ? v(c.state[i]) : v; }]; },
     useAuth: () => ({ can: () => true }),
@@ -54,14 +56,16 @@ function harness({ patches = [upgrade, fix], decideFleet = true, devices = [], r
   const inputs = (type) => within((n) => n.type === 'input' && n.props.type === type);
   const input = (type, value) => { const i = inputs(type).find((n) => n.props.value === value); assert.ok(i, `no ${type} ${value}`); return i; };
   const search = (label) => within((n) => n.type === 'Input' && n.props['aria-label'] === label)[0].props;
+  const tree_ = () => within((n) => n.type === 'ScopeTree')[0].props;
   const region = (prop) => text(within((n) => n.props[prop] !== undefined)[0]);
   return {
     calls, emitted, toasts, render, dialog, text,
     click(id, label) { button(row(id), label).props.onClick(); return render(); },
-    scopes: () => [...inputs('radio').map((n) => n.props.value)],
-    chosen: () => inputs('radio').find((n) => n.props.checked)?.props.value,
-    scopeRow: (value) => text(within((n) => n.type === 'label' && n.props.key === value)[0]).replace(/\s+/g, ' ').trim(),
-    choose(value) { input('radio', value).props.onChange(); render(); },
+    // The keys the tree lets the person choose, and what is chosen.
+    scopes: () => [...(tree_().everyone ? ['global:'] : []), ...[...tree_().org.index.nodes.values()].filter(tree_().pickable).map((n) => n.key)],
+    chosen: () => tree_().selected[0],
+    path: (key) => tree_().org.index.nodes.get(key),
+    choose(key) { assert.ok(this.scopes().includes(key), 'cannot choose ' + key); tree_().onChange([key]); render(); },
     devices: () => [...inputs('checkbox').map((n) => (n.props.checked ? '' : '-') + n.props.value)],
     toggle(id) { input('checkbox', id).props.onChange(); render(); },
     find(label, value) { search(label).onChange({ target: { value } }); render(); },
@@ -85,8 +89,8 @@ test('approving asks where, with nothing chosen beforehand', async () => {
   assert.equal(ui.submit().props.disabled, true);
   await ui.confirm();
   assert.equal(ui.calls.length, 0, 'nothing is sent without a choice');
-  ui.choose(':');
-  assert.equal(ui.chosen(), ':');
+  ui.choose('global:');
+  assert.equal(ui.chosen(), 'global:');
   assert.doesNotMatch(ui.text(ui.dialog()), /upgradeNote|macosNote/);
   assert.deepEqual(ui.devices(), ['d1', 'd2', 'd3']);
   assert.match(ui.text(ui.submit()), /approveFor\{"devices":"3 devices"\}/);
@@ -102,7 +106,7 @@ test('a device can be left out of an approval', async () => {
   const ui = harness({ devices: [device(1), device(2), device(3, other)] });
   ui.render();
   ui.click('p-fix', 'action.approve');
-  ui.choose(':');
+  ui.choose('global:');
   ui.toggle('d2');
   assert.deepEqual(ui.devices(), ['d1', '-d2', 'd3']);
   assert.match(ui.summary(), /leftOut\{"list":"PC-2"\}/);
@@ -116,7 +120,7 @@ test('only the devices of the chosen scope are left out', async () => {
   const ui = harness({ devices: [device(1), device(2), device(3, other)] });
   ui.render();
   ui.click('p-fix', 'action.approve');
-  ui.choose(':');
+  ui.choose('global:');
   ui.toggle('d1');
   ui.toggle('d3');
   ui.choose('client:c1');
@@ -129,7 +133,7 @@ test('an approval keeps at least one device', () => {
   const ui = harness({ devices: [device(1), device(2)] });
   ui.render();
   ui.click('p-fix', 'action.approve');
-  ui.choose(':');
+  ui.choose('global:');
   ui.toggle('d1');
   ui.toggle('d2');
   assert.match(ui.summary(), /patches\.decide\.keepOne/);
@@ -151,10 +155,12 @@ test('a new version of Windows or macOS explains what approving does, and a depa
   win.click('p-up', 'action.approve');
   assert.match(win.text(win.dialog()), /patches\.decide\.upgradeNote/);
   assert.equal(win.chosen(), undefined);
-  assert.deepEqual(win.scopes(), [':', 'client:c1', 'client:c2', 'site:s1', 'site:s2', 'group:g1', 'agent:d1', 'agent:d2', 'agent:d3']);
-  assert.equal(win.scopeRow('client:c1'), 'Acme sup.scope.client 2 devices');
-  assert.equal(win.scopeRow('group:g1'), 'Finance sup.scope.group · Acme · Main 1 devices');
-  assert.equal(win.scopeRow('agent:d1'), 'PC-1 sup.scope.agent · Acme · Main · Finance');
+  assert.deepEqual(win.scopes(), ['global:', 'client:c1', 'client:c2', 'site:s1', 'site:s2', 'group:g1', 'agent:d1', 'agent:d2', 'agent:d3']);
+  // Each place is under its own, with the devices the decision reaches.
+  assert.equal(win.path('client:c1').devices, 2);
+  assert.deepEqual([win.path('group:g1').name, win.path('group:g1').parent.name, win.path('group:g1').parent.parent.name], ['Finance', 'Main', 'Acme']);
+  assert.equal(win.path('agent:d1').parent.key, 'group:g1');
+  assert.deepEqual([win.path('site:s1').name, win.path('site:s2').name, win.path('site:s2').parent.name], ['Main', 'Main', 'Globex'], 'two sites of the same name');
   win.choose('group:g1');
   assert.deepEqual(win.devices(), ['d1']);
   assert.match(win.text(win.dialog()), /patches\.decide\.scope : +pol\.groupInSite\{"name":"Finance","site":"Acme · Main"\}/);
@@ -168,7 +174,7 @@ test('retrying lists the devices where the install failed', async () => {
   ui.render();
   ui.click('p-fix', 'patches.retry');
   assert.match(ui.text(ui.dialog()), /patches\.decide\.retryTitle/);
-  assert.deepEqual(ui.scopes(), [':', 'client:c1', 'site:s1', 'agent:d1'], 'places without a failed install are not offered');
+  assert.deepEqual(ui.scopes(), ['global:', 'client:c1', 'site:s1', 'agent:d1'], 'places without a failed install are not offered');
   assert.equal(ui.chosen(), undefined);
   ui.choose('agent:d1');
   assert.deepEqual(ui.devices(), [], 'one device is not left out of itself');
@@ -211,7 +217,7 @@ test('a decline is offered while every device is installed or installing', async
   const ui = harness({ patches: [running], devices: [device(1, { status: 'installed' }), device(2, { status: 'installing' })] });
   ui.render();
   ui.click('p-up', 'patches.decline');
-  assert.deepEqual(ui.scopes(), [':', 'client:c1', 'site:s1']);
+  assert.deepEqual(ui.scopes(), ['global:', 'client:c1', 'site:s1']);
   ui.choose('client:c1');
   assert.match(ui.list(), /patches\.decide\.nothing/);
   assert.match(ui.summary(), /laterDecline/);
@@ -225,6 +231,7 @@ test('a restricted user chooses within the scopes they may decide for', async ()
   ui.render();
   ui.click('p-fix', 'action.approve');
   assert.deepEqual(ui.scopes(), ['group:g1', 'agent:d1']);
+  assert.equal(ui.path('group:g1').parent.parent.name, 'Acme', 'the client only opens');
   assert.equal(ui.chosen(), undefined);
   ui.choose('group:g1');
   await ui.confirm();
@@ -235,7 +242,7 @@ test('a refused decision stays on screen with the reason', async () => {
   const ui = harness({ devices: [device(1)], refuse: 'scope is outside your access scope' });
   ui.render();
   ui.click('p-fix', 'action.approve');
-  ui.choose(':');
+  ui.choose('global:');
   await ui.confirm();
   assert.match(ui.text(ui.dialog()), /scope is outside your access scope/);
   assert.equal(ui.emitted.length, 0);
@@ -246,7 +253,7 @@ test('a decision is sent once', async () => {
   const ui = harness({ devices: [device(1)], gate: new Promise((resolve) => { open = resolve; }) });
   ui.render();
   ui.click('p-fix', 'action.approve');
-  ui.choose(':');
+  ui.choose('global:');
   const first = ui.confirm();
   ui.render();
   assert.equal(ui.submit().props.disabled, true);
@@ -260,30 +267,24 @@ test('a search never hides what the decision is for', () => {
   const ui = harness({ devices: Array.from({ length: 140 }, (_, i) => device(i + 1)) });
   ui.render();
   ui.click('p-fix', 'action.approve');
-  ui.choose(':');
+  ui.choose('global:');
   assert.equal(ui.devices().length, 100);
-  ui.more(1);
+  ui.more(0);
   assert.equal(ui.devices().length, 140);
   ui.find('nav.devices', 'PC-77');
   assert.deepEqual(ui.devices(), ['d77']);
   assert.match(ui.text(ui.dialog()), /nav\.devices +1 +\/ +140/);
   assert.match(ui.text(ui.submit()), /140 devices/);
 
-  // A device far down the list stays on screen once the search is cleared.
-  ui.find('patches.decide.scope', 'PC-99');
   ui.choose('agent:d99');
-  ui.find('patches.decide.scope', '');
-  assert.equal(ui.scopes()[0], 'agent:d99');
-  assert.equal(ui.chosen(), 'agent:d99');
-  ui.find('patches.decide.scope', 'nothing like this');
-  assert.deepEqual(ui.scopes(), ['agent:d99']);
+  assert.match(ui.text(ui.dialog()), /patches\.decide\.scope : +pol\.groupInSite\{"name":"PC-99","site":"Acme · Main"\}/, 'the footer names it, whatever the tree shows');
 });
 
 test('long lists of names are cut with a count, and equal names say where they are', () => {
   const ui = harness({ devices: Array.from({ length: 12 }, (_, i) => device(i + 1, i > 9 ? { ...other, hostname: 'PC-1' } : {})) });
   ui.render();
   ui.click('p-fix', 'action.approve');
-  ui.choose(':');
+  ui.choose('global:');
   for (const n of [1, 11]) ui.toggle('d' + n);
   assert.match(ui.summary(), /leftOut\{"list":"pol\.groupInSite\{\\"name\\":\\"PC-1\\",\\"site\\":\\"Acme · Main\\"\}, pol\.groupInSite\{\\"name\\":\\"PC-1\\",\\"site\\":\\"Globex · Main\\"\}"\}/);
   for (const n of [2, 3, 4, 5, 6, 7, 8, 9]) ui.toggle('d' + n);
@@ -294,7 +295,7 @@ test('more devices than one approval can leave out', () => {
   const ui = harness({ devices: Array.from({ length: 502 }, (_, i) => device(i + 1, i ? { status: 'excluded', declined: true } : {})) });
   ui.render();
   ui.click('p-fix', 'action.approve');
-  ui.choose(':');
+  ui.choose('global:');
   assert.match(ui.summary(), /tooMany\{"n":500\}/);
   assert.equal(ui.submit().props.disabled, true);
 });

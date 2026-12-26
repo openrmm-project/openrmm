@@ -299,7 +299,7 @@ function DevicesScreen({ navigate, route }) {
         </div>
       </Card>
 
-      <PendingDeviceOperations devices={devices} sites={sites} groups={groups} />
+      <PendingDeviceOperations devices={devices} clients={clients} sites={sites} groups={groups} />
       {window.RemoteApprovalProposalsPanel && <window.RemoteApprovalProposalsPanel />}
 
       {devicesQ.error && devices.length > 0 && (
@@ -375,7 +375,7 @@ function DevicesScreen({ navigate, route }) {
 // PendingDeviceOperations lists the moves and deletions the AI assistant or an
 // MCP client has proposed. Nothing in them has happened: a person reviews each
 // one here, and approving runs it with that person's permissions and scope.
-function PendingDeviceOperations({ devices, sites, groups }) {
+function PendingDeviceOperations({ devices, clients, sites, groups }) {
   const { can } = useAuth();
   // A server without the feature, or a caller without access, simply shows
   // nothing: this panel must never be what breaks the Devices screen.
@@ -384,7 +384,8 @@ function PendingDeviceOperations({ devices, sites, groups }) {
   const pending = window.DeviceBulk.awaiting(opsQ.data?.operations);
   if (!pending.length) return null;
   const names = {
-    site: (id) => sites.find((s) => s.id === id)?.name,
+    // With its client: two clients may each have a site of this name.
+    site: (id) => { const s = sites.find((x) => x.id === id), c = s && clients.find((x) => x.id === s.client_id); return s && (c ? c.name + ' ▸ ' : '') + s.name; },
     group: (id) => groups.find((g) => g.id === id)?.name,
   };
   return (
@@ -483,12 +484,8 @@ function BulkDeployModal({ open, onClose, devices, sites, clients, navigate }) {
   const { can } = useAuth();
   const toast = useToast();
   const groupsQ = useQuery(['groups'], () => can('clients.view') ? api.listGroups() : Promise.resolve({ groups: [] }), {});
-  const groups = groupsQ.data?.groups || [];
-  const [sel, setSel] = useState({});
-  const [q, setQ] = useState('');
-  const [companyF, setCompanyF] = useState('');
-  const [siteF, setSiteF] = useState('');
-  const [deptF, setDeptF] = useState('');
+  const org = useMemo(() => ({ index: scopeIndex({ clients, sites, groups: groupsQ.data?.groups, devices }) }), [clients, sites, groupsQ.data, devices]);
+  const [sel, setSel] = useState([]); // the chosen devices' keys in the tree
   const [shell, setShell] = useState('bash');
   const [script, setScript] = useState('');
   const [desc, setDesc] = useState('');
@@ -511,20 +508,15 @@ function BulkDeployModal({ open, onClose, devices, sites, clients, navigate }) {
     setLibId(id);
     setValues(Object.fromEntries(((s && s.params) || []).map((p) => [p.name, p.kind === 'enum' ? (p.values || [])[0] || '' : ''])));
   };
-  useEffect(() => { if (open) { setSel({}); setQ(''); setCompanyF(''); setSiteF(''); setDeptF(''); setScript(''); setDesc(''); setTimeoutSec(600); setShell('bash'); setSource('text'); setLibId(''); setValues({}); } }, [open]);
+  useEffect(() => { if (open) { setSel([]); setScript(''); setDesc(''); setTimeoutSec(600); setShell('bash'); setSource('text'); setLibId(''); setValues({}); } }, [open]);
 
   const clientOfSite = (sid) => (sites.find((s) => s.id === sid) || {}).client_id;
   const companyOf = (d) => clientOfSite(d.site_id);
-  const ids = Object.keys(sel).filter((k) => sel[k]);
+  // A device that is gone from the list is no longer a target.
+  const ids = sel.filter((key) => org.index.nodes.has(key)).map((key) => scopeOf(key).scope_id);
   const ready = ids.length > 0 && (source === 'library' ? !!lib && !missing : !!script.trim()) && jobTimeoutValid(timeoutSec);
-  const toggle = (id) => setSel((s) => ({ ...s, [id]: !s[id] }));
-  const filtered = devices.filter((d) =>
-    (!q || window.deviceNames(d).some((name) => name.toLowerCase().includes(q.toLowerCase())) || (d.description || '').toLowerCase().includes(q.toLowerCase())) &&
-    (!companyF || companyOf(d) === companyF) &&
-    (!siteF || d.site_id === siteF) &&
-    (!deptF || d.group_id === deptF));
-  const selectAll = () => { const n = { ...sel }; filtered.forEach((d) => { n[d.id] = true; }); setSel(n); };
-  const selCompanies = new Set(devices.filter((d) => sel[d.id]).map((d) => companyOf(d) || '∅')).size;
+  const picked = new Set(ids);
+  const selCompanies = new Set(devices.filter((d) => picked.has(d.id)).map((d) => companyOf(d) || '∅')).size;
 
   const submit = async () => {
     if (!ready) return;
@@ -553,24 +545,8 @@ function BulkDeployModal({ open, onClose, devices, sites, clients, navigate }) {
         </div>
         <div className="grid md:grid-cols-2 gap-4">
           <div className="space-y-2 min-w-0">
-            <div className="flex flex-wrap sm:flex-nowrap gap-1.5">
-              <div className="min-w-0 max-w-full"><Select compact value={companyF} onChange={(e) => { setCompanyF(e.target.value); setSiteF(''); setDeptF(''); }}><option value="">{t('deploy.allCompanies')}</option>{clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></div>
-              <div className="min-w-0 max-w-full"><Select compact value={siteF} onChange={(e) => { setSiteF(e.target.value); setDeptF(''); }}><option value="">{t('deploy.allSites')}</option>{sites.filter((s) => !companyF || s.client_id === companyF).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select></div>
-              <div className="min-w-0 max-w-full"><Select compact value={deptF} onChange={(e) => setDeptF(e.target.value)} disabled={!siteF}><option value="">{siteF ? t('deploy.allDepts') : t('deploy.pickSite')}</option>{groups.filter((g) => g.site_id === siteF).map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</Select></div>
-            </div>
-            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('deploy.filterHost')} className="h-8" />
-            <div className="flex items-center justify-between text-[11.5px] text-faint"><span>{t('deploy.selection', { selected: ids.length, companies: tn('deploy.companies', selCompanies), batches: tn('deploy.batches', selCompanies) })}</span><span className="flex gap-3"><button onClick={selectAll} className="hover:text-ink">{t('action.selectAll')}</button><button onClick={() => setSel({})} className="hover:text-ink">{t('action.clear')}</button></span></div>
-            <div className="rounded-xl border border-line max-h-60 overflow-y-auto scroll-area divide-y divide-line">
-              {filtered.map((d) => (
-                <label key={d.id} className="flex items-center gap-2 px-3 py-2 text-[12.5px] cursor-pointer hover:bg-elevated/40">
-                  <input type="checkbox" checked={!!sel[d.id]} onChange={() => toggle(d.id)} />
-                  <span className={cx('h-1.5 w-1.5 rounded-full', d.status === 'online' ? 'bg-ok' : 'bg-bad')} />
-                  <OsIcon os={d.os} size={13} /><span className="text-ink truncate flex-1">{d.hostname}</span>
-                  {d.status !== 'online' && <span className="text-[10px] text-faint">{t('status.offline')}</span>}
-                </label>
-              ))}
-              {filtered.length === 0 && <div className="px-3 py-6 text-center text-[12px] text-faint">{t('deploy.noDevices')}</div>}
-            </div>
+            <div className="text-[11.5px] text-muted">{t('deploy.selection', { selected: ids.length, companies: tn('deploy.companies', selCompanies), batches: tn('deploy.batches', selCompanies) })}</div>
+            <ScopeTree key={String(open)} org={org} label={t('nav.devices')} cascade everyone={t('pol.globalName')} pickable={(node) => node.type === 'agent'} selected={sel} onChange={setSel} height="h-60 md:h-80" />
           </div>
           <div className="space-y-3 min-w-0">
             {canLibrary && (
@@ -615,9 +591,9 @@ function BulkDeployModal({ open, onClose, devices, sites, clients, navigate }) {
             <JobTimeoutField value={timeoutSec} onChange={setTimeoutSec} />
           </div>
         </div>
-        <div className="flex items-center justify-between gap-3 pt-3 border-t border-line">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-line">
           <div className="text-[11.5px] text-faint flex items-center gap-1.5 max-w-[60%]"><Icon name="shield" size={13} className="shrink-0" />{t('deploy.companyNote')}</div>
-          <div className="flex gap-2">
+          <div className="ms-auto flex gap-2">
             <Button variant="ghost" onClick={onClose}>{t('action.cancel')}</Button>
             <Button variant="primary" icon="flash" loading={busy} disabled={!ready} onClick={submit}>{t('deploy.create', { n: ids.length })}</Button>
           </div>

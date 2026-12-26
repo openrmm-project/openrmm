@@ -278,7 +278,7 @@ patch is declined for that device in the same request, for example because
 software on it does not work with the update yet.
 
 - Nothing is chosen beforehand: whoever approves or declines says where, every
-  time.
+  time, in a tree of clients, sites, departments and devices.
 - The most specific decision wins on a device: its own, then its department,
   site, client and the fleet.
 - A new decision replaces the narrower ones inside its scope. A device whose
@@ -286,7 +286,8 @@ software on it does not work with the update yet.
   client or site again keeps it out until someone selects it.
 - A device that starts reporting the patch later, or joins the scope, takes the
   decision that covers it.
-- A restricted user chooses among the scopes they may decide for.
+- A restricted user chooses among the scopes they may decide for; the places
+  above them in the tree only open.
 
 `GET /api/patches/{id}/devices` is what the dialog reads: the devices that have
 the patch, with the client, site, department and state of each, whether it was

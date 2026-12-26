@@ -295,6 +295,14 @@ software on it does not work with the update yet.
   client or site again keeps it out until someone selects it.
 - A device that starts reporting the patch later, or joins the scope, takes the
   decision that covers it.
+- A device that moves to another site or department leaves the decisions of the
+  old place behind at once. A patch that nobody decided on in the new place is
+  pending again, also when a policy had approved it: a policy that covers the
+  device approves it at the scheduler's next pass. An install that is running or
+  done is not touched. Deleting a department or client changes nothing on its
+  devices: a patch declined there stays declined until someone decides again.
+- An install never includes a patch that is declined for the device, whatever
+  its recorded state says: `ClaimApprovedPatches` checks the decision again.
 - A restricted user chooses among the scopes they may decide for; the places
   above them in the tree only open.
 

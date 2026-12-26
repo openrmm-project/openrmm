@@ -38,54 +38,62 @@ func agentScopeClause(scopeType, scopeID string, n int) (string, []any) {
 	}
 }
 
-// decisionStatusSQL is the agent_patches status the recorded decisions call for
-// on one device ($1 agent id) for one patch ($2 patch id): 'approved' or
-// 'excluded' from the most specific of the device, department, site, client and
-// global decisions, or 'missing' when there is none. A decision is recorded
-// once, but devices keep reporting the patch after it: one that reports it for
-// the first time, or again after an install, has to land in the state the
+// recordedDecisionSQL evaluates expr on "pa", the recorded decision that governs
+// a patch on a device: the most specific of the device, department, site, client
+// and global ones. It is NULL when nobody decided. agentID and patchID are SQL
+// expressions.
+func recordedDecisionSQL(expr, agentID, patchID string) string {
+	return `(
+	SELECT ` + expr + `
+	FROM patch_approvals pa
+	LEFT JOIN agents da ON da.id = ` + agentID + `
+	LEFT JOIN sites ds ON ds.id = da.site_id
+	WHERE pa.patch_id = ` + patchID + ` AND (
+	  pa.scope_type = ''
+	  OR (pa.scope_type = 'agent'  AND lower(pa.scope_id) = da.id::text)
+	  OR (pa.scope_type = 'group'  AND lower(pa.scope_id) = da.group_id::text)
+	  OR (pa.scope_type = 'site'   AND lower(pa.scope_id) = da.site_id::text)
+	  OR (pa.scope_type = 'client' AND lower(pa.scope_id) = ds.client_id::text))
+	ORDER BY CASE pa.scope_type WHEN 'agent' THEN 0 WHEN 'group' THEN 1 WHEN 'site' THEN 2 WHEN 'client' THEN 3 ELSE 4 END
+	LIMIT 1)`
+}
+
+// decisionStatusOf is the agent_patches status the recorded decisions call for:
+// 'approved' or 'excluded', or 'missing' when there is none. A decision is
+// recorded once, but devices keep reporting the patch after it: one that reports
+// it for the first time, or again after an install, has to land in the state the
 // decision set, not back in 'missing' as if nobody had decided.
-const decisionStatusSQL = `COALESCE((
-	SELECT CASE pa.decision WHEN 'decline' THEN 'excluded' ELSE 'approved' END
-	FROM patch_approvals pa
-	LEFT JOIN agents da ON da.id = $1
-	LEFT JOIN sites ds ON ds.id = da.site_id
-	WHERE pa.patch_id = $2 AND (
-	  pa.scope_type = ''
-	  OR (pa.scope_type = 'agent'  AND lower(pa.scope_id) = da.id::text)
-	  OR (pa.scope_type = 'group'  AND lower(pa.scope_id) = da.group_id::text)
-	  OR (pa.scope_type = 'site'   AND lower(pa.scope_id) = da.site_id::text)
-	  OR (pa.scope_type = 'client' AND lower(pa.scope_id) = ds.client_id::text))
-	ORDER BY CASE pa.scope_type WHEN 'agent' THEN 0 WHEN 'group' THEN 1 WHEN 'site' THEN 2 WHEN 'client' THEN 3 ELSE 4 END
-	LIMIT 1), 'missing')`
+func decisionStatusOf(agentID, patchID string) string {
+	return `COALESCE(` + recordedDecisionSQL(`CASE pa.decision WHEN 'decline' THEN 'excluded' ELSE 'approved' END`, agentID, patchID) + `, 'missing')`
+}
 
-// explicitlyApprovedSQL is true when the decision decisionStatusSQL would pick
-// for the agent_patches row "ap" is an approval a person recorded. Automatic
-// approval only sets the row's status and records no decision, so a feature
-// update approved that way is never installed: it must be approved explicitly.
-const explicitlyApprovedSQL = `COALESCE((
-	SELECT pa.decision = 'approve' AND pa.source = 'manual'
-	FROM patch_approvals pa
-	LEFT JOIN agents da ON da.id = ap.agent_id
-	LEFT JOIN sites ds ON ds.id = da.site_id
-	WHERE pa.patch_id = ap.patch_id AND (
-	  pa.scope_type = ''
-	  OR (pa.scope_type = 'agent'  AND lower(pa.scope_id) = da.id::text)
-	  OR (pa.scope_type = 'group'  AND lower(pa.scope_id) = da.group_id::text)
-	  OR (pa.scope_type = 'site'   AND lower(pa.scope_id) = da.site_id::text)
-	  OR (pa.scope_type = 'client' AND lower(pa.scope_id) = ds.client_id::text))
-	ORDER BY CASE pa.scope_type WHEN 'agent' THEN 0 WHEN 'group' THEN 1 WHEN 'site' THEN 2 WHEN 'client' THEN 3 ELSE 4 END
-	LIMIT 1), false)`
+var (
+	// decisionStatusSQL is decisionStatusOf for one device ($1 agent id) and one
+	// patch ($2 patch id).
+	decisionStatusSQL = decisionStatusOf("$1", "$2")
 
-// installableSQL is true for an approved agent_patches row "ap" of patch "p"
-// that may be installed: any patch but a feature update, which needs a
-// person's approval (see explicitlyApprovedSQL).
-const installableSQL = `(p.classification <> '` + models.PatchClassUpgrade + `' OR ` + explicitlyApprovedSQL + `)`
+	// explicitlyApprovedSQL is true when the decision that governs the
+	// agent_patches row "ap" is an approval a person recorded. Automatic approval
+	// only sets the row's status and records no decision, so a feature update
+	// approved that way is never installed: it must be approved explicitly.
+	explicitlyApprovedSQL = `COALESCE(` + recordedDecisionSQL(`pa.decision = 'approve' AND pa.source = 'manual'`, "ap.agent_id", "ap.patch_id") + `, false)`
 
-// automaticFeatureUpdateSQL is true for an agent_patches row "ap" of patch "p"
-// that holds a feature update a policy approved while an older agent still
-// reported it as "other". No person approved it, so it counts as undecided.
-const automaticFeatureUpdateSQL = `(ap.status = 'approved' AND NOT ` + installableSQL + `)`
+	// declinedSQL is true when the decision that governs the agent_patches row
+	// "ap" is a decline. The row's status says so too, except when the decision
+	// came to cover the device after the status was set and the two have not met
+	// yet, as in a move while the device was reporting its patches.
+	declinedSQL = `COALESCE(` + recordedDecisionSQL(`pa.decision = 'decline'`, "ap.agent_id", "ap.patch_id") + `, false)`
+
+	// installableSQL is true for an approved agent_patches row "ap" of patch "p"
+	// that may be installed: any patch that is not declined for the device, but a
+	// feature update only on a person's approval (see explicitlyApprovedSQL).
+	installableSQL = `(CASE WHEN p.classification = '` + models.PatchClassUpgrade + `' THEN ` + explicitlyApprovedSQL + ` ELSE NOT ` + declinedSQL + ` END)`
+
+	// automaticFeatureUpdateSQL is true for an agent_patches row "ap" of patch "p"
+	// that holds a feature update a policy approved while an older agent still
+	// reported it as "other". No person approved it, so it counts as undecided.
+	automaticFeatureUpdateSQL = `(ap.status = 'approved' AND p.classification = '` + models.PatchClassUpgrade + `' AND NOT ` + explicitlyApprovedSQL + `)`
+)
 
 // UpsertPatchReport stores an agent's current set of missing patches: it upserts
 // the catalog, puts each newly reported patch in the state its recorded decision
@@ -204,13 +212,14 @@ func (s *Store) UpsertPatchReport(ctx context.Context, agentID string, rep *prot
 		// Upsert agent_patches without clobbering an approval/exclusion decision.
 		// A patch still reported after an install, and one left 'missing' by a
 		// server from before decisions applied to late reporters, go back to
-		// what the decision says.
+		// what the decision says. So does one still approved where it is declined.
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO agent_patches (agent_id, patch_id, status, available_version, detected_at)
 			VALUES ($1,$2,`+decisionStatusSQL+`,$3, now())
 			ON CONFLICT (agent_id, patch_id) DO UPDATE SET
 			    available_version=CASE WHEN $4 OR agent_patches.available_version='' THEN EXCLUDED.available_version ELSE agent_patches.available_version END,
-                status = CASE WHEN agent_patches.status='missing' OR ($4 AND agent_patches.status IN ('installed','installing')) THEN EXCLUDED.status
+                status = CASE WHEN agent_patches.status='missing' OR ($4 AND agent_patches.status IN ('installed','installing'))
+			                       OR (agent_patches.status='approved' AND EXCLUDED.status='excluded') THEN EXCLUDED.status
 			                  ELSE agent_patches.status END,
 			    detected_at = now(), error=CASE WHEN agent_patches.status='failed' THEN agent_patches.error ELSE '' END
             WHERE NOT $4 OR (
@@ -824,8 +833,8 @@ func (s *Store) ApprovedIdentifiers(ctx context.Context, agentID string) ([]stri
 // ClaimApprovedPatches reserves exactly the approved identifiers and registers
 // the install requests for reboot tracking in the same statement. Windows
 // feature updates come in a request of their own, and only those a person
-// approved: one approved automatically stays where it is. Never send a request
-// with an empty list.
+// approved: one approved automatically stays where it is, and so does a patch
+// declined for the device. Never send a request with an empty list.
 func (s *Store) ClaimApprovedPatches(ctx context.Context, agentID string, identifiers []string) (patches, featureUpdates protocol.PatchInstallMsg, err error) {
 	patches.RequestID = newID()
 	featureUpdates.RequestID, featureUpdates.FeatureUpdates = newID(), true
@@ -1302,7 +1311,8 @@ func (s *Store) AutoApproveForAgent(ctx context.Context, agentID string, p *mode
 		FROM patches pt WHERE pt.id=ap.patch_id AND ap.agent_id=$1 AND ap.status='missing'
 		AND pt.classification = ANY($2) AND pt.first_seen <= $3
 		AND pt.classification <> '`+models.PatchClassUpgrade+`'
-		AND pt.classification <> ALL($4) AND pt.identifier <> ALL($4)`,
+		AND pt.classification <> ALL($4) AND pt.identifier <> ALL($4)
+		AND NOT `+declinedSQL,
 		agentID, p.AutoApprove, cutoff, emptyToArr(p.Exclusions))
 	if err != nil {
 		return 0, err

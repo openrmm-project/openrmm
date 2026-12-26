@@ -313,6 +313,15 @@ class ActionsCacheScopes(unittest.TestCase):
 
 
 class RepositoryWorkflows(unittest.TestCase):
+    def test_release_waits_for_its_images_before_the_approval(self):
+        _, jobs = policy.parse(HERE.parent / 'workflows' / 'release.yml')
+        publish = [line.strip() for _, line in jobs['publish']['head']]
+        self.assertIn('environment: release', publish)
+        needs = next(line for line in publish if line.startswith('needs:'))
+        self.assertIn('container-images', needs)
+        steps = '\n'.join(line for step in jobs['container-images']['steps'] for _, line in step)
+        self.assertIn('release-images.sh', steps)
+
     def test_every_rule_holds(self):
         workflows = HERE.parent / 'workflows'
         found = [problem for path in sorted(workflows.glob('*.yml')) for problem in policy.check(path)]

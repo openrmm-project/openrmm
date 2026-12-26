@@ -259,6 +259,21 @@ class NoCacheOptions(unittest.TestCase):
                 self.assertEqual(len(found), 1, found)
                 self.assertIn('images can set `no-cache` and `no-cache-filters` in the same run', found[0])
 
+    def test_guard_with_a_second_alternative(self):
+        # On a tag the guard is false and the expression takes what follows.
+        for filters in (
+            "${{ !startsWith(github.ref, 'refs/tags/') && matrix.target || matrix.target || '' }}",
+            "${{ !startsWith(github.ref, 'refs/tags/') && 'x' || inputs.stages || '' }}",
+        ):
+            with self.subTest(filters=filters):
+                found = problems(job('images', image_build(**{
+                    'target': '${{ matrix.target }}',
+                    'no-cache': NO_CACHE_ON_TAGS,
+                    'no-cache-filters': filters,
+                })), header=BRANCH_HEADER)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn('in the same run', found[0])
+
     def test_one_option_per_run(self):
         self.assertEqual(self.found(NO_CACHE_ON_TAGS, FILTERS_OFF_TAGS), [])
         self.assertEqual(self.found('false', '${{ matrix.target }}'), [])
@@ -321,6 +336,14 @@ class RepositoryWorkflows(unittest.TestCase):
         self.assertIn('container-images', needs)
         steps = '\n'.join(line for step in jobs['container-images']['steps'] for _, line in step)
         self.assertIn('release-images.sh', steps)
+
+    def test_pins_only_images_that_still_pass(self):
+        # The images can be built again between the approval and the pins.
+        _, jobs = policy.parse(HERE.parent / 'workflows' / 'release.yml')
+        steps = ['\n'.join(line for _, line in step) for step in jobs['compose-pins']['steps']]
+        checked = next(i for i, step in enumerate(steps) if 'release-images.sh' in step)
+        resolved = next(i for i, step in enumerate(steps) if 'id: images' in step)
+        self.assertLess(checked, resolved)
 
     def test_every_rule_holds(self):
         workflows = HERE.parent / 'workflows'

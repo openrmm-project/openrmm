@@ -18,6 +18,8 @@
    decision replaces the narrower ones inside its scope, so a fleet-wide
    approval is not undone by a site's older decline on that site's next scan.
    Approving again moves failed installs back to approved, which retries them.
+   Approving a Windows update, by hand or by a policy, also accepts its licence
+   terms on the device, as in WSUS.
    A Windows feature update is never approved by a policy (see "Windows
    feature updates" below).
 5. Manual or in-window policy installation claims only identifiers currently
@@ -28,9 +30,11 @@
 6. `patch_result` records each outcome and sets `reboot_pending` when needed.
    Every requested identifier gets a result. On Windows a failure says why:
    the install and download `ResultCode` and `HResult` of the update
-   (`wua install: Failed (result 4, hresult 0x80240022); download: ...`), the
+   (`wua install: Failed (result 4, hresult 0x80240022); download: ...`, or
+   `wua download: ...` for one that did not download), the
    stage and `HResult` of an exception (`wua search failed (hresult ...): ...`),
-   or `not offered: ...` when Windows Update no longer returns the update.
+   `not offered: ...` when Windows Update no longer returns the update, or
+   `refused: ...` for a feature update no person approved.
 7. A manual reboot is delayed 60 seconds. It refuses an active native/files/
    terminal session unless `force:true`; automatic policy reboot always waits
    until no such session is active.

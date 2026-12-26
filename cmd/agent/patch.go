@@ -478,6 +478,7 @@ func uniformResult(ids []string, ok bool, reboot bool, errMsg string) ([]protoco
 // update says why, in a stable form the server can read:
 //
 //	wua install: Failed (result 4, hresult 0x80240022); download: Succeeded (result 2, hresult 0x00000000)
+//	wua download: Failed (result 4, hresult 0x80240022)
 //	wua search failed (hresult 0x8024402C): <the exception's message>
 //	not offered: Windows Update did not return this update (...)
 //
@@ -498,6 +499,10 @@ $want = @('__IDS__'.Split(',') | Where-Object { $_ })
 $featureUpdates = __FEATURE_UPDATES__
 $results = @()
 function Hx($h) { '0x{0:X8}' -f [int]$h }
+function Outcome($r) { "$(Rc $r.ResultCode) (result $([int]$r.ResultCode), hresult $(Hx $r.HResult))" }
+# PowerShell may wrap the exception of a method call in one with a code of its
+# own (0x80131501): report the original's.
+function Threw($stage, $x) { $x = $x.GetBaseException(); "wua $stage failed (hresult $(Hx $x.HResult)): " + ($x.Message -replace '\s+', ' ').Trim() }
 function Rc($c) { switch ([int]$c) { 0 {'NotStarted'} 1 {'InProgress'} 2 {'Succeeded'} 3 {'SucceededWithErrors'} 4 {'Failed'} 5 {'Aborted'} default {"code $c"} } }
 $stage = 'search'
 try {
@@ -505,47 +510,57 @@ try {
   $r = $s.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0")
   $coll = New-Object -ComObject Microsoft.Update.UpdateColl
   $map = @{}
-  $refused = @()
+  $left = @{} # why a requested update that was found is not installed
   foreach ($u in $r.Updates) {
     $id = if ($u.KBArticleIDs.Count) { "KB" + $u.KBArticleIDs.Item(0) } else { $u.Identity.UpdateID }
     if ($want -contains $id) {
       $upgrade = $false
       foreach ($c in $u.Categories) { if ($c.CategoryID -eq '` + wuUpgradesID + `') { $upgrade = $true } }
-      if ($upgrade -and -not $featureUpdates) { $refused += $id; continue }
+      if ($upgrade -and -not $featureUpdates) { $left[$id] = '` + wuaUpgradeRefused + `'; continue }
       # Feature updates (e.g. a new Windows 11 version) carry licence terms. The
       # installer refuses an update whose terms are not accepted, before it
       # starts and without an HResult, so accept them for the updates a person
       # or patch policy approved (this list), as WSUS does on approval.
-      if (-not $u.EulaAccepted) { $u.AcceptEula() }
+      try {
+        if (-not $u.EulaAccepted) { $u.AcceptEula() }
+      } catch { $left[$id] = Threw 'licence terms' $_.Exception; continue }
       [void]$coll.Add($u); $map[$u.Identity.UpdateID]=$id
     }
   }
   foreach ($w in $want) {
     if (-not ($map.Values -contains $w)) {
       $e = 'not offered: Windows Update did not return this update (already installed, superseded or hidden)'
-      if ($refused -contains $w) { $e = '` + wuaUpgradeRefused + `' }
+      if ($left.ContainsKey($w)) { $e = $left[$w] }
       $results += [pscustomobject]@{ identifier=$w; success=$false; reboot=$false; error=$e }
     }
   }
   if ($coll.Count -gt 0) {
     $stage = 'download'
     $dl = $s.CreateUpdateDownloader(); $dl.Updates=$coll; $dr = $dl.Download()
-    $stage = 'install'
-    $inst = $s.CreateUpdateInstaller(); $inst.Updates=$coll; $ir = $inst.Install()
-    $reboot = [bool]$ir.RebootRequired
+    # The installer gets only what was downloaded: with nothing to install it
+    # throws, and the reason the download failed would be lost.
+    $ready = New-Object -ComObject Microsoft.Update.UpdateColl
+    $got = @()
     for ($i=0; $i -lt $coll.Count; $i++) {
-      $u = $coll.Item($i); $x = $ir.GetUpdateResult($i); $d = $dr.GetUpdateResult($i)
-      $ok = ([int]$x.ResultCode -eq 2)
-      $e = ''
-      if (-not $ok) {
-        $e = "wua install: $(Rc $x.ResultCode) (result $([int]$x.ResultCode), hresult $(Hx $x.HResult)); download: $(Rc $d.ResultCode) (result $([int]$d.ResultCode), hresult $(Hx $d.HResult))"
+      $u = $coll.Item($i); $d = $dr.GetUpdateResult($i)
+      if ($u.IsDownloaded) { [void]$ready.Add($u); $got += $d; continue }
+      $results += [pscustomobject]@{ identifier=$map[$u.Identity.UpdateID]; success=$false; reboot=$false; error="wua download: $(Outcome $d)" }
+    }
+    $stage = 'install'
+    if ($ready.Count -gt 0) {
+      $inst = $s.CreateUpdateInstaller(); $inst.Updates=$ready; $ir = $inst.Install()
+      $reboot = [bool]$ir.RebootRequired
+      for ($i=0; $i -lt $ready.Count; $i++) {
+        $u = $ready.Item($i); $x = $ir.GetUpdateResult($i)
+        $ok = ([int]$x.ResultCode -eq 2)
+        $e = ''
+        if (-not $ok) { $e = "wua install: $(Outcome $x); download: $(Outcome $got[$i])" }
+        $results += [pscustomobject]@{ identifier=$map[$u.Identity.UpdateID]; success=$ok; reboot=($ok -and $reboot); error=$e }
       }
-      $results += [pscustomobject]@{ identifier=$map[$u.Identity.UpdateID]; success=$ok; reboot=$reboot; error=$e }
     }
   }
 } catch {
-  $m = ($_.Exception.Message -replace '\s+', ' ').Trim()
-  $e = "wua $stage failed (hresult $(Hx $_.Exception.HResult)): $m"
+  $e = Threw $stage $_.Exception
   $done = @($results | ForEach-Object { $_.identifier })
   foreach ($w in $want) {
     if (-not ($done -contains $w)) { $results += [pscustomobject]@{ identifier=$w; success=$false; reboot=$false; error=$e } }

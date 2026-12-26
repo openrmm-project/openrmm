@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding"
@@ -144,7 +145,8 @@ func withStderr(err error) error {
 	if !errors.As(err, &exit) {
 		return err
 	}
-	msg := strings.Join(strings.Fields(strings.TrimPrefix(decodeConsoleOutput(exit.Stderr), "\ufeff")), " ")
+	text := strings.ToValidUTF8(strings.TrimPrefix(decodeConsoleOutput(exit.Stderr), "\ufeff"), "")
+	msg := strings.Join(strings.FieldsFunc(text, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }), " ")
 	if msg == "" {
 		return err
 	}

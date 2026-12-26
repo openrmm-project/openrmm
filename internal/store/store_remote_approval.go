@@ -853,6 +853,10 @@ func (s *Store) SetAgentSiteChecked(ctx context.Context, id string, siteID *stri
 			return ErrApprovalPermissionRequired
 		}
 	}
+	before, err := agentPlacesTx(ctx, tx, []string{id})
+	if err != nil {
+		return err
+	}
 	ct, err := tx.Exec(ctx, `UPDATE agents AS a SET site_id=$2,
 		group_id=CASE
 		  WHEN $2::uuid IS NULL THEN NULL
@@ -866,7 +870,7 @@ func (s *Store) SetAgentSiteChecked(ctx context.Context, id string, siteID *stri
 	if ct.RowsAffected() == 0 {
 		return ErrNotFound
 	}
-	return tx.Commit(ctx)
+	return s.commitMove(ctx, tx, before)
 }
 
 // SetAgentGroupChecked atomically verifies approval-lowering and outside-scope
@@ -921,6 +925,10 @@ func (s *Store) SetAgentGroupChecked(ctx context.Context, agentID string, groupI
 			return ErrApprovalPermissionRequired
 		}
 	}
+	before, err := agentPlacesTx(ctx, tx, []string{agentID})
+	if err != nil {
+		return err
+	}
 	if groupID == nil || *groupID == "" {
 		ct, err := tx.Exec(ctx, `UPDATE agents SET group_id=NULL WHERE id=$1`, agentID)
 		if err != nil {
@@ -929,7 +937,7 @@ func (s *Store) SetAgentGroupChecked(ctx context.Context, agentID string, groupI
 		if ct.RowsAffected() == 0 {
 			return ErrNotFound
 		}
-		return tx.Commit(ctx)
+		return s.commitMove(ctx, tx, before)
 	}
 	ct, err := tx.Exec(ctx, `UPDATE agents AS a SET group_id=g.id
 		FROM device_groups g
@@ -940,7 +948,7 @@ func (s *Store) SetAgentGroupChecked(ctx context.Context, agentID string, groupI
 	if ct.RowsAffected() == 0 {
 		return ErrConflict
 	}
-	return tx.Commit(ctx)
+	return s.commitMove(ctx, tx, before)
 }
 
 // MoveAgentsChecked atomically verifies approval-lowering and outside-scope
@@ -1009,6 +1017,10 @@ func (s *Store) MoveAgentsChecked(ctx context.Context, ids []string, siteID stri
 			return ErrApprovalPermissionRequired
 		}
 	}
+	before, err := agentPlacesTx(ctx, tx, ids)
+	if err != nil {
+		return err
+	}
 	ct, err := tx.Exec(ctx, `UPDATE agents AS a SET site_id=$2,
 		group_id = CASE
 		  WHEN $3::uuid IS NOT NULL THEN $3::uuid
@@ -1022,7 +1034,7 @@ func (s *Store) MoveAgentsChecked(ctx context.Context, ids []string, siteID stri
 	if ct.RowsAffected() != int64(len(ids)) {
 		return ErrNotFound
 	}
-	return tx.Commit(ctx)
+	return s.commitMove(ctx, tx, before)
 }
 
 // DeleteGroupChecked atomically checks whether deleting group id would lower

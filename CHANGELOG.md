@@ -211,6 +211,13 @@ tag.
   no longer allows them. The guests that technician let in leave too, and the
   console says why instead of reconnecting
   ([#426](https://github.com/openrmm-project/openrmm/pull/426)).
+- **A device that moves takes the patch decisions of its new place.** A patch
+  approved for a site stayed approved on a device moved to a site or department
+  where it is declined, and the next maintenance window installed it. The device
+  now takes the decisions of the new place when it moves, and an install leaves
+  out a patch that is declined for the device. A patch nobody decided on there
+  is pending again, for a person or a policy to approve
+  ([#432](https://github.com/openrmm-project/openrmm/pull/432)).
 - **A patch policy no longer approves Windows feature updates.** A feature
   update (a new Windows version, or the move from Windows 10 to 11) has no
   MSRC severity, so it was classified `other`, and a policy that auto-approves

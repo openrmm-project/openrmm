@@ -66,6 +66,23 @@ func (f *fakeLaunchd) count(prefix string) int {
 	return n
 }
 
+// Exercise bootstrap and reaping synchronously. A session monitor would
+// keep polling the fake after the test restores launchctl.
+func startSessionJob(uid, dir, relay, ticket string, filesOnly, noFiles, noChat bool) error {
+	return startSessionJobParams(uid, dir, e2e.SessionParams{
+		Relay:     relay,
+		Ticket:    ticket,
+		FilesOnly: filesOnly,
+		NoFiles:   noFiles,
+		NoChat:    noChat,
+	})
+}
+
+func startSessionJobParams(uid, dir string, sp e2e.SessionParams) error {
+	_, _, err := bootstrapSessionJob(uid, dir, sp)
+	return err
+}
+
 // A second session — a guest joining the technician's, or a second technician
 // — must not stop the one already running. With one shared job restarted per
 // session, each new session killed the other, and a guest's session looped.

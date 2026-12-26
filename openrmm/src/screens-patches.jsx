@@ -8,6 +8,8 @@ const PATCH_CLASS_STYLE = {
   moderate: 'text-warn bg-warnsoft border-warn/25',
   optional: 'text-faint bg-raised border-line2',
   other: 'text-faint bg-raised border-line2',
+  // A feature update is a new Windows version: never approved automatically.
+  upgrade: 'text-brandhi bg-brandsoft border-brand/25',
 };
 function ClassBadge({ c }) {
   return <span className={cx('inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide', PATCH_CLASS_STYLE[c] || PATCH_CLASS_STYLE.other)}>{tEnum('patch.class', c)}</span>;
@@ -58,6 +60,34 @@ const DEVICE_STATES = [['missing', 'pending_count'], ['approved', 'approved_coun
 function devicesWithPatch(p) { return DEVICE_STATES.reduce((sum, [, field]) => sum + n0(p[field]), 0); }
 function approvalBreakdown(p) {
   return DEVICE_STATES.filter(([, field]) => n0(p[field]) > 0).map(([status, field]) => tEnum('patch.status', status) + ' ' + n0(p[field])).join(' · ');
+}
+// What the badge leaves unsaid: how many devices are undecided or declined, or,
+// when they are all alike, whom the recorded decision is for. The badge covers
+// the devices that report the patch today, so an approval for one client reads
+// "Approved" while no other client has the patch.
+function approvalSummary(p) {
+  if (p.approval !== 'approved' && p.approval !== 'declined') {
+    return [n0(p.pending_count) > 0 && tn('patches.approval.undecided', n0(p.pending_count)),
+      n0(p.declined_count) > 0 && tn('patches.approval.declined', n0(p.declined_count))].filter(Boolean).join(' · ') || t('patches.approval.details');
+  }
+  const approved = p.approval === 'approved';
+  const mine = approved ? p.approved_for : p.declined_for, others = approved ? p.declined_for : p.approved_for;
+  if (p.fleet_decision === (approved ? 'approve' : 'decline')) return t(n0(others?.count) > 0 ? 'patches.approval.fleetExcept' : 'patches.decide.fleet');
+  if (n0(mine?.count) > 0 && !n0(p.without_decision_count)) return mine.count === 1 ? t('patches.approval.only', { name: mine.name }) : tn('patches.approval.places', mine.count);
+  return mine && !p.fleet_decision && !n0(mine.count) && !n0(others?.count) ? t('patches.approval.automatic') : t('patches.approval.details');
+}
+function PatchApprovalSummary({ p, onOpen }) {
+  const text = approvalSummary(p);
+  return <div className="space-y-1">
+    <ApprovalBadge a={p.approval} />
+    <button type="button" data-approval-details={p.id} onClick={onOpen} aria-haspopup="dialog"
+      aria-label={text + '. ' + t('patches.approval.detailsFor', { name: p.title || p.identifier })}
+      className="flex items-start gap-1 text-left text-[11.5px] text-muted hover:text-ink">
+      <span className="min-w-0 break-words">{text}</span>
+      <Icon name="chevright" size={11} className="mt-[3px] shrink-0" />
+    </button>
+    {n0(p.failed_count) > 0 && <div className="text-[11.5px] text-bad">{tn('patches.approval.failed', n0(p.failed_count))}</div>}
+  </div>;
 }
 
 function ComplianceBadge({ s }) {
@@ -326,7 +356,7 @@ function ComplianceTab({ navigate } = {}) {
                   {entries.map((entry) => {
                     if (entry.kind !== 'agent') return <window.FleetTree.GroupRow key={entry.key} node={entry} colSpan={11} onToggle={tree.toggle} />;
                     const r = entry.row;
-                    return <tr key={entry.key} data-agent-id={r.agent_id} className="border-b border-line hover:bg-white/[0.02] [.light_&]:hover:bg-elevated">
+                    return <tr key={entry.key} data-agent-id={r.agent_id} className="border-b border-line hover:bg-elevated/50">
                       <td className={cx('py-2 text-ink font-medium whitespace-nowrap', tree.mode === 'tree' ? (entry.depth === 3 ? 'ps-16 pe-4' : 'ps-12 pe-4') : 'px-4')}>
                         {canOpenDevice
                           ? <button type="button" data-open-device={r.agent_id} title={t('site.openDevice')} onClick={() => setOpenDevice(r.agent_id)}
@@ -368,6 +398,120 @@ function ComplianceTab({ navigate } = {}) {
 const CATALOG_PAGE_SIZE_KEY = 'rmm-patch-catalog-page-size';
 // The Catalog's operating-system filter offers the same families as Devices.
 const CATALOG_OS_FAMILIES = ['Windows', 'macOS', 'Linux'];
+const APPROVAL_COL = 5; // the Approval column of the Catalog
+
+const APPROVAL_SIDES = [
+  ['undecided', ['missing']],
+  ['declined', ['excluded']],
+  ['approved', ['approved', 'installing', 'failed', 'installed']],
+];
+const APPROVAL_PAGE_SIZE_KEY = 'rmm-patch-approval-page-size';
+
+// Who a patch is undecided, declined and approved for, in a panel of its own: a
+// fleet of thousands does not fit under a row of the Catalog. Each side is a
+// tab with its devices by client, site and department, a page at a time. Read
+// only: whoever may see patches sees it, without opening the decision dialog.
+function PatchApprovalDrawer({ patch, onClose }) {
+  const q = useQuery(['patch-devices', patch.id], () => api.patchDevices(patch.id), { invalidateOn: ['patches'] });
+  const [chosen, setChosen] = useState('');
+  const [search, setSearch] = useState('');
+  const title = useRef(null);
+  useEffect(() => { title.current?.focus(); }, []);
+  const devices = q.data?.devices || [], decisions = q.data?.decisions || [];
+  const sides = APPROVAL_SIDES.map(([value, statuses]) => ({ value, devices: devices.filter((d) => statuses.includes(d.status)) }));
+  const tab = chosen || sides.find((s) => s.devices.length)?.value || 'decisions';
+  const side = sides.find((s) => s.value === tab);
+  const term = search.trim().toLowerCase();
+  const matching = (rows, fields) => (term ? rows.filter((row) => fields.some((f) => String(row[f] || '').toLowerCase().includes(term))) : rows);
+  const found = side ? matching(side.devices, ['hostname', 'client', 'site', 'group']).sort((a, b) => a.hostname.localeCompare(b.hostname))
+    : matching(decisions, ['name', 'where']);
+  const tree = window.FleetTree.use('patch-approval', devices.some((d) => d.client_id || d.site_id), search);
+  const inTree = !!side && tree.mode === 'tree';
+  const project = (closed) => window.FleetTree.project(found, (d) => ({ ...d, department: d.group }), (d) => d.agent_id, closed);
+  // A long list opens with its clients closed, each with its number of devices.
+  // What is opened or closed by hand holds for this tab and search.
+  const [folded, setFolded] = useState({});
+  const view = tab + '\n' + term;
+  const clients = inTree && !term && found.length > PATCH_PAGE_SIZES[0] ? project({}).filter((entry) => entry.kind === 'client') : [];
+  const closed = { ...(clients.length > 1 ? Object.fromEntries(clients.map((c) => [c.key, true])) : {}), ...folded[view] };
+  const toggle = (key) => setFolded({ ...folded, [view]: { ...folded[view], [key]: !closed[key] } });
+  const [pageSize, setPageSize] = useState(() => readPageSize(APPROVAL_PAGE_SIZE_KEY));
+  // Another tab, search, view or page size starts at the first page.
+  const pagingKey = [tab, term, tree.mode, pageSize].join('\n');
+  const [paging, setPaging] = useState({ key: pagingKey, page: 0 });
+  if (paging.key !== pagingKey) setPaging({ key: pagingKey, page: 0 });
+  const projected = inTree ? project(closed)
+    : found.map((row) => ({ kind: 'agent', key: row.agent_id || row.scope_type + ':' + row.scope_id, row }));
+  const paged = window.FleetTree.page(projected, paging.key === pagingKey ? paging.page : 0, pageSize);
+  const kind = { client: t('sup.scope.client'), site: t('sup.scope.site'), group: t('sup.scope.group'), agent: t('sup.scope.agent') };
+  // Only the approved side holds more than one state.
+  const columns = [t('patches.col.host'), ...(inTree ? [] : [t('devices.col.client'), t('devices.col.site'), t('devices.col.department')]), ...(tab === 'approved' ? [t('patches.col.status')] : [])];
+  return (
+    <Drawer open onClose={onClose}>
+      <div role="dialog" aria-modal="true" aria-labelledby="patch-approval-title" data-patch-approval={patch.id} className="flex flex-col h-full min-h-0">
+        <div className="px-5 py-4 border-b border-line flex items-start gap-3">
+          <div className="flex-1 min-w-0">
+            <h2 id="patch-approval-title" ref={title} tabIndex={-1} className="text-[16px] font-semibold text-ink break-words focus:outline-hidden">{patch.title || patch.identifier}</h2>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[12px] text-muted">
+              <ApprovalBadge a={patch.approval} /><ClassBadge c={patch.classification} /><OsIcon os={patch.os} />{patch.kb && <span className="mono">{patch.kb}</span>}
+            </div>
+            <div className="mt-1.5 text-[12px] text-muted">{t('patches.col.devices')}: {approvalBreakdown(patch)}</div>
+          </div>
+          <button type="button" onClick={onClose} aria-label={t('action.close')} className="text-faint hover:text-ink p-1"><Icon name="close" size={18} /></button>
+        </div>
+        {q.loading ? <div className="p-5 space-y-2">{Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-7 w-full" />)}</div>
+          : q.error ? <div role="alert" className="p-5 text-[12.5px] text-bad">{q.error.message}</div> : <>
+            <div className="overflow-x-auto shrink-0">
+              <Tabs className="px-5 min-w-max" value={tab} onChange={setChosen} tabs={[...sides.map((s) => ({ value: s.value, label: t('patches.approval.side.' + s.value), count: s.devices.length })),
+                { value: 'decisions', label: t('patches.approval.decisions'), count: decisions.length }]} />
+            </div>
+            <div className="flex flex-wrap items-center gap-2 px-5 py-2.5 border-b border-line">
+              <div className="relative flex-1 min-w-[180px] max-w-xs">
+                <Icon name="search" size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+                <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('ui.search')} aria-label={t('ui.search')} className="pl-9 h-8" />
+              </div>
+              <div className="flex-1" />
+              {side && <window.FleetTree.Choice tree={tree} />}
+            </div>
+            {!side && <div className="px-5 pt-3 text-[12.5px] text-muted">{t(decisions.length ? 'patches.approval.later' : patch.approval === 'pending' ? 'patches.approval.none' : 'patches.approval.automaticInfo')}</div>}
+            <div className="flex-1 min-h-0 overflow-auto scroll-area">
+              {!found.length ? <div className="px-5 py-8 text-center text-[12.5px] text-faint">{term ? t('ui.noMatches') : side ? t('patches.noDevices') : null}</div>
+                : side ? (
+                  <table className="w-full text-[12.5px] border-collapse">
+                    <thead className="sticky top-0 z-10 bg-panel [&_th]:shadow-[inset_0_-1px_0_var(--line)] text-left text-faint">
+                      <tr>{columns.map((h) => <th key={h} className="font-medium px-4 py-2.5 whitespace-nowrap">{h}</th>)}</tr>
+                    </thead>
+                    <tbody>
+                      {paged.entries.map((entry) => {
+                        if (entry.kind !== 'agent') return <window.FleetTree.GroupRow key={entry.key} node={entry} colSpan={columns.length} onToggle={toggle} />;
+                        const d = entry.row;
+                        return <tr key={entry.key} data-agent-id={d.agent_id} className="border-b border-line">
+                          <td className={cx('py-2 text-ink break-words', inTree ? (entry.depth === 3 ? 'ps-16 pe-4' : 'ps-12 pe-4') : 'px-4')}>{d.hostname}</td>
+                          {!inTree && [d.client, d.site, d.group].map((v, i) => <td key={i} className="px-4 py-2 text-muted">{v || '—'}</td>)}
+                          {tab === 'approved' && <td className={cx('px-4 py-2', d.status === 'failed' ? 'text-bad' : 'text-muted')}>{tEnum('patch.status', d.status)}</td>}
+                        </tr>;
+                      })}
+                    </tbody>
+                  </table>
+                ) : (
+                  <ul className="px-5 py-2 divide-y divide-line text-[12.5px] text-muted">
+                    {paged.entries.map(({ key, row: d }) => (
+                      <li key={key} className="flex flex-wrap items-center gap-x-2 gap-y-1 py-2">
+                        <ApprovalBadge a={d.decision === 'decline' ? 'declined' : 'approved'} />
+                        <span className="text-ink break-words min-w-0">{d.scope_type ? d.name : t('patches.decide.fleet')}</span>
+                        {d.scope_type && <span className="break-words min-w-0">{[kind[d.scope_type], d.where].filter(Boolean).join(' · ')}</span>}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+            </div>
+            <PatchPager name="patch-approval" pageSize={pageSize} onPageSize={(n) => setPageSize(savePageSize(APPROVAL_PAGE_SIZE_KEY, n))} info={paged} onPage={(page) => setPaging({ key: pagingKey, page })} />
+          </>}
+      </div>
+    </Drawer>
+  );
+}
+
 function CatalogTab() {
   const { can } = useAuth();
   const toast = useToast();
@@ -377,6 +521,8 @@ function CatalogTab() {
   const [osFamily, setOsFamily] = useState('all');
   const [pageSize, setPageSize] = useState(() => readPageSize(CATALOG_PAGE_SIZE_KEY));
   const [page, setPage] = useState(0);
+  const [deciding, setDeciding] = useState(null); // { patch, decision, retry }
+  const [viewing, setViewing] = useState(''); // the patch whose approval details are open
   const all = q.data?.patches || [];
   const inList = (p) => (PATCH_LISTS[list] || PATCH_LISTS.all)(p);
   // The list counts follow the chosen system, so they add up to what it shows.
@@ -393,10 +539,9 @@ function CatalogTab() {
   const pageRows = rows.slice(current * pageSize, (current + 1) * pageSize);
   const firstShown = rows.length ? current * pageSize + 1 : 0;
   const lastShown = Math.min(rows.length, (current + 1) * pageSize);
-  const decide = async (p, decision) => {
-    try { await api.approvePatch(p.id, { scope_type: '', scope_id: '', decision }); toast.success(decision === 'approve' ? t('patches.approved') : t('patches.declined'), decision === 'approve' ? t('patches.approvedHint') : undefined); window.dataBus.emit('patches'); }
-    catch (e) { toast.error(t('common.failed'), e.message); }
-  };
+  const decide = (patch, decision, retry = false) => setDeciding({ patch, decision, retry });
+  const viewed = all.find((p) => p.id === viewing);
+  const summary = (p) => <PatchApprovalSummary p={p} onOpen={() => setViewing(p.id)} />;
   return (
     <Card className="overflow-hidden">
       <div className="flex items-start gap-2.5 px-4 py-2.5 border-b border-line bg-brandsoft/40 text-[12px] text-muted">
@@ -428,20 +573,21 @@ function CatalogTab() {
             <div className="overflow-auto scroll-area max-h-[calc(100vh-260px)]">
               <table className="w-full text-[12.5px] border-collapse">
                 <thead className="sticky top-0 z-10 bg-card [&_th]:shadow-[inset_0_-1px_0_var(--line)] text-left text-faint">
-                  <tr>{[t('patches.col.class'), t('patches.col.title'), t('devices.col.os'), 'KB', t('patches.col.devices'), t('patches.col.approval'), t('patches.col.reboot'), ''].map((h, i) => <th key={i} className="font-medium px-4 py-2.5 whitespace-nowrap">{h}</th>)}</tr>
+                  <tr>{[t('patches.col.class'), t('patches.col.title'), t('devices.col.os'), 'KB', t('patches.col.devices'), t('patches.col.approval'), t('patches.col.reboot'), ''].map((h, i) => <th key={i} className={cx('font-medium px-4 py-2.5 whitespace-nowrap', i === APPROVAL_COL && 'hidden md:table-cell')}>{h}</th>)}</tr>
                 </thead>
                 <tbody>
                   {pageRows.map((p) => (
                     <tr key={p.id} className="border-b border-line hover:bg-white/[0.02] [.light_&]:hover:bg-elevated">
                       <td className="px-4 py-2"><ClassBadge c={p.classification} /></td>
-                      <td className="px-4 py-2 text-ink max-w-[420px] truncate" title={p.title}>{p.title || p.identifier}</td>
+                      <td className="px-4 py-2 text-ink max-w-[240px] md:max-w-[300px]">
+                        <div className="truncate" title={p.title}>{p.title || p.identifier}</div>
+                        {/* On a phone the Approval column would be off the screen. */}
+                        <div className="md:hidden mt-1.5">{summary(p)}</div>
+                      </td>
                       <td className="px-4 py-2"><OsIcon os={p.os} /></td>
                       <td className="px-4 py-2 mono text-muted">{p.kb || '—'}</td>
                       <td className="px-4 py-2 tabular">{devicesWithPatch(p)}</td>
-                      <td className="px-4 py-2">
-                        <ApprovalBadge a={p.approval} />
-                        <div className={cx('text-[11px] mt-1 whitespace-nowrap', n0(p.failed_count) > 0 ? 'text-bad' : 'text-faint')}>{approvalBreakdown(p)}</div>
-                      </td>
+                      <td className="hidden md:table-cell px-4 py-2 min-w-[205px]">{summary(p)}</td>
                       <td className="px-4 py-2">{p.reboot_required ? <Icon name="refresh" size={13} className="text-warn" /> : <span className="text-faint">—</span>}</td>
                       <td className="px-4 py-2 text-right">
                         {can('patches.manage') && (
@@ -449,7 +595,7 @@ function CatalogTab() {
                             {/* Approving again is also how a failed install is retried. */}
                             {p.approval !== 'approved'
                               ? <Button size="sm" variant="success" icon="approve" onClick={() => decide(p, 'approve')}>{t('action.approve')}</Button>
-                              : n0(p.failed_count) > 0 && <Button size="sm" variant="secondary" icon="refresh" title={t('patches.retryHint')} onClick={() => decide(p, 'approve')}>{t('patches.retry')}</Button>}
+                              : n0(p.failed_count) > 0 && <Button size="sm" variant="secondary" icon="refresh" title={t('patches.retryHint')} onClick={() => decide(p, 'approve', true)}>{t('patches.retry')}</Button>}
                             {p.approval !== 'declined' && <Button size="sm" variant="ghost" icon="reject" title={p.approval === 'approved' ? t('patches.revoke') : t('patches.decline')} onClick={() => decide(p, 'decline')}>{t('patches.decline')}</Button>}
                           </span>
                         )}
@@ -461,7 +607,181 @@ function CatalogTab() {
             </div>
             <PatchPager name="catalog" pageSize={pageSize} onPageSize={changePageSize} info={{ total: rows.length, first: firstShown, last: lastShown, current, pageCount }} onPage={setPage} />
           </>)}
+      {viewed && <PatchApprovalDrawer patch={viewed} onClose={() => setViewing('')} />}
+      {deciding && <PatchDecisionModal {...deciding} onClose={() => setDeciding(null)} />}
     </Card>
+  );
+}
+
+// The scopes a decision on a patch can be for, each with the devices it reaches.
+// A device where the patch is installing or installed keeps its state, as on the
+// server; retrying is about the devices where the install failed. A fleet,
+// client, site or department without any such device is still offered, because
+// the decision also covers devices that get the patch later.
+function decisionScopes(devices, decideFleet, retry) {
+  const reaches = (d) => (retry ? ['failed'] : ['missing', 'approved', 'excluded', 'failed']).includes(d.status);
+  const scopes = new Map();
+  const add = (type, id, name, where, device) => {
+    const value = type + ':' + id;
+    if (!scopes.has(value)) scopes.set(value, { value, type, id, name, where: where.filter(Boolean).join(' · '), devices: [] });
+    if (reaches(device)) scopes.get(value).devices.push(device);
+  };
+  // A device declined by itself comes first, where it is seen.
+  for (const d of [...devices].sort((a, b) => !!b.declined - !!a.declined)) {
+    if (decideFleet) add('', '', t('patches.decide.fleet'), [], d);
+    if (d.client_id && d.decide_client) add('client', d.client_id, d.client, [], d);
+    if (d.site_id && d.decide_site) add('site', d.site_id, d.site, [d.client], d);
+    if (d.group_id && d.decide_group) add('group', d.group_id, d.group, [d.client, d.site], d);
+    if (reaches(d)) add('agent', d.agent_id, d.hostname, [d.client, d.site, d.group], d);
+  }
+  const order = ['', 'client', 'site', 'group', 'agent'];
+  return [...scopes.values()].filter((s) => !retry || s.devices.length)
+    .sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type) || String(a.name).localeCompare(String(b.name)));
+}
+
+// Up to eight devices, then how many are left. The client tells apart two
+// devices with the same name.
+function deviceNames(devices) {
+  const names = devices.map((d) => d.hostname);
+  const list = devices.slice(0, 8).map((d) => (names.filter((n) => n === d.hostname).length > 1 && d.client ? t('pol.groupInSite', { name: d.hostname, site: [d.client, d.site].filter(Boolean).join(' · ') }) : d.hostname)).join(', ');
+  return devices.length > 8 ? t('site.andMore', { list, n: devices.length - 8 }) : list;
+}
+
+const DECISION_ROWS = 100; // rows a list draws before "Show more"
+const MAX_LEFT_OUT = 500; // maxPatchExceptions on the server
+
+// Asks where a patch is approved or declined. An approval for more than one
+// device can leave some of them out: the patch is declined there.
+function PatchDecisionModal({ patch, decision, retry = false, onClose }) {
+  const toast = useToast();
+  const q = useQuery(['patch-devices', patch.id], () => api.patchDevices(patch.id), { invalidateOn: ['patches'] });
+  const approving = decision === 'approve';
+  const fleet = q.data?.decide_fleet === true;
+  const scopes = useMemo(() => decisionScopes(q.data?.devices || [], fleet, retry), [q.data, retry]);
+  // The tree has the clients, sites and departments of these devices, and the
+  // devices the decision reaches.
+  const org = useMemo(() => {
+    const reached = new Set(scopes.filter((s) => s.type === 'agent').map((s) => s.id));
+    // Without the places that hold nothing to choose.
+    const devices = (q.data?.devices || []).filter((d) => reached.has(d.agent_id) || (!retry && (d.decide_client || d.decide_site || d.decide_group)));
+    const unique = (rows) => [...new Map(rows.filter((x) => x.id).map((x) => [x.id, x])).values()];
+    return { index: scopeIndex({
+      clients: unique(devices.map((d) => ({ id: d.client_id, name: d.client }))),
+      sites: unique(devices.map((d) => ({ id: d.site_id, name: d.site, client_id: d.client_id }))),
+      groups: unique(devices.map((d) => ({ id: d.group_id, name: d.group, site_id: d.site_id }))),
+      devices: devices.filter((d) => reached.has(d.agent_id)).map((d) => ({ id: d.agent_id, hostname: d.hostname, site_id: d.site_id, group_id: d.group_id })),
+    }) };
+  }, [q.data, scopes, retry]);
+  const [picked, setPicked] = useState(''); // nothing: the person says where, every time
+  const [kept, setKept] = useState({}); // agent id -> kept in or left out by hand
+  const [deviceSearch, setDeviceSearch] = useState('');
+  const [deviceRows, setDeviceRows] = useState(DECISION_ROWS);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const title = useRef(null);
+  useEffect(() => { title.current?.focus(); }, []);
+  const byKey = new Map(scopes.map((s) => [scopeKey(s.type || 'global', s.id), s]));
+  const scope = byKey.get(picked);
+  const pick = (value) => { setPicked(value); setDeviceSearch(''); setDeviceRows(DECISION_ROWS); };
+  const count = (list) => tn('bulk.devices', list.length);
+  const kind = { client: t('sup.scope.client'), site: t('sup.scope.site'), group: t('sup.scope.group'), agent: t('sup.scope.agent') };
+  const matches = (text, term) => String(text).toLowerCase().includes(term.trim().toLowerCase());
+  const canLeaveOut = approving && !!scope && scope.type !== 'agent';
+  // A device where the patch was declined by itself stays out until it is
+  // selected again: someone had a reason.
+  const isIn = (d) => !canLeaveOut || (kept[d.agent_id] ?? !d.declined);
+  const reached = scope ? scope.devices.filter(isIn) : [];
+  const leftOut = scope ? scope.devices.filter((d) => !isIn(d)) : [];
+  const shown = scope ? scope.devices.filter((d) => matches(d.hostname, deviceSearch)) : [];
+  // The devices whose earlier decision this one turns around.
+  const reversed = reached.filter((d) => d.status === (approving ? 'excluded' : 'approved'));
+  const problem = leftOut.length > MAX_LEFT_OUT ? t('patches.decide.tooMany', { n: MAX_LEFT_OUT })
+    : leftOut.length && !reached.length ? t('patches.decide.keepOne') : '';
+  const confirm = async () => {
+    if (!scope || problem || busy) return;
+    setBusy(true); setError('');
+    try {
+      const r = await api.approvePatch(patch.id, { scope_type: scope.type, scope_id: scope.id, decision,
+        ...(approving && !scope.type ? { confirm_fleet: true } : {}),
+        ...(leftOut.length ? { except_agent_ids: leftOut.map((d) => d.agent_id) } : {}) });
+      const changed = t('patches.decide.changed', { devices: tn('bulk.devices', Number(r?.devices) || 0) });
+      toast.success(approving ? t('patches.approved') : t('patches.declined'), approving ? changed + ' ' + t('patches.approvedHint') : changed);
+      window.dataBus.emit('patches'); onClose();
+    } catch (e) { setError(e.message); setBusy(false); }
+  };
+  const say = retry ? ['patches.decide.retryTitle', 'patches.decide.retryFor', 'patches.retry']
+    : approving ? ['patches.decide.approveTitle', 'patches.decide.approveFor', 'action.approve']
+      : ['patches.decide.declineTitle', 'patches.decide.declineFor', 'patches.decline'];
+  const listCls = 'h-[26vh] md:h-[34vh] min-h-[150px] overflow-y-auto scroll-area rounded-xl border border-line divide-y divide-line';
+  const rowCls = 'flex items-center gap-3 px-3.5 py-2.5';
+  const empty = (text) => <div className="px-3.5 py-3 text-[12.5px] text-muted">{text}</div>;
+  const more = (left, show) => left > 0 && <div className="p-2 text-center"><Button size="sm" variant="ghost" onClick={() => show((n) => n + DECISION_ROWS)}>{t('inv.showMore', { n: Math.min(left, DECISION_ROWS) })}</Button></div>;
+  return (
+    <Modal open onClose={busy ? () => {} : onClose} width="max-w-4xl">
+      <div role="dialog" aria-modal="true" aria-labelledby="patch-decision-title" aria-describedby="patch-decision-note">
+        <fieldset disabled={busy} className="p-4 sm:p-6 pb-4 space-y-5 min-w-0">
+          <div>
+            <h2 id="patch-decision-title" ref={title} tabIndex={-1} className="text-[16px] font-semibold text-ink break-words focus:outline-hidden">{t(say[0], { name: patch.title || patch.identifier })}</h2>
+            <div id="patch-decision-note" className="text-[13px] text-muted mt-1.5 leading-relaxed empty:hidden">{approving && patch.os_version ? t(patch.os === 'darwin' ? 'patches.decide.macosNote' : 'patches.decide.upgradeNote') : null}</div>
+          </div>
+          {q.loading ? <Skeleton className="h-[34vh] w-full" />
+            : q.error ? <div role="alert" className="text-[12.5px] text-bad">{q.error.message}</div>
+              : !scopes.length ? <p className="text-[12.5px] text-muted">{t('patches.decide.nothing')}</p>
+                : (
+                  <div className="grid gap-5 md:grid-cols-2">
+                    <div className="space-y-2 min-w-0">
+                      <div className="text-[12px] font-medium text-muted">{t('patches.decide.scope')}</div>
+                      <ScopeTree org={org} label={t('patches.decide.scope')} single everyone={byKey.has(scopeKey('global')) ? t('patches.decide.fleet') : undefined}
+                        pickable={(node) => byKey.has(node.key)} selected={picked ? [picked] : []} onChange={([key]) => pick(key)} height="h-[26vh] md:h-[34vh] min-h-[150px]" />
+                    </div>
+                    <div className="space-y-2 min-w-0">
+                      <div className="flex justify-between gap-3 text-[12px] font-medium text-muted">
+                        <span>{t('nav.devices')}</span>
+                        {scope && shown.length < scope.devices.length && <span className="tabular">{shown.length} / {scope.devices.length}</span>}
+                      </div>
+                      <div className="relative">
+                        <Icon name="search" size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+                        <Input value={deviceSearch} onChange={(e) => { setDeviceSearch(e.target.value); setDeviceRows(DECISION_ROWS); }} placeholder={t('ui.search')} aria-label={t('nav.devices')} className="pl-9 h-9" />
+                      </div>
+                      <div role="group" aria-label={t('nav.devices')} aria-describedby="patch-decision-summary" data-decision-scope={scope?.value || ''} className={listCls}>
+                        {!scope ? empty(t('patches.decide.choose')) : !shown.length && empty(t(scope.devices.length ? 'ui.noMatches' : 'patches.decide.nothing'))}
+                        {shown.slice(0, deviceRows).map((d) => (
+                          <label key={d.agent_id} className={cx(rowCls, canLeaveOut && 'cursor-pointer hover:bg-elevated/60 transition')}>
+                            {canLeaveOut && <input type="checkbox" value={d.agent_id} checked={isIn(d)} onChange={() => setKept({ ...kept, [d.agent_id]: !isIn(d) })} className="h-4 w-4 accent-brand shrink-0" />}
+                            <span className="min-w-0 flex-1 break-words">
+                              <span className={cx('block text-[13px]', isIn(d) ? 'text-ink' : 'text-muted')}>{d.hostname}</span>
+                              <span className="block text-[11.5px] text-muted">{[d.client, d.site, d.group].filter(Boolean).join(' · ')}</span>
+                            </span>
+                            <span className={cx('shrink-0 text-[11.5px]', isIn(d) ? 'text-muted' : 'text-warn font-medium')}>{isIn(d) ? tEnum('patch.status', d.status) : t('patches.decide.willDecline')}</span>
+                          </label>
+                        ))}
+                        {more(shown.length - deviceRows, setDeviceRows)}
+                      </div>
+                    </div>
+                  </div>
+                )}
+          <div id="patch-decision-summary" aria-live="polite" className="space-y-1 text-[12.5px] text-muted break-words">
+            {scope && <>
+              {leftOut.length > 0 ? <div className="text-warn">{t('patches.decide.leftOut', { list: deviceNames(leftOut) })}</div>
+                : canLeaveOut && scope.devices.length > 1 && <div>{t('patches.decide.leaveOut')}</div>}
+              {reversed.length > 0 && <div className="text-warn">{t(approving ? 'patches.decide.wasDeclined' : 'patches.decide.wasApproved', { list: deviceNames(reversed) })}</div>}
+              {problem ? <div className="text-bad">{problem}</div>
+                : scope.type !== 'agent' && <div>{t(approving ? 'patches.decide.laterApprove' : 'patches.decide.laterDecline')}</div>}
+            </>}
+          </div>
+        </fieldset>
+        <div className="sticky bottom-0 border-t border-line bg-panel px-4 sm:px-6 py-3.5 space-y-3">
+          {error && <div role="alert" className="rounded-xl border border-bad/30 bg-badsoft p-3 text-[12.5px] text-bad break-words">{error}</div>}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {scope && <div className="mr-auto min-w-0 text-[12.5px] text-muted break-words">{t('patches.decide.scope')}: <span className="font-medium text-ink">{scope.where ? t('pol.groupInSite', { name: scope.name, site: scope.where }) : scope.name}</span></div>}
+            <Button variant="ghost" onClick={onClose} disabled={busy}>{t('action.cancel')}</Button>
+            <Button variant={approving ? 'primary' : 'danger'} icon={retry ? 'refresh' : approving ? 'approve' : 'reject'} loading={busy} disabled={!scope || !!problem || busy} onClick={confirm}>
+              {reached.length ? t(say[1], { devices: count(reached) }) : t(say[2])}
+            </Button>
+          </div>
+        </div>
+      </div>
+    </Modal>
   );
 }
 
@@ -475,6 +795,7 @@ function PoliciesTab() {
   const [page, setPage] = useState(0);
   const [editing, setEditing] = useState(null);
   const [activating, setActivating] = useState(null);
+  const [deleting, setDeleting] = useState(null);
   const pols = q.data?.policies || [];
   const needle = search.trim().toLowerCase();
   const filtered = !needle ? pols : pols.filter((p) => [
@@ -533,7 +854,7 @@ function PoliciesTab() {
                   <div className="flex gap-1.5 shrink-0">
                     {!p.enabled && <Button size="sm" variant="primary" icon="check" onClick={() => setActivating(p)}>{t('patchpol.activate')}</Button>}
                     <Button size="sm" variant="ghost" icon="edit" onClick={() => setEditing(p)}>{t('action.edit')}</Button>
-                    <Button size="sm" variant="ghost" icon="trash" onClick={() => del(p)} />
+                    <Button size="sm" variant="ghost" icon="trash" title={t('action.delete')} onClick={() => setDeleting(p)} />
                   </div>
                 )}
               </div>
@@ -547,6 +868,8 @@ function PoliciesTab() {
           </>)}
       {editing && <PolicyModal policy={editing} onClose={() => setEditing(null)} />}
       {activating && <PatchPolicyActivation policy={activating} onClose={() => setActivating(null)} />}
+      <ConfirmDialog open={!!deleting} onClose={() => setDeleting(null)} onConfirm={() => del(deleting)} danger
+        title={t('patchpol.deleteTitle')} body={t('patchpol.deleteBody', { name: deleting?.name })} confirmLabel={t('action.delete')} />
     </div>
   );
 }
@@ -555,11 +878,8 @@ function PoliciesTab() {
 // it will approve, install and reboot, and where. Sealed like a policy review:
 // a change after it was opened makes the server refuse and the review reload.
 function PatchPolicyActivation({ policy, onClose }) {
-  const { can } = useAuth();
   const toast = useToast();
-  const clientsQ = useQuery(['clients'], () => can('clients.view') ? api.listClients() : Promise.resolve({ clients: [] }), { invalidateOn: ['org'] });
-  const sitesQ = useQuery(['sites'], () => can('clients.view') ? api.listSites() : Promise.resolve({ sites: [] }), { invalidateOn: ['org'] });
-  const devMap = useDeviceMap();
+  const org = useScopeOrg();
   const [review, setReview] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -579,13 +899,6 @@ function PatchPolicyActivation({ policy, onClose }) {
       else setError(e.message);
     } finally { setBusy(false); }
   };
-  const clients = clientsQ.data?.clients || [], sites = sitesQ.data?.sites || [];
-  const scopeLabel = (a) => {
-    if (a.scope_type === 'global') return t('pol.globalName');
-    if (a.scope_type === 'client') return t('patchpol.clientScope', { name: clients.find((c) => c.id === a.scope_id)?.name || a.scope_id });
-    if (a.scope_type === 'site') return t('patchpol.siteScope', { name: sites.find((x) => x.id === a.scope_id)?.name || a.scope_id });
-    return devMap[a.scope_id]?.hostname || a.scope_id;
-  };
   const p = review?.policy || policy;
   const classes = asList(p.auto_approve);
   return (
@@ -595,12 +908,12 @@ function PatchPolicyActivation({ policy, onClose }) {
         <>
           <ReviewSection title={t('pol.reviewScopes')}>
             {review.assignments.length
-              ? <ul className="space-y-1">{review.assignments.map((a) => <li key={a.id} className="text-[12.5px] text-ink flex flex-wrap items-center gap-1.5">{scopeLabel(a)}<TargetChips os={a.os} role={a.role} /></li>)}</ul>
+              ? <ul className="space-y-1">{review.assignments.map((a) => <li key={a.id} className="text-[12.5px] text-ink flex flex-wrap items-center gap-1.5"><ScopePlace org={org} type={a.scope_type} id={a.scope_id} /><TargetChips os={a.os} role={a.role} /></li>)}</ul>
               : <p className="text-[12.5px] text-warn">{t('pol.reviewNoScopes')}</p>}
           </ReviewSection>
           {(review.exclusions || []).length > 0 && (
             <ReviewSection title={t('pol.reviewExclusions')}>
-              <p className="text-[12.5px] text-ink">{review.exclusions.map((e) => e.hostname || e.agent_id).join(', ')}</p>
+              <ul className="space-y-1">{review.exclusions.map((e) => <li key={e.scope_type + e.scope_id} className="text-[12.5px] flex"><ExceptionLabel exception={e} org={org} /></li>)}</ul>
             </ReviewSection>
           )}
           <ReviewSection title={t('patchpol.reviewSettings')}>
@@ -696,73 +1009,43 @@ function PolicyModal({ policy, onClose }) {
 }
 
 function PolicyAssignments({ policyId }) {
-  const { can } = useAuth();
   const toast = useToast();
   const q = useQuery(['patch-assign', policyId], () => api.listPatchAssignments(policyId), { invalidateOn: ['patch-assign'] });
-  const clientsQ = useQuery(['clients'], () => can('clients.view') ? api.listClients() : Promise.resolve({ clients: [] }), { invalidateOn: ['org'] });
-  const sitesQ = useQuery(['sites'], () => can('clients.view') ? api.listSites() : Promise.resolve({ sites: [] }), { invalidateOn: ['org'] });
-  const [val, setVal] = useState('');
+  const org = useScopeOrg();
   const [os, setOs] = useState('');
   const [role, setRole] = useState('');
-  const [excluded, setExcluded] = useState('');
-  const devMap = useDeviceMap();
   const exclQ = useQuery(['patch-excl', policyId], () => api.listPatchPolicyExclusions(policyId), { invalidateOn: ['patch-assign'] });
   const exclusions = exclQ.data?.exclusions || [];
-  const clients = clientsQ.data?.clients || [], sites = sitesQ.data?.sites || [];
   const assigns = q.data?.assignments || [];
-  const label = (a) => {
-    if (a.scope_type === 'global') return t('pol.globalName');
-    if (a.scope_type === 'client') return t('patchpol.clientScope', { name: clients.find((c) => c.id === a.scope_id)?.name || a.scope_id });
-    if (a.scope_type === 'site') return t('patchpol.siteScope', { name: sites.find((s) => s.id === a.scope_id)?.name || a.scope_id });
-    if (a.scope_type === 'agent') return devMap[a.scope_id]?.hostname || a.scope_id;
-    return a.scope_type + ': ' + a.scope_id;
-  };
-  // Searchable pickers: a fleet can have hundreds of clients, sites and devices.
-  const scopeOptions = [
-    { value: 'global:', label: t('pol.globalOption'), group: t('pol.group.global') },
-    ...clients.map((c) => ({ value: 'client:' + c.id, label: c.name, group: t('patchpol.clients') })),
-    ...sites.map((s) => ({ value: 'site:' + s.id, label: s.name, group: t('patchpol.sites') })),
-    ...Object.values(devMap).map((d) => ({ value: 'agent:' + d.id, label: d.hostname, group: t('pol.group.agents') })),
-  ];
-  const excludable = Object.values(devMap).filter((d) => !exclusions.some((e) => e.agent_id === d.id))
-    .map((d) => ({ value: d.id, label: d.hostname, group: t('pol.group.agents') }));
-  const add = async () => {
-    if (!val) return; const [scope_type, scope_id] = val.split(':');
-    try { await api.addPatchAssignment(policyId, { scope_type, scope_id: scope_id || '', os, role }); setVal(''); setOs(''); setRole(''); window.dataBus.emit('patch-assign'); } catch (e) { toast.error(t('common.failed'), e.message); }
-  };
-  const exclude = async () => {
-    if (!excluded) return;
-    try { await api.addPatchPolicyExclusion(policyId, excluded); setExcluded(''); window.dataBus.emit('patch-assign'); } catch (e) { toast.error(t('common.failed'), e.message); }
-  };
-  const include = async (agentId) => {
-    try { await api.removePatchPolicyExclusion(policyId, agentId); window.dataBus.emit('patch-assign'); } catch (e) { toast.error(t('common.failed'), e.message); }
+  const changed = () => window.dataBus.emit('patch-assign');
+  const include = async (scope) => {
+    try { await api.removePatchPolicyExclusion(policyId, scope); window.dataBus.emit('patch-assign'); } catch (e) { toast.error(t('common.failed'), e.message); }
   };
   const remove = async (a) => { try { await api.deletePatchAssignment(a.id); window.dataBus.emit('patch-assign'); } catch (e) { toast.error(t('common.failed'), e.message); } };
   return (
-    <Field label={t('patchpol.assignedTo')} hint={t('patchpol.assignedHint')}>
+    <Field group label={t('patchpol.assignedTo')} hint={t('patchpol.assignedHint')}>
       <div className="space-y-1.5">
         {assigns.map((a) => (
           <div key={a.id} className="flex items-center gap-2 text-[12.5px] bg-elevated/50 rounded-lg px-2.5 py-1.5">
-            <Icon name="building" size={13} className="text-faint" /><span className="flex-1 text-ink flex flex-wrap items-center gap-1.5">{label(a)}<TargetChips os={a.os} role={a.role} /></span>
+            <Icon name="building" size={13} className="text-faint" /><span className="flex-1 text-ink flex flex-wrap items-center gap-1.5"><ScopePlace org={org} type={a.scope_type} id={a.scope_id} /><TargetChips os={a.os} role={a.role} /></span>
             <button onClick={() => remove(a)} className="text-faint hover:text-bad"><Icon name="close" size={14} /></button>
           </div>
         ))}
-        <div className="flex flex-wrap gap-2">
-          <Combobox value={val} onChange={setVal} className="flex-1 min-w-[200px]" placeholder={t('patchpol.addAssignment')} options={scopeOptions} />
+        {/* A patch policy is not assigned to a department. */}
+        <ScopeAdder org={org} label={t('patchpol.addAssignment')} action={t('action.add')} everyone={t('pol.globalOption')} pickable={(node) => node.type !== 'group'}
+          taken={assigns.filter((a) => (a.os || '') === os && (a.role || '') === role).map((a) => scopeKey(a.scope_type, a.scope_id))}
+          onAdd={(scope) => api.addPatchAssignment(policyId, { ...scope, os, role })} onDone={changed}>
           <TargetSelects os={os} role={role} onOs={setOs} onRole={setRole} />
-          <Button variant="secondary" onClick={add} disabled={!val}>{t('action.add')}</Button>
-        </div>
+        </ScopeAdder>
         <div className="pt-2 text-[12px] text-muted">{t('pol.exclusionsInfo')}</div>
         {exclusions.map((e) => (
-          <div key={e.agent_id} className="flex items-center gap-2 text-[12.5px] bg-elevated/50 rounded-lg px-2.5 py-1.5">
-            <Icon name="close" size={13} className="text-faint" /><span className="flex-1 text-ink">{e.hostname || devMap[e.agent_id]?.hostname || e.agent_id}</span>
-            <button onClick={() => include(e.agent_id)} aria-label={t('pol.includeBack')} className="text-faint hover:text-ink"><Icon name="close" size={14} /></button>
+          <div key={e.scope_type + e.scope_id} className="flex items-center gap-2 text-[12.5px] bg-elevated/50 rounded-lg px-2.5 py-1.5">
+            <Icon name="close" size={13} className="text-faint" /><ExceptionLabel exception={e} org={org} />
+            <button onClick={() => include(e)} aria-label={t('pol.includeBack')} className="text-faint hover:text-ink"><Icon name="close" size={14} /></button>
           </div>
         ))}
-        <div className="flex gap-2">
-          <Combobox value={excluded} onChange={setExcluded} className="flex-1" placeholder={t('pol.addExclusion')} options={excludable} />
-          <Button variant="secondary" onClick={exclude} disabled={!excluded}>{t('pol.exclude')}</Button>
-        </div>
+        <ScopeAdder org={org} label={t('pol.addExclusion')} action={t('pol.exclude')} icon="close" taken={exclusions.map((e) => scopeKey(e.scope_type, e.scope_id))} takenCovers
+          onAdd={(scope) => api.addPatchPolicyExclusion(policyId, scope)} onDone={changed} />
       </div>
     </Field>
   );

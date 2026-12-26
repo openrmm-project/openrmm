@@ -200,6 +200,9 @@ type Config struct {
 	// did is kept regardless of age — that record is the reason the log
 	// exists, and it is small. 0 keeps even the machine entries forever.
 	AuditRetentionDays int
+	// DeviceHistoryRetentionDays bounds device_events: what each device's
+	// History tab keeps of its own (docs/29-device-history.md).
+	DeviceHistoryRetentionDays int
 
 	// Sign in through an external identity provider (OpenID Connect). Off by
 	// default: a console that suddenly accepts a third party's word about who
@@ -389,6 +392,7 @@ func Load() (*Config, error) {
 		CheckResultRetentionDays:   envInt("RMM_CHECK_RESULT_RETENTION_DAYS", 90),
 		NotificationRetentionDays:  envInt("RMM_NOTIFICATION_RETENTION_DAYS", 90),
 		AuditRetentionDays:         envInt("RMM_AUDIT_RETENTION_DAYS", 90),
+		DeviceHistoryRetentionDays: envInt("RMM_DEVICE_HISTORY_RETENTION_DAYS", 365),
 
 		OIDCEnabled:       os.Getenv("RMM_OIDC_ENABLED") == "true",
 		OIDCIssuer:        strings.TrimRight(os.Getenv("RMM_OIDC_ISSUER"), "/"),
@@ -419,6 +423,11 @@ func Load() (*Config, error) {
 	}
 	if len(c.AdminToken) < 32 {
 		return nil, fmt.Errorf("RMM_ADMIN_TOKEN is too weak: use at least 32 characters (e.g. `openssl rand -hex 32`)")
+	}
+	// The value .env.example carries is long enough to pass the check above, and
+	// it is public: whoever knows it is an administrator of a server that kept it.
+	if strings.HasPrefix(strings.ToLower(c.AdminToken), "change-me") {
+		return nil, fmt.Errorf("RMM_ADMIN_TOKEN still has the public example value: replace it with a generated one (e.g. `openssl rand -hex 32`)")
 	}
 	if os.Getenv("RMM_REQUIRE_SETTINGS_ENCRYPTION_KEY") == "true" && len(c.SettingsEncryptionKey) < 32 {
 		return nil, fmt.Errorf("RMM_SETTINGS_ENCRYPTION_KEY is required and must contain at least 32 characters")

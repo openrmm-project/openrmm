@@ -59,6 +59,17 @@ var assignmentItems = `{"type":"object","properties":{
 	"os":{"type":"string","enum":["","windows","macos","linux"]},
 	"role":{"type":"string","enum":["","workstation","server"]}
 },"additionalProperties":false}`
+var exceptionItems = `{"type":"object","properties":{
+	"scope_type":{"type":"string","enum":["client","site","group","agent"],"description":"group is a department, agent a device"},
+	"scope_id":{"type":"string"}
+},"required":["scope_type","scope_id"],"additionalProperties":false}`
+
+// exceptionProps are the exceptions a policy or patch policy edit can add and
+// take back.
+var exceptionProps = `"exclude_devices":{"type":"array","maxItems":50,"items":{"type":"string"},"description":"device ids to leave out"},
+		"include_devices":{"type":"array","maxItems":50,"items":{"type":"string"},"description":"excluded device ids to take back"},
+		"exclude_scopes":{"type":"array","maxItems":50,"description":"clients, sites, departments or devices to leave out; a client, site or department covers every device in it, including devices that join later","items":` + exceptionItems + `},
+		"include_scopes":{"type":"array","maxItems":50,"description":"exceptions to take back","items":` + exceptionItems + `}`
 
 func editToolDef(name, what, fields, extra string) Tool {
 	props := `"id":{"type":"string","description":"the ` + what + ` to change"},
@@ -84,7 +95,7 @@ var editToolDefs = []Tool{
 	}},
 	{Type: "function", Function: FunctionDef{
 		Name:        "get_editable_object",
-		Description: "Read what an edit proposal can change of a library script, check, task, policy or patch policy: its editable fields, where a check or task applies (attachments as policy:<id> or agent:<id>), and a policy's assignments and excluded devices, with names. Base propose_*_edit on this.",
+		Description: "Read what an edit proposal can change of a library script, check, task, policy or patch policy: its editable fields, where a check or task applies (attachments as policy:<id> or agent:<id>), and a policy's assignments and exceptions (exclusions are device ids, excluded_scopes clients, sites and departments), with names. Base propose_*_edit on this.",
 		Parameters: json.RawMessage(`{"type":"object","properties":{
 			"kind":{"type":"string","enum":["script","check","task","policy","patch_policy"]},
 			"id":{"type":"string"}
@@ -100,13 +111,11 @@ var editToolDefs = []Tool{
 	editToolDef("propose_policy_edit", "policy", "name, description, and enabled only to switch it off (switching it on goes through its activation review)",
 		`"add_assignments":{"type":"array","maxItems":50,"items":`+assignmentItems+`},
 		"remove_assignments":{"type":"array","maxItems":50,"items":`+assignmentItems+`},
-		"exclude_devices":{"type":"array","maxItems":50,"items":{"type":"string"},"description":"device ids to leave out"},
-		"include_devices":{"type":"array","maxItems":50,"items":{"type":"string"},"description":"excluded device ids to take back"}`),
+		`+exceptionProps),
 	editToolDef("propose_patch_policy_edit", "patch policy", "name, enabled, auto_approve, auto_approve_age_days, exclusions, window_days, window_start_min, window_end_min, timezone, reboot",
 		`"add_assignments":{"type":"array","maxItems":50,"items":`+assignmentItems+`},
 		"remove_assignments":{"type":"array","maxItems":50,"items":`+assignmentItems+`},
-		"exclude_devices":{"type":"array","maxItems":50,"items":{"type":"string"}},
-		"include_devices":{"type":"array","maxItems":50,"items":{"type":"string"}}`),
+		`+exceptionProps),
 }
 
 // editToolPermission is the static permission of the edit tools; the object
@@ -307,6 +316,16 @@ func getEditableObject(ctx context.Context, tc ToolContext, args json.RawMessage
 				view.Exclusions = append(view.Exclusions, id)
 			}
 		}
+		view.ExcludedScopes = nil
+		for _, e := range t.View.ExcludedScopes {
+			ok, err := tc.Store.ExceptionVisibleToUser(ctx, tc.ScopeUserID, e)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				view.ExcludedScopes = append(view.ExcludedScopes, e)
+			}
+		}
 	}
 	return map[string]any{"kind": in.Kind, "id": in.ID, "name": t.Name, "current": view}, nil
 }
@@ -359,6 +378,17 @@ func proposeEdit(ctx context.Context, tc ToolContext, kind string, args json.Raw
 		}
 		if a.PolicyID != nil && tc.ScopeUserID != "" {
 			return nil, errors.New("only an unrestricted administrator may attach to a policy")
+		}
+	}
+	// A scope to leave out must exist, so the model corrects a wrong id now
+	// instead of the person finding out when the edit is applied.
+	for _, e := range in.ExcludeScopes {
+		ok, err := tc.Store.ScopeExists(ctx, e.ScopeType, e.ScopeID)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, fmt.Errorf("exclude_scopes: scope not found: %s %s", e.ScopeType, e.ScopeID)
 		}
 	}
 	if kind == models.EditCheck && len(in.Attach) > 0 {
@@ -422,6 +452,7 @@ func proposeEdit(ctx context.Context, tc ToolContext, kind string, args json.Raw
 		"attach": len(in.Attach), "detach": len(in.Detach),
 		"add_assignments": len(in.AddAssignments), "remove_assignments": len(in.RemoveAssignments),
 		"exclude_devices": len(in.ExcludeDevices), "include_devices": len(in.IncludeDevices),
+		"exclude_scopes": len(in.ExcludeScopes), "include_scopes": len(in.IncludeScopes),
 	} {
 		if n > 0 {
 			detail[key] = n

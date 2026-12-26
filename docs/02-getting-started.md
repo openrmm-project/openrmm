@@ -14,10 +14,18 @@
 
 ```bash
 cp .env.example .env
-# replace RMM_ADMIN_TOKEN with a generated value; AI keys are optional
+# replace RMM_ADMIN_TOKEN in it with a generated value (openssl rand -hex 32);
+# AI keys are optional
 docker compose up -d
-curl localhost:3005/healthz      # -> ok
+curl localhost:3005/healthz      # -> ok, once the server has started
+
+# the commands further down read the token from the shell
+export RMM_ADMIN_TOKEN="$(sed -n 's/^RMM_ADMIN_TOKEN=//p' .env)"
 ```
+
+The server connects to this development database as its owner and applies the
+migrations when it starts, as the production Compose file does. To work with the
+restricted role instead, see [below](#use-the-restricted-database-role).
 
 The stack runs as the Compose project `openrmm-dev`, so it never shares
 containers or volumes with a production install from `deploy/` (project
@@ -41,10 +49,10 @@ make build
 ./bin/rmm-server
 ```
 
-Immutable migrations (`internal/store/migrations`, `001_baseline` through
-`019_oidc_browser_handoff` today) are embedded and applied before the listener
-starts; recorded names and checksums are validated on every start.
-`db/schema.sql` is a current snapshot, not the migration runner.
+Immutable migrations (the numbered files in `internal/store/migrations`) are
+embedded and applied before the listener starts; recorded names and checksums are
+validated on every start. `db/schema.sql` is a current snapshot, not the migration
+runner.
 
 In production the serving role should not own the schema — the audit trail's
 append-only guarantee depends on it being unable to delete from its own table.
@@ -56,11 +64,33 @@ RMM_DATABASE_URL=<owner dsn> ./bin/rmm-server -migrate-only
 ```
 
 A server whose role cannot change the schema stops with that instruction instead
-of a bare permission error. With Compose, `make migrate` runs the same thing in a
-one-shot `server` container, using the owner DSN in `RMM_MIGRATE_DATABASE_URL`
-(see `.env.example`).
-The remaining direct-server examples use port `8080`; replace it with `3005` when
-using the bundled Docker Compose frontend/proxy.
+of a bare permission error.
+
+### Use the restricted database role
+
+The development stack can serve as the restricted `openrmm_app` role too, for
+example to test a migration's grants. Start the stack once, so that the
+migrations create the role. Then give the role a password and put the same value in
+`APP_DB_PASSWORD` in `.env` (letters and digits only, since it becomes part of a URL):
+
+```bash
+docker compose exec postgres psql -U rmm -c "ALTER ROLE openrmm_app WITH LOGIN PASSWORD '<password>'"
+docker compose up -d
+```
+
+From then on the server cannot apply migrations itself. After pulling a version
+that has a new one, run it as the owner, in a one-shot `server` container:
+
+```bash
+docker compose build
+make migrate RMM_MIGRATE_DATABASE_URL='postgres://rmm:rmm@postgres:5432/rmm?sslmode=disable'
+docker compose up -d
+```
+
+## Ports in the examples below
+
+The examples use port `8080`, a server run directly. With Docker Compose, use
+`3005` instead.
 
 ## Create the first console user
 
@@ -71,7 +101,7 @@ administrator with that token; the call works only while no user exists:
 ```bash
 curl -s -X POST localhost:8080/api/auth/bootstrap \
   -H "Authorization: Bearer $RMM_ADMIN_TOKEN" -H "Content-Type: application/json" \
-  -d '{"username":"admin","password":"<at least 12 characters>"}' | jq '{role, user: .user.username}'
+  -d '{"username":"admin","password":"<12+ characters, an uppercase letter and a symbol>"}' | jq '{role, user: .user.username}'
 ```
 
 Then open the console (`http://localhost:3005` with Compose), sign in, and turn on
@@ -88,14 +118,21 @@ TOKEN=$(curl -s -X POST localhost:8080/api/enroll-tokens \
   -H "Content-Type: application/json" \
   -d '{"description":"lab","uses":1}' | jq -r .token)
 
-# 2. Enroll once (stores the identity), then run the long-lived agent without
-# retaining the bootstrap token in its process/service arguments.
-./bin/rmm-agent -server ws://localhost:8080/ws/agent -enroll-token "$TOKEN" -enroll-only
-./bin/rmm-agent -server ws://localhost:8080/ws/agent
+# 2. Build the agent, if you have not run `make build`.
+make agent
 
-# 3. Confirm it registered.
+# 3. Enroll once (stores the identity), then run the long-lived agent without
+# retaining the bootstrap token in its process/service arguments.
+./bin/rmm-agent -lab-mode -server ws://localhost:8080/ws/agent -enroll-token "$TOKEN" -enroll-only
+./bin/rmm-agent -lab-mode -server ws://localhost:8080/ws/agent
+
+# 4. In another terminal, confirm it registered.
 curl -s localhost:8080/api/devices -H "Authorization: Bearer $RMM_ADMIN_TOKEN" | jq
 ```
+
+`-lab-mode` is needed because this address is `ws://`: without it the agent accepts
+only `wss://` and requires an update signing key. Use it only on an isolated
+development machine.
 
 Cross-compile the agent for endpoints with `make agent-all` (publish with
 `make agent-dist`). Both **amd64 and arm64** are built for Windows, Linux, and

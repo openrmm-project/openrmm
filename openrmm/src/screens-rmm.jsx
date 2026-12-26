@@ -347,30 +347,24 @@ function AlertSuppressionsModal({ onClose, devMap }) {
   const suppressionsQ = useQuery(['alert-suppressions'], () => api.listAlertSuppressions({ active: false }), { invalidateOn: ['alerts'] });
   const checksQ = useQuery(['suppression-checks'], () => api.listChecks(), { invalidateOn: ['checks'] });
   const policiesQ = useQuery(['suppression-policies'], () => api.listPolicies(), { invalidateOn: ['policies'] });
-  const clientsQ = useQuery(['suppression-clients'], () => api.listClients(), { invalidateOn: ['org'] });
-  const sitesQ = useQuery(['suppression-sites'], () => api.listSites(), { invalidateOn: ['org'] });
-  const groupsQ = useQuery(['suppression-groups'], () => api.listGroups(), { invalidateOn: ['groups'] });
+  const org = useScopeOrg(devMap);
   const asLocalInput = (date) => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   const [kind, setKind] = useState('maintenance');
-  const [scopeType, setScopeType] = useState('agent');
-  const [scopeID, setScopeID] = useState('');
+  const [scopeType, setScopeType] = useState('place'); // a place in the tree, a check or a policy
+  const [scopeID, setScopeID] = useState('');          // the place's key, or the id
   const [startsAt, setStartsAt] = useState('');
   const [endsAt, setEndsAt] = useState(asLocalInput(new Date(Date.now() + 60 * 60000)));
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const optionsByType = {
-    agent: Object.values(devMap).map((x) => ({ value: x.id, label: x.hostname, group: t('sup.group.agent') })),
     check: (checksQ.data?.checks || []).map((x) => ({ value: x.id, label: x.name, group: t('sup.group.check') })),
     policy: (policiesQ.data?.policies || []).map((x) => ({ value: x.id, label: x.name, group: t('sup.group.policy') })),
-    client: (clientsQ.data?.clients || []).map((x) => ({ value: x.id, label: x.name, group: t('sup.group.client') })),
-    site: (sitesQ.data?.sites || []).map((x) => ({ value: x.id, label: x.name, group: t('sup.group.site') })),
-    group: (groupsQ.data?.groups || []).map((x) => ({ value: x.id, label: x.name, group: t('sup.group.group') })),
   };
   const create = async () => {
     if (!scopeID || !endsAt) return;
     setBusy(true);
     try {
-      await api.createAlertSuppression({ kind, scope_type: scopeType, scope_id: scopeID, starts_at: startsAt ? new Date(startsAt).toISOString() : undefined, ends_at: new Date(endsAt).toISOString(), reason });
+      await api.createAlertSuppression({ kind, ...(scopeType === 'place' ? scopeOf(scopeID) : { scope_type: scopeType, scope_id: scopeID }), starts_at: startsAt ? new Date(startsAt).toISOString() : undefined, ends_at: new Date(endsAt).toISOString(), reason });
       toast.success(kind === 'maintenance' ? t('sup.maintenanceScheduled') : t('sup.silenceCreated'));
       setReason(''); setStartsAt(''); setEndsAt(asLocalInput(new Date(Date.now() + 60 * 60000)));
     } catch (e) { toast.error(t('sup.createFailed'), e.message); } finally { setBusy(false); }
@@ -384,14 +378,16 @@ function AlertSuppressionsModal({ onClose, devMap }) {
     <div className="px-5 py-4 border-b border-line flex items-center justify-between"><div><div className="text-[15px] font-semibold text-ink">{t('alerts.silences')}</div><div className="text-[11.5px] text-muted mt-0.5">{t('sup.subtitle')}</div></div><button onClick={onClose} className="text-faint hover:text-ink"><Icon name="close" size={18} /></button></div>
     <div className="p-5 max-h-[72vh] overflow-y-auto scroll-area space-y-5">
       <Card className="p-4 space-y-3">
-        <div className="grid sm:grid-cols-2 gap-3"><Field label={t('sup.type')}><Select value={kind} onChange={(e) => setKind(e.target.value)}><option value="maintenance">{t('sup.kind.maintenance')}</option><option value="silence">{t('sup.kind.silence')}</option></Select></Field><Field label={t('sup.scope')}><Select value={scopeType} onChange={(e) => { setScopeType(e.target.value); setScopeID(''); }}>{['agent', 'check', 'policy', 'group', 'site', 'client'].map((s) => <option key={s} value={s}>{t('sup.scope.' + s)}</option>)}</Select></Field></div>
-        <Field label={t('sup.target')}><Combobox value={scopeID} onChange={setScopeID} options={optionsByType[scopeType] || []} placeholder={t('sup.selectTarget')} /></Field>
+        <div className="grid sm:grid-cols-2 gap-3"><Field label={t('sup.type')}><Select value={kind} onChange={(e) => setKind(e.target.value)}><option value="maintenance">{t('sup.kind.maintenance')}</option><option value="silence">{t('sup.kind.silence')}</option></Select></Field><Field label={t('sup.scope')}><Select value={scopeType} onChange={(e) => { setScopeType(e.target.value); setScopeID(''); }}>{['place', 'check', 'policy'].map((s) => <option key={s} value={s}>{t('sup.scope.' + s)}</option>)}</Select></Field></div>
+        {scopeType === 'place'
+          ? <Field group label={t('sup.target')}><ScopeTree org={org} label={t('sup.target')} single selected={scopeID ? [scopeID] : []} onChange={([key]) => setScopeID(key)} /></Field>
+          : <Field label={t('sup.target')}><Combobox value={scopeID} onChange={setScopeID} options={optionsByType[scopeType]} placeholder={t('sup.selectTarget')} /></Field>}
         <div className="grid sm:grid-cols-2 gap-3"><Field label={t('sup.starts')} hint={t('sup.startsHint')}><Input type="datetime-local" value={startsAt} onChange={(e) => setStartsAt(e.target.value)} /></Field><Field label={t('sup.ends')}><Input type="datetime-local" value={endsAt} onChange={(e) => setEndsAt(e.target.value)} /></Field></div>
         <Field label={t('sup.reason')}><Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder={t('sup.reasonPlaceholder')} /></Field>
         <div className="flex justify-end"><Button variant="primary" loading={busy} disabled={!scopeID || !endsAt} onClick={create}>{t('action.create')}</Button></div>
       </Card>
       <div><div className="text-[12px] font-semibold text-muted mb-2">{t('sup.history')}</div><div className="space-y-2">
-        {rows.map((row) => { const active = !row.canceled_at && new Date(row.ends_at) > new Date(); return <div key={row.id} className="rounded-lg border border-line bg-card px-3 py-2.5 flex items-center gap-3"><StatusPill status={active ? 'running' : row.canceled_at ? 'rejected' : 'resolved'} label={active ? tEnum('sup.kind', row.kind) : row.canceled_at ? t('sup.canceledBadge') : t('sup.ended')} size="sm" /><div className="min-w-0 flex-1"><div className="text-[12.5px] text-ink">{tEnum('sup.scope', row.scope_type)} · <span className="mono">{row.scope_id.slice(0, 10)}</span></div><div className="text-[11px] text-muted truncate">{fmtTime(row.starts_at)} → {fmtTime(row.ends_at)}{row.reason ? ` · ${row.reason}` : ''}</div></div>{active && <Button size="sm" variant="ghost" onClick={() => cancel(row)}>{t('action.cancel')}</Button>}</div>; })}
+        {rows.map((row) => { const active = !row.canceled_at && new Date(row.ends_at) > new Date(); return <div key={row.id} className="rounded-lg border border-line bg-card px-3 py-2.5 flex items-center gap-3"><StatusPill status={active ? 'running' : row.canceled_at ? 'rejected' : 'resolved'} label={active ? tEnum('sup.kind', row.kind) : row.canceled_at ? t('sup.canceledBadge') : t('sup.ended')} size="sm" /><div className="min-w-0 flex-1"><div className="text-[12.5px] text-ink">{tEnum('sup.scope', row.scope_type)} · <ScopePlace org={org} type={row.scope_type} id={row.scope_id} name={optionsByType[row.scope_type]?.find((o) => o.value === row.scope_id)?.label} /></div><div className="text-[11px] text-muted truncate">{fmtTime(row.starts_at)} → {fmtTime(row.ends_at)}{row.reason ? ` · ${row.reason}` : ''}</div></div>{active && <Button size="sm" variant="ghost" onClick={() => cancel(row)}>{t('action.cancel')}</Button>}</div>; })}
         {!suppressionsQ.loading && rows.length === 0 && <div className="text-[12px] text-faint py-4 text-center">{t('sup.none')}</div>}
       </div></div>
     </div>
@@ -658,7 +654,7 @@ function CheckEditor({ check, onClose, devMap, policies, defaultPolicyId }) {
 
   return (
     <>
-    <Modal open onClose={onClose} width="max-w-lg">
+    <Modal open onClose={onClose} width="max-w-2xl">
       <div className="px-5 py-4 border-b border-line flex items-center justify-between"><div className="text-[15px] font-semibold text-ink">{check ? t('checks.editTitle') : t('checks.new')}</div><button onClick={onClose} className="text-faint hover:text-ink"><Icon name="close" size={18} /></button></div>
       <fieldset disabled={overrideLocked} className="p-5 space-y-4 max-h-[70vh] overflow-y-auto scroll-area">
         <div className="grid grid-cols-2 gap-3">
@@ -666,7 +662,7 @@ function CheckEditor({ check, onClose, devMap, policies, defaultPolicyId }) {
           <Field label={t('checks.name')}><Input value={name} onChange={(e) => setName(e.target.value)} placeholder={ct.label} /></Field>
         </div>
         <PolicyAttachmentActions kind="check" item={check} policyId={defaultPolicyId} onDone={onClose} />
-        <Field label={t('checks.applyTo')}><AttachmentsField value={atts} onChange={setAtts} devMap={devMap} policies={policies} /></Field>
+        <Field group label={t('checks.applyTo')}><AttachmentsField value={atts} onChange={setAtts} devMap={devMap} policies={policies} /></Field>
         {ct.server && <ServerRuleFields type={type} value={ruleCfg} onChange={setRuleCfg} disabled={overrideLocked} />}
         {ct.server && canManageOverrides && (canOverride || (overrideTargetsLoaded && ruleCfg.override_parent)) &&
           <label className="flex items-start gap-2.5"><Toggle checked={!!ruleCfg.override_parent} onChange={(next) => setRuleCfg((prev) => ({ ...prev, override_parent: next }))} /><span className="text-[13px] text-ink">{t('rules.overrideParent')}</span></label>}
@@ -684,7 +680,7 @@ function CheckEditor({ check, onClose, devMap, policies, defaultPolicyId }) {
         )}
         {(ct.dir === 'state' || ct.dir === 'script') && <Field label={t('checks.intervalSec')} className="w-40"><Input type="number" value={interval} onChange={(e) => setInterval(e.target.value)} /></Field>}
         {!ct.server && <div className="rounded-xl border border-line bg-elevated/30 p-3 space-y-3"><div className="text-[12px] font-semibold text-ink">{t('checks.reliability')}</div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3"><Field label={t('checks.failuresToAlert')}><Input type="number" min="1" max="100" value={failureCount} onChange={(e) => setFailureCount(e.target.value)} /></Field><Field label={t('checks.successesToRecover')}><Input type="number" min="1" max="100" value={recoveryCount} onChange={(e) => setRecoveryCount(e.target.value)} /></Field><Field label={t('checks.timeout')}><Input type="number" min="5" value={timeout} onChange={(e) => setTimeoutSec(e.target.value)} /></Field><Field label={t('checks.timeouts')}><Select value={timeoutPolicy} onChange={(e) => setTimeoutPolicy(e.target.value)}><option value="count">{t('checks.timeoutCount')}</option><option value="ignore">{t('checks.timeoutIgnore')}</option></Select></Field><Field label={t('checks.cooldown')}><Input type="number" min="0" value={cooldown} onChange={(e) => setCooldown(e.target.value)} /></Field>{(ct.dir === 'low' || ct.dir === 'high') && <Field label={t('checks.hysteresis')}><Input type="number" min="0" max="100" step="0.1" value={hysteresis} onChange={(e) => setHysteresis(e.target.value)} /></Field>}</div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 items-end gap-3"><Field label={t('checks.failuresToAlert')}><Input type="number" min="1" max="100" value={failureCount} onChange={(e) => setFailureCount(e.target.value)} /></Field><Field label={t('checks.successesToRecover')}><Input type="number" min="1" max="100" value={recoveryCount} onChange={(e) => setRecoveryCount(e.target.value)} /></Field><Field label={t('checks.timeout')}><Input type="number" min="5" value={timeout} onChange={(e) => setTimeoutSec(e.target.value)} /></Field><Field label={t('checks.timeouts')}><Select value={timeoutPolicy} onChange={(e) => setTimeoutPolicy(e.target.value)}><option value="count">{t('checks.timeoutCount')}</option><option value="ignore">{t('checks.timeoutIgnore')}</option></Select></Field><Field label={t('checks.cooldown')}><Input type="number" min="0" value={cooldown} onChange={(e) => setCooldown(e.target.value)} /></Field>{(ct.dir === 'low' || ct.dir === 'high') && <Field label={t('checks.hysteresis')}><Input type="number" min="0" max="100" step="0.1" value={hysteresis} onChange={(e) => setHysteresis(e.target.value)} /></Field>}</div>
         </div>}
         <label className="flex items-center gap-2.5"><Toggle checked={enabled} onChange={(next) => { setEnabled(next); toast.info(next ? t('checks.willEnable') : t('checks.willDisable')); }} /><span className="text-[13px] text-ink">{t('checks.enabledLabel')}</span></label>
         <div className="flex items-start gap-2 rounded-lg border border-line bg-elevated/40 px-3 py-2 text-[11.5px] text-muted"><Icon name="info" size={14} className="mt-0.5 shrink-0 text-faint" />{ct.server ? t('rules.serverHelp') : type === 'linuxservice' ? t('check.service.linuxHint') : type === 'macservice' ? t('check.service.macHint') : ct.dir === 'low' ? t('checks.help.low') : ct.dir === 'high' ? t('checks.help.high') : type === 'ping' ? t('checks.help.ping') : ct.dir === 'state' ? t('checks.help.state') : t('checks.help.script')}</div>
@@ -728,23 +724,32 @@ async function syncAttachments(kind, id, before, after) {
 }
 
 // AttachmentsField edits where a check or task applies: each policy or device
-// is a removable chip, and the searchable picker adds more.
+// is a removable chip. Policies come from a searchable list, devices from the
+// tree of clients and sites. A client, site or department is not a target here:
+// a policy covers those, with the devices that join later.
 function AttachmentsField({ value, onChange, devMap, policies, disabled }) {
   const keys = new Set(value.map(attachmentKey));
-  const options = [
-    ...Object.values(devMap).filter((d) => !keys.has('dev:' + d.id)).map((d) => ({ value: 'dev:' + d.id, label: d.hostname, group: t('sup.group.agent') })),
-    ...policies.filter((p) => !keys.has('pol:' + p.id)).map((p) => ({ value: 'pol:' + p.id, label: t('checks.policySuffix', { name: p.name }), group: t('sup.group.policy') })),
-  ];
-  const add = (v) => { if (v) onChange([...value, v.startsWith('pol:') ? { policy_id: v.slice(4) } : { agent_id: v.slice(4) }]); };
+  const org = useScopeOrg(devMap);
+  const [picking, setPicking] = useState(false);
+  const options = policies.filter((p) => !keys.has('pol:' + p.id)).map((p) => ({ value: p.id, label: p.name }));
+  const devices = value.filter((a) => a.agent_id).map((a) => scopeKey('agent', a.agent_id));
+  const pickDevices = (chosen) => {
+    const now = new Set(chosen), before = new Set(devices);
+    onChange([...value.filter((a) => !a.agent_id || now.has(scopeKey('agent', a.agent_id))), ...chosen.filter((key) => !before.has(key)).map((key) => ({ agent_id: scopeOf(key).scope_id }))]);
+  };
   return (
     <div className="space-y-2" data-attachments="">
       {value.length > 0 && <div className="flex flex-wrap gap-1.5">{value.map((a) => { const label = attachmentLabel(a, devMap, policies); return (
         <span key={attachmentKey(a)} className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-raised px-2 py-1 text-[12px] text-ink">
           <Icon name={a.policy_id ? 'policy' : 'devices'} size={12} className={a.policy_id ? 'text-brandhi' : 'text-faint'} />
-          <span className="truncate max-w-[200px]">{label}</span>
+          <span className="truncate max-w-[200px]" title={a.agent_id ? scopePath(org.index, scopeKey('agent', a.agent_id), label) : label}>{label}</span>
           {!disabled && <button type="button" aria-label={t('action.remove') + ': ' + label} onClick={() => onChange(value.filter((x) => attachmentKey(x) !== attachmentKey(a)))} className="text-faint hover:text-ink"><Icon name="close" size={12} /></button>}
         </span>); })}</div>}
-      {!disabled && <Combobox value="" onChange={add} placeholder={t('attach.add')} options={options} />}
+      {!disabled && <div className="flex flex-wrap items-center gap-2">
+        <Combobox value="" onChange={(id) => { if (id) onChange([...value, { policy_id: id }]); }} className="flex-1 min-w-[180px]" placeholder={t('attach.addPolicy')} options={options} />
+        <Button variant="secondary" icon={picking ? 'chevdown' : 'plus'} aria-expanded={picking} onClick={() => setPicking(!picking)}>{t('attach.addDevices')}</Button>
+      </div>}
+      {!disabled && picking && <ScopeTree org={org} label={t('attach.addDevices')} pickable={(node) => node.type === 'agent'} selected={devices} onChange={pickDevices} />}
       {value.length === 0 && <p className="text-[11.5px] text-faint">{t('attach.noneHint')}</p>}
       {value.length > 1 && <p className="text-[11.5px] text-muted flex items-center gap-1.5"><Icon name="info" size={13} className="text-faint" />{t('attach.sharedNote', { n: value.length })}</p>}
     </div>
@@ -829,8 +834,9 @@ function editValue(v) {
 }
 
 // editDiff lists what a proposal changes between the object now and after:
-// the fields that differ, and the attachments, assignments and exclusions it
-// adds or removes.
+// the fields that differ, and the attachments, assignments and exceptions it
+// adds or removes. Exceptions arrive as device ids and as other scopes; the
+// diff holds them as one list of scopes.
 function editDiff(current, proposed) {
   const fields = [];
   const keys = new Set([...Object.keys(current?.fields || {}), ...Object.keys(proposed?.fields || {})]);
@@ -843,11 +849,12 @@ function editDiff(current, proposed) {
     return { added: (b || []).filter((x) => !was.has(key(x))), removed: (a || []).filter((x) => !now.has(key(x))) };
   };
   const asg = (x) => [x.scope_type, x.scope_id || '', x.os || '', x.role || ''].join('|');
+  const exceptions = (v) => [...(v?.exclusions || []).map((id) => ({ scope_type: 'agent', scope_id: id })), ...(v?.excluded_scopes || [])];
   return {
     fields,
     attachments: listDiff(current?.attachments, proposed?.attachments, (x) => x),
     assignments: listDiff(current?.assignments, proposed?.assignments, asg),
-    exclusions: listDiff(current?.exclusions, proposed?.exclusions, (x) => x),
+    exclusions: listDiff(exceptions(current), exceptions(proposed), asg),
   };
 }
 
@@ -862,14 +869,15 @@ function EditProposalReview({ id, onClose }) {
   const d = q.data;
   const p = d?.proposal;
   const names = d?.names || {};
-  const label = (key) => names[key] || key.slice(key.indexOf(':') + 1);
+  const org = useScopeOrg();
+  const label = (key) => scopePath(org.index, key, names[key]);
   const fieldValue = (key, v) => {
     if (key === 'trigger_check_ids' && Array.isArray(v)) {
       return v.length ? v.map((id) => (names['check:' + id] ? `${names['check:' + id]} (${id})` : id)).join('\n') : '—';
     }
     return editValue(v);
   };
-  const asgLabel = (a) => (a.scope_type === 'global' ? t('pol.scope.global') : t('sup.group.' + (a.scope_type === 'group' ? 'group' : a.scope_type)) + ': ' + label(a.scope_type + ':' + a.scope_id))
+  const asgLabel = (a) => (a.scope_type === 'global' ? t('pol.scope.global') : t('sup.scope.' + a.scope_type) + ': ' + label(a.scope_type + ':' + a.scope_id))
     + (a.os ? ' · ' + a.os : '') + (a.role ? ' · ' + a.role : '');
   const diff = d && !d.gone ? editDiff(d.current, d.proposed) : null;
   const canDecide = p && can(EDIT_MANAGE[p.kind]) && p.status === 'pending';
@@ -914,8 +922,8 @@ function EditProposalReview({ id, onClose }) {
           {changeList(t('edits.attachRemoved'), diff.attachments.removed, label)}
           {changeList(t('edits.assignAdded'), diff.assignments.added, asgLabel)}
           {changeList(t('edits.assignRemoved'), diff.assignments.removed, asgLabel)}
-          {changeList(t('edits.excluded'), diff.exclusions.added, (x) => label('agent:' + x))}
-          {changeList(t('edits.included'), diff.exclusions.removed, (x) => label('agent:' + x))}
+          {changeList(t('edits.excluded'), diff.exclusions.added, asgLabel)}
+          {changeList(t('edits.included'), diff.exclusions.removed, asgLabel)}
         </>}
       </div>
       <div className="px-5 py-3.5 border-t border-line flex items-center gap-2">
@@ -1017,6 +1025,28 @@ function TargetChips({ os, role }) {
     <span className="inline-flex flex-wrap gap-1">
       {os && <span className="rounded-md border border-line2 px-1.5 py-0.5 text-[10.5px] text-muted">{t('target.os.' + os)}</span>}
       {role && <span className="rounded-md border border-line2 px-1.5 py-0.5 text-[10.5px] text-muted">{t('target.role.' + role)}</span>}
+    </span>
+  );
+}
+
+// ScopeBadge says what a policy's assignment or exception names: a client, a
+// site, a department, a device or, for an assignment, every device.
+function ScopeBadge({ type }) {
+  const tone = type === 'agent' ? 'text-run bg-runsoft border-run/25' : type === 'group' ? 'text-ok bg-oksoft border-ok/25'
+    : type === 'site' ? 'text-warn bg-warnsoft border-warn/25' : 'text-brandhi bg-brandsoft border-brand/25';
+  return <span className={cx('inline-flex items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[10.5px] font-semibold uppercase shrink-0', tone)}>{tEnum('pol.scope', type)}</span>;
+}
+
+// ExceptionLabel is one thing a policy or patch policy leaves out: what it is,
+// its name with the client and site it is in, and how many devices are in it now,
+// once every list that says so has loaded.
+function ExceptionLabel({ exception: e, org }) {
+  const node = !org.loading && !org.error && org.index.nodes.get(scopeKey(e.scope_type, e.scope_id));
+  return (
+    <span className="flex-1 min-w-0 flex flex-wrap items-center gap-2 text-ink">
+      <ScopeBadge type={e.scope_type} />
+      <ScopePlace org={org} type={e.scope_type} id={e.scope_id} name={e.name} />
+      {node && e.scope_type !== 'agent' && org.index.devices > 0 && <span className="text-[11.5px] text-faint">{tn('bulk.devices', node.devices)}</span>}
     </span>
   );
 }
@@ -1301,7 +1331,7 @@ function TaskEditor({ task, onClose, devMap, policies, scripts, defaultPolicyId 
       <div className="p-5 space-y-4">
         <Field label={t('checks.name')}><Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('tasks.namePlaceholder')} /></Field>
         {!onFailure && <PolicyAttachmentActions kind="task" item={task} policyId={defaultPolicyId} onDone={onClose} />}
-        {!onFailure && <Field label={t('checks.applyTo')}><AttachmentsField value={atts} onChange={setAtts} devMap={devMap} policies={policies} /></Field>}
+        {!onFailure && <Field group label={t('checks.applyTo')}><AttachmentsField value={atts} onChange={setAtts} devMap={devMap} policies={policies} /></Field>}
         <Field label={t('tasks.col.script')}><Combobox value={scriptId} onChange={setScriptId} placeholder={t('tasks.chooseScript')}
           options={scripts.map((s) => ({ value: s.id, label: s.name }))} /></Field>
         {inline && <CodeBlock code={task.script} shell={task.shell} maxHeight={180} label={task.shell} />}
@@ -1371,6 +1401,8 @@ window.ReviewRow = ReviewRow;
 window.TaskReview = TaskReview;
 window.TargetSelects = TargetSelects;
 window.TargetChips = TargetChips;
+window.ScopeBadge = ScopeBadge;
+window.ExceptionLabel = ExceptionLabel;
 window.DEVICE_ROLES = DEVICE_ROLES;
 window.CheckReview = CheckReview;
 window.CHECK_TYPES = CHECK_TYPES;

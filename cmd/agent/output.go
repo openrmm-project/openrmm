@@ -125,8 +125,10 @@ const psUTF8Output = "try { [Console]::OutputEncoding = New-Object System.Text.U
 // When the program fails, the error carries what it wrote to stderr (its last
 // stderrLimit bytes): "exit status 1" alone said nothing about why.
 func agentPowerShell(ctx context.Context, script string) (string, error) {
-	out, err := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", psUTF8Output+script).Output()
-	if err != nil {
+	cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", psUTF8Output+script)
+	cmd.WaitDelay = scriptOutputWait // a program it started may keep the output open
+	out, err := cmd.Output()
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		return "", withStderr(err)
 	}
 	return strings.TrimPrefix(decodeConsoleOutput(out), "\ufeff"), nil

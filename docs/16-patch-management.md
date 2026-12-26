@@ -10,17 +10,21 @@
 2. The agent shells out to the native OS update mechanism and sends a
    `patch_report` of currently missing updates.
 3. The server upserts the global `(os, identifier)` catalog and per-device state.
-4. An operator creates an approval/decline decision at global, client, site or
-   device scope, or a policy auto-approves matching classifications after the
+4. An operator creates an approval/decline decision at global, client, site,
+   department or device scope, or a policy auto-approves matching classifications after the
    configured age. A device that reports the patch later, or reports it again
    after an install, takes the most specific decision that covers it (device,
-   then site, then client, then global); without one it is pending. The newest
+   then department, site, client and global); without one it is pending. The newest
    decision replaces the narrower ones inside its scope, so a fleet-wide
    approval is not undone by a site's older decline on that site's next scan.
    Approving again moves failed installs back to approved, which retries them.
+   A Windows feature update is never approved by a policy (see "Windows
+   feature updates" below).
 5. Manual or in-window policy installation claims only identifiers currently
    approved for that device, marks them installing, and sends an explicit
    `patch_install` list. An empty list never means "install everything".
+   Windows feature updates go in a `patch_install` of their own, sent after
+   the other patches and marked `feature_updates`.
 6. `patch_result` records each outcome and sets `reboot_pending` when needed.
    Every requested identifier gets a result. On Windows a failure says why:
    the install and download `ResultCode` and `HResult` of the update
@@ -149,19 +153,96 @@ The agent remains CGO-free and invokes native tools:
 - Windows: PowerShell/WUA;
 - Debian/Ubuntu: apt tooling;
 - Fedora/RHEL family: dnf update metadata;
-- macOS: `softwareupdate`.
+- macOS: Before installing, the agent runs `/usr/sbin/softwareupdate -l`
+  again with the C locale. It installs each approved label separately,
+  starting with listed updates that need no action. One failure leaves
+  earlier results intact. All calls share the 45-minute install deadline.
+  The list command gets at most five of those minutes.
+
+A successful install requests a restart when the list says `Action: restart`
+or the installer asks for one. If the list command fails, a successful
+install requests a restart as a precaution. If the command succeeds but a
+label has disappeared, only an explicit installer request sets that flag.
+
+**Manual shutdown on macOS.** When the list says `Action: shut down`, the
+agent leaves that update for an operator to install on the Mac. If only
+the installer reports that the Mac must shut down, shut it down to finish
+the update and scan again. In both cases the update appears as **Failed**
+with instructions. The agent never powers off the Mac. A shutdown requested
+during installation suppresses the automatic restart request for that run.
+A restart already pending from an earlier run remains pending.
+
+On a Mac with Apple silicon, `softwareupdate` installs a macOS update only with
+the password of a user who owns the volume (its `--user` and `--stdinpass`
+options). The agent has no such password, so that install fails and the update
+shows as failed: install it on the Mac, or through an MDM. The agent tries the other approved updates independently within the time limit.
 
 Metadata quality differs by OS: CVEs and classification are as complete as
 what each update mechanism reports.
 
+On Windows the classification comes from the update's categories, matched by
+their Windows Update category IDs: a category's name is in the endpoint's
+display language, so a Portuguese Windows reports "Atualizações de Segurança"
+instead of "Security Updates". An update in the Security Updates category is
+`security`; one in the Upgrades category is `upgrade`; any other takes its MSRC
+severity (`critical`, `important`, `moderate`, `low` as `optional`), or `other`
+when it has none.
+
+### Windows feature updates
+
+A feature update (the Upgrades category, such as a new Windows 11 version or
+the move from Windows 10 to 11) is a new version of Windows, not a fix for the
+installed one. It downloads several gigabytes, installs for a long time, and
+needs a restart to finish. It has no MSRC severity, so it used to be classified
+`other`, where a patch policy that auto-approves `other` would pick it up. It
+has a classification of its own, `upgrade`:
+
+- No patch policy approves it. A policy cannot list `upgrade` among its
+  auto-approve classes (the API, the console and AI Chat/MCP refuse it), and
+  automatic approval skips it even for a policy saved before that check.
+- It installs only once a person approves it, at any scope, in Patches. The
+  Catalog asks where the approval applies (see "Where a decision applies"). The
+  install claims a feature update only when the most specific recorded decision
+  for the device is an approval; automatic approval records no decision. A
+  feature update a policy approved while it was still `other` goes back to
+  pending at the scheduler's next pass (`ResetAutomaticFeatureUpdateApprovals`),
+  so the maintenance window no longer waits on it.
+- Once one agent reports an update as `upgrade`, the catalog keeps that
+  classification against an older agent's `other`, which is what it sends for
+  a feature update. Any other report still replaces it, including `other`
+  from an agent that tells feature updates apart (`classifies_upgrades` in its
+  report).
+- The agent checks the category again before installing. It refuses a feature
+  update in a request that is not marked `feature_updates`, so a stale
+  classification in the catalog does not start one. The refusal is reported as
+  the update's error; scan the device again, then approve the feature update.
+- The server sends approved feature updates in a `patch_install` of their own,
+  after the other patches and marked `feature_updates`. The agent runs one
+  install request at a time and gives this one 6 hours instead of 45 minutes:
+  the time covers the download (5 to 7 GB for a full upgrade) as well as the
+  install before the restart, which Windows Update runs at low priority and
+  for which Microsoft allows up to 4 hours. An agent from before the field
+  applies 45 minutes. An install that reaches its limit is reported as failed,
+  saying it did not finish in time; the next scan shows whether the update is
+  still missing. Scans requested meanwhile are declined as `busy`, and the
+  agent does not update itself until the install ends. A result that is ready
+  while the connection is down is sent on the next connection.
+- An automatic restart is not sent while an install is running, so it does not
+  reach the device hours later, outside the maintenance window. A restart
+  requested by hand waits on the device for the install to end.
+- The restart that completes the upgrade follows the policy's reboot setting,
+  or is requested by hand.
+
 ## Data model
 
 - `patches`: catalog deduplicated by `(os, identifier)`, with title,
-  classification, KB, CVEs, reboot flag and first/last seen.
+  classification (`security`, `critical`, `important`, `moderate`,
+  `optional`, `other`, or `upgrade` for a Windows feature update), KB, CVEs,
+  reboot flag and first/last seen.
 - `agent_patches`: device state (`missing`, `approved`, `installing`, `installed`,
   `failed`, `excluded`), available version, timestamps and error.
 - `patch_approvals`: latest manual/policy `approve` or `decline` decision at
-  global, client, site or agent scope.
+  global, client, site, department (`group`) or agent scope.
 - `patch_policies`: enabled flag, auto-approve classifications/age, exclusions,
   maintenance window in the policy's time zone, and reboot mode.
 - `patch_policy_assignments`: policy to client/site/agent.
@@ -184,13 +265,54 @@ POST /api/patches/scan                   { agent_ids?: [...], refresh_metadata?:
 POST /api/devices/{id}/patches/install   { identifiers: [...] }
 POST /api/devices/{id}/reboot            { force?: false }
 GET  /api/patches[?approval=pending|approved|declined]
-POST /api/patches/{id}/approve           { scope_type, scope_id, decision }
+GET  /api/patches/{id}/devices
+POST /api/patches/{id}/approve           { scope_type, scope_id, decision, except_agent_ids?, confirm_fleet? }
 GET  /api/reports/compliance
 GET  /api/reports/compliance/csv[?scope=client|site|group&id=]
 GET/POST/PUT/DELETE /api/patch-policies...
 GET  /api/patch-policies/{id}/review
 POST /api/patch-policies/{id}/activate   { fingerprint }
 ```
+
+### Where a decision applies
+
+Approving, retrying or declining a patch in the Catalog asks where it applies:
+every device, a client, a site, a department or one device. The dialog lists the
+devices each choice reaches. Clearing a device in an approval leaves it out: the
+patch is declined for that device in the same request, for example because
+software on it does not work with the update yet.
+
+- Nothing is chosen beforehand: whoever approves or declines says where, every
+  time, in a tree of clients, sites, departments and devices.
+- The most specific decision wins on a device: its own, then its department,
+  site, client and the fleet.
+- A new decision replaces the narrower ones inside its scope. A device whose
+  patch was declined by itself starts cleared in the dialog, so approving its
+  client or site again keeps it out until someone selects it.
+- A device that starts reporting the patch later, or joins the scope, takes the
+  decision that covers it.
+- A restricted user chooses among the scopes they may decide for; the places
+  above them in the tree only open.
+
+`GET /api/patches/{id}/devices` is what the dialog reads: the devices that have
+the patch, with the client, site, department and state of each, whether it was
+declined by itself (`declined`), and which scopes the caller may decide for
+(`decide_client`, `decide_site`, `decide_group`, `decide_fleet`). `decisions`
+lists the recorded decisions that cover a device the caller sees.
+
+`os_version` in the catalog marks an update that installs a version of the
+operating system: a Windows feature update (`upgrade`), or a macOS update. Apple
+lists the next update of the installed macOS and a newer macOS in the same way,
+so both are marked. Linux agents only offer updates within the installed
+release. Approving such an update for the whole fleet needs `confirm_fleet` in
+the request, which the dialog sends. Without it the answer is `409`
+`fleet_confirmation_required`: a console page opened before the server was
+updated has to be reloaded first.
+
+The audit log records the scope of each decision by name, how many devices it
+changed and which ones were left out.
+
+### Catalog
 
 Each catalog row counts the in-scope devices in every state (`pending_count`,
 `approved_count` waiting to install, `installing_count`, `failed_count`,
@@ -202,6 +324,22 @@ Each catalog row counts the in-scope devices in every state (`pending_count`,
 - `declined`: declined on every device that reports it;
 - `partial`: a mix, such as approved for one client and declined for another,
   or undecided on some devices.
+
+`approval` covers the devices that report the patch today, so an approval for
+one client reads `approved` while no other client has the patch. The recorded
+decisions say whom it is for: `fleet_decision` (`approve`, `decline` or empty),
+and `approved_for` and `declined_for`, the number of clients, sites,
+departments and devices with a decision of their own, with the name when there
+is one. `without_decision_count` is the devices past pending that no recorded
+decision covers, because a policy approved the patch there or it was installed
+already.
+
+The console shows this under the badge: how many devices are undecided or
+declined, or whom the decision is for ("Acme only"). Clicking it opens a panel
+with a tab for the devices that are undecided, declined and approved, by client,
+site and department, and one for the recorded decisions. It has a search and
+shows a page at a time; a list of more than 50 devices opens with its clients
+closed. Anyone with `patches.view` can open it, within their access scope.
 
 `?approval=` lists the patches with at least one device in that state, so a
 partial patch appears in each list it has devices in. The console's Catalog tab
@@ -239,18 +377,26 @@ human API/UI or preconfigured policy automation.
 ### Targeting and exceptions
 
 Patch policy assignments take the same `os` and `role` filters and the global
-scope as policies (docs/10), and a patch policy can leave chosen devices out
-(`GET/POST /api/patch-policies/{id}/exclusions`,
-`DELETE /api/patch-policies/{id}/exclusions/{agentID}`, audited as
-`patch.policy.exclude` / `patch.policy.include`). `PatchPoliciesForAgent`
-resolves them with the same reach definition as policies.
+scope as policies (docs/10), and a patch policy can leave out clients, sites,
+departments and devices (`GET/POST /api/patch-policies/{id}/exclusions`,
+`DELETE /api/patch-policies/{id}/exclusions/{scopeType}/{scopeID}`, audited as
+`patch.policy.exclude` / `patch.policy.include`). The rules are those of
+[policy exceptions](10-monitoring-policies.md#targeting-by-os-and-device-role-and-exceptions):
+an exception always wins, and one for a client, site or department covers every
+device in it, including later ones. `PatchPoliciesForAgent` resolves them with
+the same reach definition as policies.
+
+Deleting a client or department also removes its exceptions. A patch policy
+that still reaches its devices, for example one assigned to every device, then
+approves, installs and restarts on them.
 
 ### Patch policies proposed by AI Chat and MCP
 
 `propose_patch_policy` (with `patches.policies.manage`, unrestricted principals
 only) proposes a patch policy — the classifications to auto-approve and after how
-many days, exclusions, the maintenance window in an IANA time zone, reboot
-behaviour, and the clients, sites or devices it covers. It is written in one
+many days, KB exclusions, the maintenance window in an IANA time zone, reboot
+behaviour, the clients, sites or devices it covers, and the clients, sites,
+departments or devices it leaves out. It is written in one
 transaction **switched off** and attributed (`proposed_by`); until a person
 activates it, it approves, installs and reboots nothing (`PatchPoliciesForAgent`
 selects `WHERE enabled`). `list_patch_policies` lets the model see what already
@@ -261,8 +407,9 @@ settings and scopes in a review sealed with a fingerprint, and
 `POST /api/patch-policies/{id}/activate` refuses (409) a review that no longer
 matches. Audited as `patch.policy.activate`. The REST API ignores `proposed_by`
 and `approved_by` in a request — provenance is recorded by the server — and
-rejects an unknown classification or reboot mode, a weekday outside 0–6, a
-window minute outside 0–1439 or an empty exclusion.
+rejects an unknown classification or reboot mode, `upgrade` among the
+auto-approve classes, a weekday outside 0–6, a window minute outside 0–1439 or
+an empty exclusion.
 
 ## Policy behavior
 
@@ -275,8 +422,8 @@ window minute outside 0–1439 or an empty exclusion.
 - An empty day list permits any day.
 - Exclusions match identifiers/classifications as implemented by the store.
 - Within an open assigned policy window, the scheduler installs approved patches
-  for online endpoints. It reboots only after no approved identifiers remain and
-  at least one open policy allows reboot.
+  for online endpoints. It reboots only after no approved identifiers remain, no
+  install is running, and at least one open policy allows reboot.
 - Scheduler/hub state is process-local. Patch automation supports the documented
   single server replica only; multiple schedulers would not be a supported HA
   deployment.

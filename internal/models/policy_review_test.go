@@ -165,6 +165,7 @@ func TestValidatePatchPolicy(t *testing.T) {
 		"no name":              func(p *PatchPolicy) { p.Name = "  " },
 		"long name":            func(p *PatchPolicy) { p.Name = strings.Repeat("x", 201) },
 		"unknown class":        func(p *PatchPolicy) { p.AutoApprove = []string{"everything"} },
+		"feature updates":      func(p *PatchPolicy) { p.AutoApprove = []string{PatchClassOther, PatchClassUpgrade} },
 		"negative age":         func(p *PatchPolicy) { p.AutoApproveAgeDays = -1 },
 		"age beyond ten years": func(p *PatchPolicy) { p.AutoApproveAgeDays = 3651 },
 		"weekday 7":            func(p *PatchPolicy) { p.WindowDays = []int{7} },

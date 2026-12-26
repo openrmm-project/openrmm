@@ -51,6 +51,10 @@ These controls are built in.
   person approves the proposal with their own permissions and scope, and a
   deletion needs the device count typed. It has no tool for groups, sites or
   companies. See [06-ai-chat](06-ai-chat.md#moving-and-deleting-devices).
+- **Who must approve a remote desktop session** can only be proposed by the
+  AI/MCP surface (`propose_remote_approval`); a signed-in person holding
+  `devices.remote.approval` approves it, never an API token. See
+  [06-ai-chat](06-ai-chat.md#changing-remote-access-approval).
 - **Scheduled tasks** are the one pre-approved path: the scheduler dispatches a
   due task through `jobs.RunAutomated`, which creates the job already approved.
   They require `tasks.manage`, are authorized at creation and fully audited;
@@ -121,8 +125,10 @@ principal's permissions (`devices.view`, `reports.view`, `patches.view`,
 ## Audit trail
 
 Every sensitive transition writes an immutable `audit_log` row:
-`job.propose`, `job.approve`, `job.reject`, `job.result`, `remote.start` — with
-actor, target, and detail. Surface this in the UI and ship it off-box for
+`job.propose`, `job.approve`, `job.reject`, `job.result`, `remote.start`,
+`remote.consent` (the user's answer to an approval request) and
+`remote.approval.update` (a change to who must be asked) — with actor, target,
+and detail. Surface this in the UI and ship it off-box for
 tamper-evidence in production.
 
 Account changes are recorded the same way: `user.create`, `user.role.update`,
@@ -253,7 +259,9 @@ cannot record its own absence.
 - **Disabling an account** (`POST /api/users/{id}/disable`, `users.manage`) is the
   non-destructive counterpart to deleting one: access stops, the account and its
   audit trail stay. Live sessions are ended immediately — a disable that leaves an
-  open tab working is not a disable — API tokens bound to that user stop, alert
+  open tab working is not a disable — and so are the
+  [native remote sessions](08-remote-access.md#when-the-access-ends) opened from
+  them. API tokens bound to that user stop, alert
   mail stops, and no password reset is issued. Unbound API tokens are unaffected.
   You cannot disable your own account or the built-in `admin`. Deletion still
   exists and still cascades; prefer disable for a person who left, so what the
@@ -290,6 +298,10 @@ cannot record its own absence.
   The **elevated remote Terminal** (`provider:"terminal"`) opens a root/SYSTEM
   shell — equivalent to running arbitrary scripts — so it is separate from remote
   desktop observation.
+- `devices.remote.approval` decides who must ask the person at the device before a
+  remote desktop session starts. Only `admin` has it by default, and it is separate
+  from `devices.remote`, so a technician cannot turn the approval off and then
+  connect ([08-remote-access](08-remote-access.md#hierarchical-remote-access-approval)).
 - **Per-user access scope** (`user_scopes` table): a user is either *unrestricted*
   (sees the whole fleet) or *restricted* to one or more assignments at
   Company / Site / Department / specific-device granularity. Scope is enforced
@@ -370,7 +382,8 @@ exposes no secrets).
 **Fixed in this pass:**
 - 5xx responses no longer leak internal error detail (logged server-side,
   generic message to the client).
-- `RMM_ADMIN_TOKEN` must be ≥ 32 chars (rejected at startup otherwise).
+- `RMM_ADMIN_TOKEN` must be ≥ 32 chars and not the example value of `.env.example`
+  (rejected at startup otherwise).
 - Login runs a dummy bcrypt compare for unknown users (mitigates enumeration).
 - Agent caps job stdout/stderr at 1 MiB each (DoS / DB-bloat guard), and holds
   at most 4 MiB of each in memory while the script runs. Output cut at that
@@ -380,7 +393,8 @@ exposes no secrets).
   agent/relay WebSockets cap per-message reads (8 MiB / 32 MiB via
   `SetReadLimit`) — a single peer can't force an unbounded allocation.
 - **Rate limiting** (`httprate`): 10/min per IP on `/api/auth/*` (anti
-  brute-force); on `/mcp`, a per-IP flood net of 600/min
+  brute-force), except signing out, which has 60/min of its own so that a busy
+  network cannot keep a session alive; on `/mcp`, a per-IP flood net of 600/min
   (`RMM_MCP_IP_RATE_LIMIT`) in front of auth and then a budget of 300/min per
   bearer token (`RMM_MCP_RATE_LIMIT`), so consumers that share one gateway
   address do not spend each other's budget; and a safety net across the authenticated API

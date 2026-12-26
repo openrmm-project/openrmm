@@ -6,12 +6,15 @@ tag.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-26
+
 ### Added
 
 - **Choose where each patch is approved or declined.** The Catalog decided for
   the whole fleet with one click. Approving, retrying and declining now ask
   where the decision applies: every device, a client, a site, a department or
-  one device, and list the devices it reaches. Nothing is chosen beforehand.
+  one device, and list the devices it reaches. Nothing is chosen beforehand
+  ([#424](https://github.com/openrmm-project/openrmm/pull/424)).
   - An approval can leave devices out, for example one with software that does
     not work with the update yet. The patch is declined there, and stays
     declined until someone selects the device again.
@@ -29,6 +32,7 @@ tag.
     In the API, `POST /api/patches/{id}/approve` accepts the scope `group`
     (department), `except_agent_ids` and `confirm_fleet`.
 - **End-user remote access approval, active session indicator, and chat branding.**
+  ([#396](https://github.com/openrmm-project/openrmm/pull/396))
   - Added a dedicated `devices.remote.approval` permission (granted only to the built-in `admin` role by default) and hierarchical tri-state remote desktop approval (`agent → department → site → client → false`, off by default), configurable from Clients & Sites (Client, Site, and Department 3-dots menus, plus bulk checkbox selection via `POST /api/devices/bulk/remote-approval`) and Device Detail (`PUT /api/{clients|sites|groups|devices}/{id}/remote-approval`). Setting a lower level (`site`, `department`, or `device`) to **Not required** explicitly disables approval for it even when a parent requires it. A restricted user cannot lift a requirement set above their scope, directly or by moving devices, and the console says how many devices stay exempt when a higher level is set to **Required**.
   - Added human-reviewed AI/MCP proposals (`propose_remote_approval`, migration `053_remote_approval_proposals.sql`) that store pending changes (`GET/POST /api/remote-approval-proposals/{id}/{approve|reject}`) reviewed in **Clients & Sites** and **Devices** — never auto-approved and never covered by AI/MCP autonomy.
   - Approval-gated native desktop sessions fail closed when no interactive user is signed in (`no_user`) or when the endpoint runs an agent `< 0.15.0` or sidecar `< 0.20.0`, block all capture/clipboard/file/input traffic until the local user clicks **Allow** (10-minute countdown with automatic denial and English timeout message when unanswered), prevent guests from joining while approval is pending, and record tamper-proof `remote.consent` entries from `/ws/agent` (migration `052_remote_approval_and_branding.sql`).
@@ -52,8 +56,9 @@ tag.
   serves it, each entry behind the permission that guards its source: those
   from the audit log, remote sessions included, need `audit.view`. What
   `device_events` holds is kept for `RMM_DEVICE_HISTORY_RETENTION_DAYS` (365).
-  See [docs/29-device-history.md](docs/29-device-history.md)
-  ([#381](https://github.com/openrmm-project/openrmm/pull/381)).
+  See [docs/29-device-history.md](docs/29-device-history.md).
+  Thanks to ryantgrimes for the contribution in
+  [#381](https://github.com/openrmm-project/openrmm/pull/381).
 - **The macOS agents are signed as `io.openrmm.agent`, so an MDM can grant them
   Full Disk Access.** Go's linker left the Intel agent unsigned and signed the
   Apple Silicon one ad hoc as `a.out`, an identifier every Go binary shares.
@@ -90,19 +95,22 @@ tag.
   propose the same with `exclude_scopes`. Existing exceptions are kept
   (migration 057), and an exception is removed when its client, site,
   department or device is deleted. See
-  [docs/10-monitoring-policies.md](docs/10-monitoring-policies.md).
+  [docs/10-monitoring-policies.md](docs/10-monitoring-policies.md)
+  ([#427](https://github.com/openrmm-project/openrmm/pull/427)).
 - **Pin, rename or delete assistant conversations from the ⋮ menu.**
   Chat opens the most recently pinned conversation, or the newest one if
   none are pinned. A renamed conversation keeps its title. Creating and
   renaming both accept titles of up to 120 characters. Owners can also
   rename and pin conversations with `PATCH /api/chat/sessions/{id}`.
-  Migration 054 adds `chat_sessions.pinned_at` and `chat_sessions.title_custom`
-  ([#408](https://github.com/openrmm-project/openrmm/pull/408)).
+  Migration 054 adds `chat_sessions.pinned_at` and `chat_sessions.title_custom`.
+  Thanks to H4yuk for the contribution in
+  [#408](https://github.com/openrmm-project/openrmm/pull/408).
 - **Open a device from a console link.** `/?device=<device-id>` opens the
   Devices detail panel after password, two-factor or single sign-on. Invalid
   non-UUID values are ignored. Missing and out-of-scope devices show the same
-  generic load failure, and opening the panel does not start a remote session
-  ([#415](https://github.com/openrmm-project/openrmm/pull/415)).
+  generic load failure, and opening the panel does not start a remote session.
+  Thanks to comarcat for the contribution in
+  [#415](https://github.com/openrmm-project/openrmm/pull/415).
 
 ### Changed
 
@@ -112,7 +120,8 @@ tag.
   a search, and lists show each place with its client and site ("Acme ▸ Main
   office"). It covers policy and patch policy assignments and exceptions, checks
   and tasks, alert silences, script variables, **Run on device**, **Deploy to
-  many**, approving and declining patches, and the reviews of proposals.
+  many**, approving and declining patches, and the reviews of proposals
+  ([#430](https://github.com/openrmm-project/openrmm/pull/430)).
   - Several assignments or exceptions can be added at once, and what is already
     in the list is marked.
   - **Deploy to many** searches the whole fleet instead of filtering by company,
@@ -148,6 +157,15 @@ tag.
   See
   [docs/13-security-rollout.md](docs/13-security-rollout.md#frontend-csp)
   ([#423](https://github.com/openrmm-project/openrmm/pull/423)).
+- **Dependencies updated.** Go modules: `golang.org/x/crypto` 0.62.0
+  ([#419](https://github.com/openrmm-project/openrmm/pull/419)) and
+  `golang.org/x/image` 0.49.0
+  ([#420](https://github.com/openrmm-project/openrmm/pull/420)). Console: `ws`
+  8.23.4, used only by its tests
+  ([#422](https://github.com/openrmm-project/openrmm/pull/422)). Documentation
+  site: Astro 7.5.2 ([#421](https://github.com/openrmm-project/openrmm/pull/421))
+  and the action that uploads its pages
+  ([#418](https://github.com/openrmm-project/openrmm/pull/418)).
 
 ### Fixed
 
@@ -162,9 +180,12 @@ tag.
   failed, so no requested update is left without a result. The agent's own
   PowerShell programs now return their stderr with a failure. The detail
   travels in the existing error text: no protocol change.
+  Thanks to ryantgrimes for the contribution in
+  [#409](https://github.com/openrmm-project/openrmm/pull/409).
 - **An approved Windows update with licence terms installs.** Windows refuses to
   install one, such as a feature update, until its terms are accepted. The agent
-  now accepts them for an update a person or a patch policy approved.
+  now accepts them for an update a person or a patch policy approved
+  ([#409](https://github.com/openrmm-project/openrmm/pull/409)).
 - **The console opens in a browser that blocks site data.** It read the saved
   theme before drawing anything, which such a browser refuses, and the page
   stayed blank. It now works without remembering the theme, the columns or the
@@ -176,11 +197,13 @@ tag.
   `openrmm_app` role, which has no login until someone gives it one. It now
   connects as the owner, as the production Compose file does, and uses the
   restricted role when `APP_DB_PASSWORD` is set. The guides also give the agent
-  the `-lab-mode` it needs over `ws://`, and CI starts this stack.
+  the `-lab-mode` it needs over `ws://`, and CI starts this stack
+  ([#429](https://github.com/openrmm-project/openrmm/pull/429)).
 - **The server refuses the example `RMM_ADMIN_TOKEN`.** The value in
   `.env.example` is public and long enough to pass the length check, so a server
   that kept it accepted a token anyone can read. It now stops at startup and says
-  how to generate one. The development stack no longer has a default token.
+  how to generate one. The development stack no longer has a default token
+  ([#429](https://github.com/openrmm-project/openrmm/pull/429)).
 - **A remote session ends with the access it was opened with.** When a
   technician signs out, changes the password, or has the account disabled or
   deleted, the server closes their desktop, terminal and file-transfer sessions
@@ -200,34 +223,41 @@ tag.
   several gigabytes plus an install that Windows Update runs at low priority.
   The agent checks the category again and refuses a feature update in any
   other request. The console shows the new classification, and the
-  auto-approve hint says feature updates are never approved automatically.
+  auto-approve hint says feature updates are never approved automatically
+  ([#413](https://github.com/openrmm-project/openrmm/pull/413)).
 - **Windows security updates are classified `security` on any display
   language.** The agent matched the English category name "Security Updates",
   which a Windows in another language reports translated, so its security
   updates were classified by severity instead and a policy that auto-approves
   only `security` skipped them. Windows categories are now matched by their
-  IDs.
+  IDs
+  ([#413](https://github.com/openrmm-project/openrmm/pull/413)).
 - **An install that reaches its time limit says so.** The agent stops the
   package manager at the limit, and the result read only "exit status 1"; it
-  now says the install did not finish within the limit.
+  now says the install did not finish within the limit
+  ([#413](https://github.com/openrmm-project/openrmm/pull/413)).
 - **A running patch install holds back the agent's own update and the policy's
   restart.** An agent that updated itself during an install lost its result. A
   policy restart sent meanwhile waited on the device and could happen hours
   later, outside the maintenance window. The result of an install that ends
   while the connection is down is also no longer lost, and a program that a
-  package started no longer keeps an install from ending.
+  package started no longer keeps an install from ending
+  ([#413](https://github.com/openrmm-project/openrmm/pull/413)).
 - **The Windows remote chat opens after the user approves the session.** On some
   sessions Windows refused to register its window, because it reused a brush
   that Windows had deleted along with the approval window. The chat also opens
   again when its window is lost, and a new message brings it over other
   always-on-top windows, without taking the keyboard focus. The remote session
-  log says why when it cannot open.
+  log says why when it cannot open
+  ([#396](https://github.com/openrmm-project/openrmm/pull/396)).
 - **The Windows remote chat shows every message exactly as it was typed.** A
-  message or a guest name written as RTF could show as formatted text.
+  message or a guest name written as RTF could show as formatted text
+  ([#396](https://github.com/openrmm-project/openrmm/pull/396)).
 - **Notifications have a solid background.** They asked for a translucent fill
   that the build leaves out, so a notification was see-through over the page
-  behind it. They now use the solid fill of menus and tooltips
-  ([#407](https://github.com/openrmm-project/openrmm/pull/407)).
+  behind it. They now use the solid fill of menus and tooltips.
+  Thanks to H4yuk for the contribution in
+  [#407](https://github.com/openrmm-project/openrmm/pull/407).
 - **Danger buttons respond to the pointer.** The red buttons that delete, remove
   or revoke asked for a stronger red fill on hover that the build leaves out, so
   nothing changed under the pointer. Their border now turns red
@@ -288,19 +318,53 @@ tag.
   previous rows under new CSV headers, even after a request failed. The
   download now waits for a successful response. Hiding every column disables
   search and CSV export and shows a button to restore all columns for that
-  report. The selection is remembered across reloads
-  ([#414](https://github.com/openrmm-project/openrmm/pull/414)).
+  report. The selection is remembered across reloads.
+  Thanks to H4yuk for the contribution in
+  [#414](https://github.com/openrmm-project/openrmm/pull/414).
 - **A script or check that prints a NUL character is recorded.** The database
   does not accept that character, so the result was refused: the job stayed
   "sent" after the script had finished, a check kept its previous state, and the
   agent sent the same result again every 20 seconds. The character is now
   removed on the server, and results still waiting on a device are recorded
-  after the update.
+  after the update
+  ([#425](https://github.com/openrmm-project/openrmm/pull/425)).
 - **The review of a proposed edit shows every change it makes.** An edit that
   AI Chat or MCP proposed could name a device or policy by an id in uppercase or
   without dashes. The review compared ids as text and left that change out,
   while applying it worked. Ids are now brought to one form first, and a value
-  that is not an id is refused when the edit is proposed.
+  that is not an id is refused when the edit is proposed
+  ([#427](https://github.com/openrmm-project/openrmm/pull/427)).
+
+### Upgrade notes
+
+- Back up the database before upgrading. Migrations `052`
+  (`remote_approval_and_branding`) to `057` (`policy_scope_exceptions`) apply
+  automatically when the server starts. `055` builds indexes over `jobs`,
+  `alerts` and `audit_log`; writes to them wait while it runs. `057` changes how
+  policy exceptions are stored, so going back to 0.14.2 means restoring the
+  backup.
+- Upgrade every server and worker instance together: earlier versions do not
+  read policy exceptions after migration `057`.
+- Reload the console tabs that were open during the upgrade. Until then a new
+  tab asks for the password again, and approving a new version of Windows or
+  macOS for every device is refused.
+- A server that still has the `RMM_ADMIN_TOKEN` of `.env.example` no longer
+  starts: set your own, with `openssl rand -hex 32`. The development
+  `docker-compose.yml` has no default token, so `.env` needs one.
+- Update the agents to `0.15.0` (they self-update from `/dl/`), with
+  the native remote component `0.20.0`. The approval of remote sessions, the
+  reasons of failed Windows updates, accepted licence terms, the
+  classification of Windows feature updates, the 6-hour limit of their install
+  and fewer restarts on macOS need it. Older agents keep working, but the
+  server refuses a session that needs the user's approval on them, and they
+  still report a Windows feature update as `other`.
+- Feature updates that a patch policy had approved go back to pending: approve
+  them in Patches. A Mac that an earlier agent marked as needing a restart keeps
+  the mark until it restarts.
+- On Macs that chose the ad hoc signature, the agent switches to its ad hoc
+  build at the first update check after this upgrade.
+- What the History tab records on its own is kept for 365 days; set
+  `RMM_DEVICE_HISTORY_RETENTION_DAYS` only to change that.
 
 ## [0.14.2] - 2026-12-16
 

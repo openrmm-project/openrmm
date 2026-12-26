@@ -37,6 +37,11 @@
     one every image shares the scope `buildkit`, and each export replaces
     that scope's index: an image finds its build stages in the cache only
     when it was the last image exported, and otherwise rebuilds them all.
+11. An image build never sets `no-cache` and `no-cache-filters` in the same
+    run: buildx refuses the two together. A build that uses both turns
+    `no-cache` on only on release tags and `no-cache-filters` only off them.
+    Nothing else catches this before a release: the tag is the only run that
+    sets `no-cache`.
 
 The parsing is line-based on purpose. The runner's Python has no YAML parser,
 and these workflows keep one layout: jobs at two spaces, steps at six.
@@ -73,6 +78,8 @@ PERMISSIONS_KEY = re.compile(r'^    permissions:')
 WITH_BLOCK = re.compile(r'^(\s*)(?:-\s+)?with:\s*(.*)$')
 WITH_KV = re.compile(r'^([A-Za-z0-9_-]+):\s*(.*)$')
 TAG_GUARD = "startsWith(github.ref, 'refs/tags/')"
+ONLY_ON_TAGS = f'${{{{ {TAG_GUARD} }}}}'
+OFF_TAGS = re.compile(r"^\$\{\{\s*!" + re.escape(TAG_GUARD) + r"\s*&&\s*(.+?)\s*\|\|\s*''\s*\}\}$")
 TEMPLATE = re.compile(r'^\$\{\{\s*(.*?)\s*\}\}$')
 DOCKER_RUN = re.compile(r'(?:^|[\s;&|(])docker\s+(?:container\s+)?run\s+(.*)$')
 DIGEST = re.compile(r'@sha256:[0-9a-f]{64}$')
@@ -327,10 +334,23 @@ def check(path):
             target = inputs.get('target', '')
             # 9. A cached image build rebuilds the stage it ships.
             if inputs.get('cache-from'):
-                rebuilt = [stage.strip() for stage in inputs.get('no-cache-filters', '').split(',')]
-                if not target or target not in rebuilt:
+                filters = inputs.get('no-cache-filters', '')
+                off_tags = OFF_TAGS.match(filters)
+                if off_tags and OFF_TAGS.match(inputs['cache-from']):
+                    # Both only off release tags: compare what they name there.
+                    rebuilt = [off_tags.group(1)]
+                    shipped = TEMPLATE.sub(r'\1', target)
+                else:
+                    rebuilt = [stage.strip() for stage in filters.split(',')]
+                    shipped = target
+                if not target or shipped not in rebuilt:
                     report(step[0][0], f'{job_name} builds an image from a layer cache without rebuilding the stage it ships; '
                                        'set `target` and name it in `no-cache-filters` (one line)')
+            # 11. Never both options in one run.
+            if inputs.get('no-cache', 'false') not in ('', 'false') and inputs.get('no-cache-filters'):
+                if inputs['no-cache'] != ONLY_ON_TAGS or not OFF_TAGS.match(inputs['no-cache-filters']):
+                    report(step[0][0], f'{job_name} can set `no-cache` and `no-cache-filters` in the same run, which buildx refuses; '
+                                       f'use {ONLY_ON_TAGS} for the first and guard the second with !{TAG_GUARD}')
             # 10. One Actions cache scope per image.
             target_name = TEMPLATE.sub(r'\1', target)
             for key in ('cache-from', 'cache-to'):

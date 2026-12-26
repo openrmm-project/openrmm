@@ -174,6 +174,11 @@ SCOPED_FROM = "${{ !startsWith(github.ref, 'refs/tags/') && format('type=gha,sco
 SCOPED_TO = "${{ !startsWith(github.ref, 'refs/tags/') && format('type=gha,mode=max,scope={0}', matrix.target) || '' }}"
 
 
+# What images.yml rebuilds off release tags, where `no-cache` is off (rule 11).
+FILTERS_OFF_TAGS = "${{ !startsWith(github.ref, 'refs/tags/') && matrix.target || '' }}"
+NO_CACHE_ON_TAGS = "${{ startsWith(github.ref, 'refs/tags/') }}"
+
+
 class CachedImageBuilds(unittest.TestCase):
     def found(self, **inputs):
         return problems(job('images', image_build(**inputs)), header=BRANCH_HEADER)
@@ -200,10 +205,63 @@ class CachedImageBuilds(unittest.TestCase):
                     'no-cache-filters': filters,
                 }), [])
 
+    def test_shipped_stage_rebuilt_off_release_tags(self):
+        self.assertEqual(self.found(**{
+            'target': '${{ matrix.target }}',
+            'cache-from': SCOPED_FROM,
+            'no-cache-filters': FILTERS_OFF_TAGS,
+        }), [])
+
+    def test_guarded_filter_that_does_not_cover_the_cache(self):
+        for label, inputs in {
+            # The cache is also read on a tag, where nothing is rebuilt.
+            'cache on every run': {
+                'target': '${{ matrix.target }}',
+                'cache-from': "${{ format('type=gha,scope={0}', matrix.target) }}",
+                'no-cache-filters': FILTERS_OFF_TAGS,
+            },
+            'another stage': {
+                'target': 'frontend',
+                'cache-from': SCOPED_FROM.replace('matrix.target', "'frontend'"),
+                'no-cache-filters': FILTERS_OFF_TAGS,
+            },
+        }.items():
+            with self.subTest(label):
+                found = self.found(**inputs)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn('without rebuilding the stage it ships', found[0])
+
     def test_build_without_a_cache(self):
         # release.yml's artifacts image: a fresh builder, nothing cached.
         self.assertEqual(self.found(target='artifacts', push='true'), [])
         self.assertEqual(self.found(target='artifacts', **{'cache-from': "''"}), [])
+
+
+class NoCacheOptions(unittest.TestCase):
+    def found(self, no_cache, filters):
+        return problems(job('images', image_build(**{
+            'target': '${{ matrix.target }}',
+            'no-cache': no_cache,
+            'cache-from': SCOPED_FROM,
+            'no-cache-filters': filters,
+        })), header=BRANCH_HEADER)
+
+    def test_both_options_in_one_run(self):
+        for no_cache, filters in (
+            # images.yml as it was when v0.15.0 was tagged.
+            (NO_CACHE_ON_TAGS, '${{ matrix.target }}'),
+            ('true', '${{ matrix.target }}'),
+            ('true', FILTERS_OFF_TAGS),
+            ("${{ github.event_name == 'push' }}", FILTERS_OFF_TAGS),
+        ):
+            with self.subTest(no_cache=no_cache, filters=filters):
+                found = self.found(no_cache, filters)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn('images can set `no-cache` and `no-cache-filters` in the same run', found[0])
+
+    def test_one_option_per_run(self):
+        self.assertEqual(self.found(NO_CACHE_ON_TAGS, FILTERS_OFF_TAGS), [])
+        self.assertEqual(self.found('false', '${{ matrix.target }}'), [])
 
 
 class ActionsCacheScopes(unittest.TestCase):

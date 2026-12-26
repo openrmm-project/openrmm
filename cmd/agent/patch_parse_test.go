@@ -391,3 +391,63 @@ func TestDarwinManualShutdownSupersedesRestartInSameRun(t *testing.T) {
 		t.Fatalf("manual shutdown: %+v, reboot %v", items, reboot)
 	}
 }
+
+// Every requested Windows update gets a result, with the reason the script
+// gave: a missing one is failed rather than left without a result.
+func TestParseWUAInstall(t *testing.T) {
+	out := `[{"identifier":"KB5043080","success":false,"reboot":true,"error":"wua install: Failed (result 4, hresult 0x80240022); download: Succeeded (result 2, hresult 0x00000000)"},` +
+		`{"identifier":"KB5044284","success":true,"reboot":true,"error":""},` +
+		`{"identifier":"KB5011048","success":false,"reboot":false,"error":"not offered: Windows Update did not return this update (already installed, superseded or hidden)"},` +
+		`{"identifier":"KB1","success":false,"reboot":false,"error":""}]`
+	res, reboot := parseWUAInstall(out, []string{"KB5043080", "KB5044284", "KB5011048", "KB1", "KB9999999"})
+	if !reboot || len(res) != 5 {
+		t.Fatalf("res = %+v reboot %v", res, reboot)
+	}
+	if res[0].Success || !strings.Contains(res[0].Error, "hresult 0x80240022") || !res[0].RebootRequired {
+		t.Fatalf("failed update = %+v", res[0])
+	}
+	if !res[1].Success || res[1].Error != "" {
+		t.Fatalf("installed update = %+v", res[1])
+	}
+	if res[2].Success || !strings.HasPrefix(res[2].Error, "not offered:") {
+		t.Fatalf("not offered = %+v", res[2])
+	}
+	if res[3].Error != "install failed" {
+		t.Fatalf("a failure without a reason keeps the old text: %+v", res[3])
+	}
+	if res[4].Identifier != "KB9999999" || res[4].Success || res[4].Error != wuaNoResult {
+		t.Fatalf("an update with no result = %+v", res[4])
+	}
+}
+
+func TestParseWUAInstallShapes(t *testing.T) {
+	// One object (Windows PowerShell 5.1 without -InputObject) and an empty array.
+	res, _ := parseWUAInstall(`{"identifier":"KB1","success":true,"reboot":false}`, []string{"KB1"})
+	if len(res) != 1 || !res[0].Success {
+		t.Fatalf("single object = %+v", res)
+	}
+	res, _ = parseWUAInstall("[]", []string{"KB1"})
+	if len(res) != 1 || res[0].Error != wuaNoResult {
+		t.Fatalf("empty = %+v", res)
+	}
+	res, _ = parseWUAInstall("", []string{"KB1"})
+	if len(res) != 1 || res[0].Error != wuaNoResult {
+		t.Fatalf("no output = %+v", res)
+	}
+	res, _ = parseWUAInstall("not json", []string{"KB1", "KB2"})
+	if len(res) != 2 || res[0].Error != "wua: bad result json" {
+		t.Fatalf("bad json = %+v", res)
+	}
+}
+
+func TestWUAInstallScriptReportsWhy(t *testing.T) {
+	for _, want := range []string{"GetUpdateResult($i)", "$dr.GetUpdateResult($i)", "hresult $(Hx $x.HResult)",
+		"not offered:", "} catch {", "if (-not $u.EulaAccepted) { $u.AcceptEula() }", "wua $stage failed", "ConvertTo-Json -InputObject @($results)"} {
+		if !strings.Contains(wuaInstallPS, want) {
+			t.Fatalf("install script is missing %q", want)
+		}
+	}
+	if strings.Count(wuaInstallPS, "__IDS__") != 1 {
+		t.Fatal("the identifier placeholder must appear once")
+	}
+}

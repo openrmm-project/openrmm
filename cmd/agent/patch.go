@@ -473,44 +473,100 @@ func uniformResult(ids []string, ok bool, reboot bool, errMsg string) ([]protoco
 	return res, ok && reboot
 }
 
-// wuaInstallPS installs the requested updates. It checks each one's category
-// itself: a feature update (the Upgrades category) in a request not marked for
-// them is refused before its download. The server marks a request only for
-// updates a person approved, going by the classification in its catalog. The
-// device goes by the update it is about to install.
+// wuaInstallPS installs the requested updates through the Windows Update Agent
+// and prints one result per requested identifier as a JSON array. A failed
+// update says why, in a stable form the server can read:
+//
+//	wua install: Failed (result 4, hresult 0x80240022); download: Succeeded (result 2, hresult 0x00000000)
+//	wua download: Failed (result 4, hresult 0x80240022)
+//	wua search failed (hresult 0x8024402C): <the exception's message>
+//	not offered: Windows Update did not return this update (...)
+//
+// Result codes are the WUA OperationResultCode values (2 = succeeded). The
+// licence terms of each requested update are accepted first: without that a
+// feature update is refused before it starts, with no HResult to report. An
+// exception no longer fails the whole program with "exit status 1": it is
+// recorded, with its HResult and the stage it happened in, against every
+// update that has no result yet.
+//
+// The script checks each update's category itself: a feature update (the
+// Upgrades category) in a request not marked for them is refused before its
+// licence terms are accepted and before its download. The server marks a
+// request only for updates a person approved, going by the classification in
+// its catalog. The device goes by the update it is about to install.
 const wuaInstallPS = `$ErrorActionPreference='Stop'
-$want = '__IDS__'.Split(',') | Where-Object { $_ }
+$want = @('__IDS__'.Split(',') | Where-Object { $_ })
 $featureUpdates = __FEATURE_UPDATES__
-$s = New-Object -ComObject Microsoft.Update.Session
-$r = $s.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0")
-$coll = New-Object -ComObject Microsoft.Update.UpdateColl
-$map = @{}
-$refused = @()
-foreach ($u in $r.Updates) {
-  $id = if ($u.KBArticleIDs.Count) { "KB" + $u.KBArticleIDs.Item(0) } else { $u.Identity.UpdateID }
-  if ($want -contains $id) {
-    $upgrade = $false
-    foreach ($c in $u.Categories) { if ($c.CategoryID -eq '` + wuUpgradesID + `') { $upgrade = $true } }
-    if ($upgrade -and -not $featureUpdates) { $refused += $id; continue }
-    [void]$coll.Add($u); $map[$u.Identity.UpdateID]=$id
+$results = @()
+function Hx($h) { '0x{0:X8}' -f [int]$h }
+function Outcome($r) { "$(Rc $r.ResultCode) (result $([int]$r.ResultCode), hresult $(Hx $r.HResult))" }
+# PowerShell may wrap the exception of a method call in one with a code of its
+# own (0x80131501): report the original's.
+function Threw($stage, $x) { $x = $x.GetBaseException(); "wua $stage failed (hresult $(Hx $x.HResult)): " + ($x.Message -replace '\s+', ' ').Trim() }
+function Rc($c) { switch ([int]$c) { 0 {'NotStarted'} 1 {'InProgress'} 2 {'Succeeded'} 3 {'SucceededWithErrors'} 4 {'Failed'} 5 {'Aborted'} default {"code $c"} } }
+$stage = 'search'
+try {
+  $s = New-Object -ComObject Microsoft.Update.Session
+  $r = $s.CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0")
+  $coll = New-Object -ComObject Microsoft.Update.UpdateColl
+  $map = @{}
+  $left = @{} # why a requested update that was found is not installed
+  foreach ($u in $r.Updates) {
+    $id = if ($u.KBArticleIDs.Count) { "KB" + $u.KBArticleIDs.Item(0) } else { $u.Identity.UpdateID }
+    if ($want -contains $id) {
+      $upgrade = $false
+      foreach ($c in $u.Categories) { if ($c.CategoryID -eq '` + wuUpgradesID + `') { $upgrade = $true } }
+      if ($upgrade -and -not $featureUpdates) { $left[$id] = '` + wuaUpgradeRefused + `'; continue }
+      # Feature updates (e.g. a new Windows 11 version) carry licence terms. The
+      # installer refuses an update whose terms are not accepted, before it
+      # starts and without an HResult, so accept them for the updates a person
+      # or patch policy approved (this list), as WSUS does on approval.
+      try {
+        if (-not $u.EulaAccepted) { $u.AcceptEula() }
+      } catch { $left[$id] = Threw 'licence terms' $_.Exception; continue }
+      [void]$coll.Add($u); $map[$u.Identity.UpdateID]=$id
+    }
+  }
+  foreach ($w in $want) {
+    if (-not ($map.Values -contains $w)) {
+      $e = 'not offered: Windows Update did not return this update (already installed, superseded or hidden)'
+      if ($left.ContainsKey($w)) { $e = $left[$w] }
+      $results += [pscustomobject]@{ identifier=$w; success=$false; reboot=$false; error=$e }
+    }
+  }
+  if ($coll.Count -gt 0) {
+    $stage = 'download'
+    $dl = $s.CreateUpdateDownloader(); $dl.Updates=$coll; $dr = $dl.Download()
+    # The installer gets only what was downloaded: with nothing to install it
+    # throws, and the reason the download failed would be lost.
+    $ready = New-Object -ComObject Microsoft.Update.UpdateColl
+    $got = @()
+    for ($i=0; $i -lt $coll.Count; $i++) {
+      $u = $coll.Item($i); $d = $dr.GetUpdateResult($i)
+      if ($u.IsDownloaded) { [void]$ready.Add($u); $got += $d; continue }
+      $results += [pscustomobject]@{ identifier=$map[$u.Identity.UpdateID]; success=$false; reboot=$false; error="wua download: $(Outcome $d)" }
+    }
+    $stage = 'install'
+    if ($ready.Count -gt 0) {
+      $inst = $s.CreateUpdateInstaller(); $inst.Updates=$ready; $ir = $inst.Install()
+      $reboot = [bool]$ir.RebootRequired
+      for ($i=0; $i -lt $ready.Count; $i++) {
+        $u = $ready.Item($i); $x = $ir.GetUpdateResult($i)
+        $ok = ([int]$x.ResultCode -eq 2)
+        $e = ''
+        if (-not $ok) { $e = "wua install: $(Outcome $x); download: $(Outcome $got[$i])" }
+        $results += [pscustomobject]@{ identifier=$map[$u.Identity.UpdateID]; success=$ok; reboot=($ok -and $reboot); error=$e }
+      }
+    }
+  }
+} catch {
+  $e = Threw $stage $_.Exception
+  $done = @($results | ForEach-Object { $_.identifier })
+  foreach ($w in $want) {
+    if (-not ($done -contains $w)) { $results += [pscustomobject]@{ identifier=$w; success=$false; reboot=$false; error=$e } }
   }
 }
-$results=@()
-foreach ($id in ($refused | Select-Object -Unique)) {
-  if (-not ($map.Values -contains $id)) {
-    $results += [pscustomobject]@{ identifier=$id; success=$false; reboot=$false; error='` + wuaUpgradeRefused + `' }
-  }
-}
-if ($coll.Count -gt 0) {
-  $dl = $s.CreateUpdateDownloader(); $dl.Updates=$coll; [void]$dl.Download()
-  $inst = $s.CreateUpdateInstaller(); $inst.Updates=$coll; $ir=$inst.Install()
-  $reboot = $ir.RebootRequired
-  for ($i=0; $i -lt $coll.Count; $i++) {
-    $u=$coll.Item($i); $code=$ir.GetUpdateResult($i).ResultCode
-    $results += [pscustomobject]@{ identifier=$map[$u.Identity.UpdateID]; success=($code -eq 2); reboot=$reboot }
-  }
-}
-$results | ConvertTo-Json -Compress`
+ConvertTo-Json -InputObject @($results) -Compress`
 
 // wuaUpgradeRefused is the error of a feature update the agent refused.
 const wuaUpgradeRefused = "refused: a Windows feature update installs only once a person approves it. Scan the device again, then approve the feature update"
@@ -533,12 +589,15 @@ func installWindowsPatches(ctx context.Context, ids []string, featureUpdates boo
 	return parseWUAInstall(out, ids)
 }
 
-// parseWUAInstall reads wuaInstallPS's output.
+// wuaNoResult is the error of a requested update the install script printed no
+// result for.
+const wuaNoResult = "wua: no result for this update"
+
+// parseWUAInstall reads wuaInstallPS's output. Every requested identifier gets
+// a result: one the output leaves out is reported failed, so it never waits on
+// the server for a result that will not come.
 func parseWUAInstall(out string, ids []string) ([]protocol.PatchResultItem, bool) {
 	trimmed := strings.TrimSpace(out)
-	if trimmed == "" {
-		return nil, false
-	}
 	if strings.HasPrefix(trimmed, "{") {
 		trimmed = "[" + trimmed + "]"
 	}
@@ -548,11 +607,12 @@ func parseWUAInstall(out string, ids []string) ([]protocol.PatchResultItem, bool
 		Reboot     bool
 		Error      string
 	}
-	if json.Unmarshal([]byte(trimmed), &arr) != nil {
+	if trimmed != "" && json.Unmarshal([]byte(trimmed), &arr) != nil {
 		return uniformResult(ids, false, false, "wua: bad result json")
 	}
 	var res []protocol.PatchResultItem
 	reboot := false
+	seen := map[string]bool{}
 	for _, r := range arr {
 		if r.Reboot {
 			reboot = true
@@ -564,7 +624,13 @@ func parseWUAInstall(out string, ids []string) ([]protocol.PatchResultItem, bool
 				item.Error = "install failed"
 			}
 		}
+		seen[r.Identifier] = true
 		res = append(res, item)
+	}
+	for _, id := range ids {
+		if !seen[id] {
+			res = append(res, protocol.PatchResultItem{Identifier: id, Error: wuaNoResult})
+		}
 	}
 	return res, reboot
 }

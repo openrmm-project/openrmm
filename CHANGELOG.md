@@ -151,6 +151,20 @@ tag.
 
 ### Fixed
 
+- **A failed Windows update says why.** The install script reported only
+  success or failure, so every failure arrived as `install failed`, and an
+  exception anywhere in the run failed the whole batch as `exit status 1`,
+  because the agent dropped PowerShell's stderr. Each update's error now
+  carries its install and download `ResultCode` and `HResult`; an exception is
+  recorded with its stage (search, licence terms, download, install) and
+  `HResult` against every update without a result; an update Windows Update no
+  longer offers is reported as `not offered`, and one the script leaves out as
+  failed, so no requested update is left without a result. The agent's own
+  PowerShell programs now return their stderr with a failure. The detail
+  travels in the existing error text: no protocol change.
+- **An approved Windows update with licence terms installs.** Windows refuses to
+  install one, such as a feature update, until its terms are accepted. The agent
+  now accepts them for an update a person or a patch policy approved.
 - **The console opens in a browser that blocks site data.** It read the saved
   theme before drawing anything, which such a browser refuses, and the page
   stayed blank. It now works without remembering the theme, the columns or the

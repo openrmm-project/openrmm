@@ -1988,6 +1988,7 @@
   'scope.noCompanies': "Tiada syarikat lagi.",
   'scope.nothingUnder': "Tiada jabatan atau peranti",
   'scope.noSites': "Tiada laman",
+  'scope.partial': "Sebahagian daripada senarai ini tidak dapat dimuatkan: {error}",
   'scope.mustSelect': "Pilih sekurang-kurangnya satu item, atau pilih Akses penuh - pengguna terhad dengan apa-apa yang dipilih tidak boleh disimpan.",
   'scope.union': "Pemilihan sebuah syarikat meliputi semua laman web / jabatan / peralatan (satuan pemilihan).",
   'cfg.saved': "Konfigurasi disimpan",

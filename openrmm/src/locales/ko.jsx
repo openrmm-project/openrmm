@@ -1988,6 +1988,7 @@
   'scope.noCompanies': "아직 회사가 없습니다.",
   'scope.nothingUnder': "부서나 장비가 없습니다.",
   'scope.noSites': "사이트 없음",
+  'scope.partial': "이 목록의 일부를 불러오지 못했습니다: {error}",
   'scope.mustSelect': "적어도 하나의 항목을 선택하거나 완전한 액세스를 선택하십시오 - 선택되지 않은 것을 가진 제한된 사용자는 저장할 수 없습니다.",
   'scope.union': "회사 선택은 모든 사이트 / 부서 / 장비 (선택의 연합)를 다루고 있습니다.",
   'cfg.saved': "구성이 저장되었습니다",

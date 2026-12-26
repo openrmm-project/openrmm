@@ -60,7 +60,7 @@ test('assignment filters are offered and shown, and the device list filters by r
 // The Exceptions tab of a policy: a client, a site, a department or a device
 // can be left out, chosen in the same tree as an assignment, and each exception
 // says what it is, where it is and how many devices it leaves out.
-function policyDetail(exclusions, assignments = []) {
+function policyDetail(exclusions, assignments = [], loaded = {}) {
   const states = []; const calls = []; let cursor = 0;
   const data = {
     'pol-asg': { assignments }, 'pol-excl': { exclusions },
@@ -84,6 +84,7 @@ function policyDetail(exclusions, assignments = []) {
     ...Object.fromEntries(names.map((n) => [n, n])),
   };
   sandbox.window = { dataBus: { emit() {} } };
+  const org = { ...sandbox.useScopeOrg(), ...loaded }; sandbox.useScopeOrg = () => org;
   vm.createContext(sandbox);
   vm.runInContext(transformSync(slice(rmm, 'function ScopeBadge(', '// TaskReview shows') + slice(rmm2, 'function PolicyDetail(', '/* ============================ CLIENTS'), { loader: 'jsx' }).code, sandbox);
   let tree;
@@ -127,4 +128,9 @@ test('each exception of a policy shows its kind, its name and how many devices i
     'pol.scope.group|Acme ▸ Main office ▸ Finance|bulk.devices=1', 'pol.scope.agent|OLD-PC'], 'a device needs no count, and one the list does not have reads by the name the server sent');
   await ui.find((n) => n.type === 'button' && n.props['aria-label'] === 'pol.includeBack')[2].props.onClick();
   assert.deepEqual(ui.calls.map((c) => [c[0], c[1], c[2].scope_type, c[2].scope_id]), [['removePolicyExclusion', 'p1', 'site', 's1']]);
+});
+
+test('an exception shows no number of devices until every list has loaded', () => {
+  const count = (loaded) => policyDetail([{ scope_type: 'client', scope_id: 'c1', name: 'Acme' }], [], loaded).find((n) => n.type === 'span' && /bulk\.devices/.test(n.children.join(''))).length;
+  assert.deepEqual([count({}), count({ loading: true }), count({ error: new Error('no answer') })], [1, 0, 0]);
 });

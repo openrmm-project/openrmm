@@ -1038,9 +1038,10 @@ function ScopeBadge({ type }) {
 }
 
 // ExceptionLabel is one thing a policy or patch policy leaves out: what it is,
-// its name with the client and site it is in, and how many devices are in it now.
+// its name with the client and site it is in, and how many devices are in it now,
+// once every list that says so has loaded.
 function ExceptionLabel({ exception: e, org }) {
-  const node = org.index.nodes.get(scopeKey(e.scope_type, e.scope_id));
+  const node = !org.loading && !org.error && org.index.nodes.get(scopeKey(e.scope_type, e.scope_id));
   return (
     <span className="flex-1 min-w-0 flex flex-wrap items-center gap-2 text-ink">
       <ScopeBadge type={e.scope_type} />

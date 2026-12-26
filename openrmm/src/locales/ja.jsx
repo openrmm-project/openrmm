@@ -2039,6 +2039,7 @@
   'scope.noCompanies': '会社はまだありません。',
   'scope.nothingUnder': '部門やデバイスはありません',
   'scope.noSites': 'サイトなし',
+  'scope.partial': 'この一覧の一部を読み込めませんでした: {error}',
   'scope.mustSelect': '1 つ以上選ぶか、「フルアクセス」を選択してください。何も選択していない制限付きユーザーは保存できません。',
   'scope.union': '会社を選ぶと、その全サイト/部門/デバイスが対象になります (選択の和集合)。',
   'cfg.saved': '構成を保存しました',

@@ -57,18 +57,21 @@ function useScopeOrg(devMap) {
 
 const scopeAbove = (node) => { const up = []; for (let p = node?.parent; p; p = p.parent) up.unshift(p); return up; };
 
-// scopeNames is the name of a place after the names of what it is in.
+// scopeNames is the name of a place after the names of what it is in. A device
+// picks its own hostname, so one in no site says that first: a "▸" in its name
+// never reads as its client and site. "…" is a site this user cannot see, or
+// one that has not loaded.
 function scopeNames(index, key, fallback) {
   if (key === EVERY_DEVICE) return [t('pol.globalName')];
   const node = index.nodes.get(key);
-  return node ? [...scopeAbove(node).filter((p) => p.type).map((p) => p.name), node.name] : [fallback || scopeOf(key).scope_id];
+  if (!node) return [fallback || scopeOf(key).scope_id];
+  return [...scopeAbove(node).map((p) => (p.type || !node.data.site_id ? p.name : '…')), node.name];
 }
 
 // scopePath is the same in one text: "Acme ▸ Main ▸ Finance".
 const scopePath = (index, key, fallback) => scopeNames(index, key, fallback).join(' ▸ ');
 
-// ScopePlace writes a place in a list, its client and site first. A device picks
-// its own hostname, so a "▸" in it is never read as the client and site.
+// ScopePlace writes a place in a list, its client and site first.
 function ScopePlace({ org, type, id, name }) {
   const names = scopeNames(org.index, scopeKey(type, id), name), own = names.pop();
   return <span className="min-w-0 [overflow-wrap:anywhere]">{names.length > 0 && <span className="text-muted">{names.join(' ▸ ')} ▸ </span>}<span className="text-ink">{own}</span></span>;
@@ -198,6 +201,7 @@ function ScopeTree({ org, label, selected, onChange, pickable = () => true, ever
         {!single && <button type="button" aria-pressed={only} disabled={!only && !selected.length} onClick={() => setOnly(!only)}
           className={cx('h-8 shrink-0 rounded-lg border px-2.5 text-[11.5px] whitespace-nowrap tabular', only ? 'border-brand bg-brandsoft text-ink' : 'border-line2 text-muted enabled:hover:text-ink')}>{t('scope.selected', { n: selected.length })}</button>}
       </div>
+      {org.error && total > 0 && <div role="alert" className="px-3 py-1.5 border-b border-line text-[11.5px] text-warn">{t('scope.partial', { error: org.error.message })}</div>}
       <div className={cx('overflow-y-auto scroll-area p-1', height)}>
         {org.loading && !total ? <div className="p-3 text-center text-faint text-[12px]">{t('common.loading')}</div>
           : org.error && !total ? <div role="alert" className="p-3 text-center text-bad text-[12px]">{org.error.message}</div> : <>

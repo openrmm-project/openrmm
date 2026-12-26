@@ -180,7 +180,7 @@ test('a place reads with its client and site first', () => {
   assert.equal(path('site:s1'), 'Acme ▸ Main');
   assert.equal(path('site:s2'), 'Globex ▸ Main');
   assert.equal(path('agent:d2'), 'Acme ▸ Main ▸ Finance ▸ PC-2');
-  assert.equal(path('agent:d4'), 'STRAY');
+  assert.equal(path('agent:d4'), 'fleetTree.noSite ▸ STRAY');
   assert.equal(path('global:'), 'pol.globalName');
   assert.equal(path('site:gone', 'Old site'), 'Old site');
   assert.equal(path('site:gone'), 'gone');
@@ -193,8 +193,22 @@ test('a device cannot write a client and a site into its own name', () => {
     const ui = mount('ScopePlace', { org: { index }, type: 'agent', id });
     return ui.find((n) => n.type === 'span' && n.props.className !== undefined && /^text-/.test(n.props.className)).map((n) => ui.text(n));
   };
-  assert.deepEqual(read('d1'), ['Globex ▸ Plant ▸ PC-9'], 'a device without a site has no place before its name');
+  assert.deepEqual(read('d1'), ['fleetTree.noSite ▸ ', 'Globex ▸ Plant ▸ PC-9'], 'a device in no site says so first');
   assert.deepEqual(read('d2'), ['Acme ▸ Main ▸ ', 'Plant ▸ PC-2'], 'the real client and site come first');
+});
+
+test('a device whose site is not in the lists is not said to have none', () => {
+  const { sandbox } = tree(); const { scopeIndex, scopePath } = sandbox.window;
+  const devices = [{ id: 'd1', hostname: 'PC-1', site_id: 'hidden' }];
+  assert.equal(scopePath(scopeIndex({ ...fleet, devices }), 'agent:d1'), '… ▸ PC-1');
+  assert.equal(scopePath(scopeIndex({ devices }), 'agent:d1'), 'PC-1', 'without clients to see, the name alone');
+});
+
+test('the tree says when only part of the organization loaded', () => {
+  const alerts = (org, data) => { const ui = tree({ org }, data); return ui.find((n) => n.props?.role === 'alert').map((n) => ui.text(n)); };
+  assert.deepEqual(alerts({ error: new Error('no answer') }), ['scope.partial {"error":"no answer"}']);
+  assert.deepEqual(alerts({}), []);
+  assert.deepEqual(alerts({ error: new Error('no answer') }, {}), ['no answer'], 'with nothing to show, the error alone');
 });
 
 test('the add button opens the tree, sends each place and keeps the ones refused', async () => {

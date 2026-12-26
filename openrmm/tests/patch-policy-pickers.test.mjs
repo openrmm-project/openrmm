@@ -69,7 +69,7 @@ test('each row reads with its client and site, and says how many devices an exce
   const ui = harness();
   const text = (node) => (typeof node === 'string' ? node : (node?.children || []).flat(Infinity).map(text).filter(Boolean).join('|'));
   const rows = ui.find((n) => n.type === 'span' && n.props.className?.startsWith('flex-1 min-w-0 flex flex-wrap'));
-  assert.deepEqual(rows.map(text), ['pol.scope.group|Acme ▸ Main office ▸ Finance|bulk.devices=1', 'pol.scope.agent|ALPHA-WS']);
+  assert.deepEqual(rows.map(text), ['pol.scope.group|Acme ▸ Main office ▸ Finance|bulk.devices=1', 'pol.scope.agent|fleetTree.noSite ▸ ALPHA-WS']);
   assert.match(ui.text(), /Acme ▸ Main office ▸ Finance ▸ SMOKE-PC/, 'the device assignment');
 });
 

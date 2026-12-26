@@ -2039,6 +2039,7 @@
   'scope.noCompanies': 'Noch keine Firmen.',
   'scope.nothingUnder': 'keine Abteilungen oder Geräte',
   'scope.noSites': 'keine Standorte',
+  'scope.partial': 'Ein Teil dieser Liste konnte nicht geladen werden: {error}',
   'scope.mustSelect': 'Wähle mindestens ein Element oder „Voller Zugriff“ – ein eingeschränkter Benutzer ohne Auswahl kann nicht gespeichert werden.',
   'scope.union': 'Eine Firma auszuwählen umfasst alle ihre Standorte/Abteilungen/Geräte (Vereinigung der Auswahl).',
   'cfg.saved': 'Konfiguration gespeichert',

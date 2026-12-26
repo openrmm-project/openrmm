@@ -2039,6 +2039,7 @@
   'scope.noCompanies': '暂无公司。',
   'scope.nothingUnder': '没有部门或设备',
   'scope.noSites': '没有站点',
+  'scope.partial': '此列表的部分内容无法加载：{error}',
   'scope.mustSelect': '请至少选择一项，或选择“完全访问”——没有选择任何内容的受限用户无法保存。',
   'scope.union': '选择一家公司即覆盖其所有站点/部门/设备（各选择的并集）。',
   'cfg.saved': '配置已保存',

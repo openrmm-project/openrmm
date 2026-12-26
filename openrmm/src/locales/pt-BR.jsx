@@ -2045,6 +2045,7 @@
   'scope.noCompanies': 'Nenhuma empresa ainda.',
   'scope.nothingUnder': 'sem departamentos ou dispositivos',
   'scope.noSites': 'sem sites',
+  'scope.partial': 'Parte desta lista não pôde ser carregada: {error}',
   'scope.mustSelect': 'Selecione ao menos um item, ou escolha Acesso total — um usuário restrito sem nada selecionado não pode ser salvo.',
   'scope.union': 'Selecionar uma empresa cobre todos os seus sites/departamentos/dispositivos (a união das seleções).',
   'cfg.saved': 'Configuração salva',

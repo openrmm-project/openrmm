@@ -17,7 +17,8 @@ const code = rmm.slice(rmm.indexOf('// ---- edits the AI proposed ----'), rmm.in
 function harness({ perms = null, data = {} } = {}) {
   const states = []; let cursor = 0; const calls = []; const toasts = []; const emitted = [];
   const sandbox = {
-    ...scopeGlobals({ clients: [{ id: 'c1', name: 'Acme' }], sites: [{ id: 's1', client_id: 'c1', name: 'Plant' }] }),
+    ...scopeGlobals({ clients: [{ id: 'c1', name: 'Acme' }], sites: [{ id: 's1', client_id: 'c1', name: 'Plant' }],
+      devices: [{ id: 'dev-2', hostname: 'PC-1', site_id: 's1' }, { id: 'dev-3', hostname: 'Acme ▸ Plant ▸ PC-1' }] }),
     React: { createElement(type, props, ...children) { return typeof type === 'function' ? type({ ...props, children }) : { type, props: props || {}, children }; } },
     useState(initial) { const i = cursor++; if (!(i in states)) states[i] = typeof initial === 'function' ? initial() : initial; return [states[i], (v) => { states[i] = typeof v === 'function' ? v(states[i]) : v; }]; },
     useQuery: (key) => ({ data: data[key.join(':')] }),
@@ -69,6 +70,15 @@ test('the review names every exception it adds or removes, with its kind', () =>
   }) } });
   const text = JSON.stringify(ui.render('EditProposalReview', { id: 'ep-1', onClose() {} }));
   for (const shown of ['edits.excluded', 'sup.scope.site: Acme ▸ Plant', 'sup.scope.group: Finance', 'edits.included', 'sup.scope.agent: FILES-01']) assert.ok(text.includes(shown), shown + ' is shown');
+});
+
+test('the review tells a device in a site from one in no site named like it', () => {
+  const ui = harness({ data: { 'edit-proposal:ep-1': detail({
+    current: { fields: {}, attachments: [] }, proposed: { fields: {}, attachments: ['agent:dev-2', 'agent:dev-3'], assignments: [{ scope_type: 'agent', scope_id: 'dev-3' }] },
+    names: { 'agent:dev-2': 'PC-1', 'agent:dev-3': 'Acme ▸ Plant ▸ PC-1' },
+  }) } });
+  const added = ui.find(ui.render('EditProposalReview', { id: 'ep-1', onClose() {} }), (n) => n.type === 'span' && /bg-raised/.test(n.props.className)).map((n) => n.children.join(''));
+  assert.deepEqual(added, ['Acme ▸ Plant ▸ PC-1', 'fleetTree.noSite ▸ Acme ▸ Plant ▸ PC-1', 'sup.scope.agent: fleetTree.noSite ▸ Acme ▸ Plant ▸ PC-1']);
 });
 
 test('the review shows each changed field before and after, and applying it reloads the lists', async () => {

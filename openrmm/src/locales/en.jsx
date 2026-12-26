@@ -2052,6 +2052,7 @@
   'scope.noCompanies': 'No companies yet.',
   'scope.nothingUnder': 'no departments or devices',
   'scope.noSites': 'no sites',
+  'scope.partial': 'Part of this list could not be loaded: {error}',
   'scope.mustSelect': 'Select at least one item, or choose Full access — a restricted user with nothing selected cannot be saved.',
   'scope.union': 'Selecting a company covers all its sites/departments/devices (the union of the selections).',
   'cfg.saved': 'Configuration saved',

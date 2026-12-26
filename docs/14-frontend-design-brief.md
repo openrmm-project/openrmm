@@ -225,7 +225,7 @@ client they are under. Do not list clients, sites or devices in a flat select.
 - `ScopeAdder` is a button that opens the tree and adds what was chosen to a
   list: assignments and exceptions.
 - `ScopePlace` writes a place in a list, in a review or in a history as
-  "Acme ▸ Main ▸ Finance".
+  "Acme ▸ Main ▸ Finance", and a device in no site as "No site ▸ PC-1".
 - `useScopeOrg` loads the organization within the permissions of the user.
 
 ### 10.6 Alerts center ⭐

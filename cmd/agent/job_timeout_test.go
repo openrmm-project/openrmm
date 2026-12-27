@@ -228,3 +228,27 @@ func TestRunningJobsHoldUpdateForAtMostADay(t *testing.T) {
 		t.Fatal("a new running job does not hold back the update")
 	}
 }
+
+// A patch install holds back a self-update too, from the moment its request
+// arrives: a feature update may take hours.
+func TestPatchInstallHoldsUpdate(t *testing.T) {
+	a := &agent{running: map[string]context.CancelFunc{}, send: make(chan []byte, 1)}
+	now := time.Now()
+	a.patchMu.Lock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.handlePatchInstall(protocol.PatchInstallMsg{RequestID: "waiting"})
+	}()
+	for deadline := time.Now().Add(5 * time.Second); !a.updateHeldByJobs(now); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			a.patchMu.Unlock()
+			t.Fatal("a waiting patch install does not hold back the update")
+		}
+	}
+	a.patchMu.Unlock()
+	<-done
+	if a.updateHeldByJobs(now) {
+		t.Fatal("the update still waits after the install ended")
+	}
+}

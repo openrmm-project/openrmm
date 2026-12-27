@@ -2,6 +2,7 @@ package models
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/p1ngu/rmm/internal/protocol"
@@ -319,7 +320,7 @@ type Script struct {
 	// of clients: it is not listed, opened, run or picked for a new task or
 	// check by them. The library is global, so this is how a script stays
 	// private to the unrestricted administrators; the scripts converted from
-	// inline task and check code start hidden (migration 057). It is changed
+	// inline task and check code start hidden (migration 060). It is changed
 	// only through its own endpoint, never by an edit of the script.
 	HiddenFromScoped bool `json:"hidden_from_scoped"`
 }
@@ -661,6 +662,9 @@ const (
 	PatchClassModerate  = "moderate"
 	PatchClassOptional  = "optional"
 	PatchClassOther     = "other"
+	// PatchClassUpgrade is a Windows feature update (a new Windows version). It
+	// is never approved automatically: only a recorded approval installs it.
+	PatchClassUpgrade = "upgrade"
 
 	PatchStatusMissing    = "missing"
 	PatchStatusApproved   = "approved"
@@ -686,6 +690,16 @@ type Patch struct {
 	RebootRequired bool      `json:"reboot_required"`
 	FirstSeen      time.Time `json:"first_seen"`
 	LastSeen       time.Time `json:"last_seen"`
+}
+
+// InstallsOSVersion reports whether the update installs a version of the
+// operating system itself: a Windows feature update or an update of macOS.
+// `softwareupdate -l` labels the latter "macOS ...", both for the next update
+// of the installed macOS and for a newer macOS, and the same label can be
+// either, depending on the Mac. A Linux package manager lists updates within
+// the installed release only.
+func (p Patch) InstallsOSVersion() bool {
+	return p.Classification == PatchClassUpgrade || (p.OS == "darwin" && strings.HasPrefix(p.Identifier, "macOS "))
 }
 
 // AgentPatch is a patch's state on one device (joined with catalog fields for

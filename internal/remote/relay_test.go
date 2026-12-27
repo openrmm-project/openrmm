@@ -94,6 +94,57 @@ func TestCloseSessionBeforeThePeersArrive(t *testing.T) {
 	}
 }
 
+// A session can be ended while its viewer is still connecting: with neither peer
+// there, or with the device already waiting. The viewer must learn why, not wait
+// for a device that left or reconnect after a bare disconnect.
+func TestCloseSessionTellsAViewerThatArrivesLate(t *testing.T) {
+	for _, deviceWaiting := range []bool{false, true} {
+		r := NewRelay()
+		up := websocket.Upgrader{}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			conn, err := up.Upgrade(w, req, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_ = r.Join("session-1", "agent-1", req.URL.Query().Get("role"), conn)
+		}))
+		defer srv.Close()
+		dial := func(role string) *websocket.Conn {
+			t.Helper()
+			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"?role="+role, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			return conn
+		}
+		if deviceWaiting {
+			device := dial("agent")
+			for waiting := false; !waiting; time.Sleep(5 * time.Millisecond) {
+				r.mu.Lock()
+				waiting = r.pairs["session-1"] != nil
+				r.mu.Unlock()
+			}
+			defer func() {
+				if _, _, err := device.ReadMessage(); err == nil {
+					t.Error("the device is still attached to an ended session")
+				}
+			}()
+		}
+		r.CloseSession("session-1", CloseAccessEnded, "access_ended")
+		if _, _, err := dial("viewer").ReadMessage(); !websocket.IsCloseError(err, CloseAccessEnded) {
+			t.Errorf("device waiting %v: the viewer got %v, want close code %d", deviceWaiting, err, CloseAccessEnded)
+		}
+		r.mu.Lock()
+		if len(r.pairs) != 0 {
+			t.Errorf("device waiting %v: the ended session was opened again", deviceWaiting)
+		}
+		r.mu.Unlock()
+	}
+}
+
 // The person at the device ends the session while the technician is moving the
 // mouse. The viewer must always learn why: without the reason the console
 // reconnects and asks the user for access again.

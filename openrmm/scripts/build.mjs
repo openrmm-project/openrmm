@@ -28,6 +28,7 @@ const sources = [
   'src/locales/ms.jsx',
   'src/icons.jsx',
   'src/mockapi.jsx',
+  'src/session-share.jsx',
   'src/remote-input.jsx',
   'src/remote-crypto.jsx',
   'src/remote-chat.jsx',
@@ -35,6 +36,7 @@ const sources = [
   'src/labels.jsx',
   'src/ui.jsx',
   'src/fleet-tree.jsx',
+  'src/scope-tree.jsx',
   'src/screens-core.jsx',
   'src/screens-devices.jsx',
   'src/screens-jobs.jsx',
@@ -44,6 +46,7 @@ const sources = [
   'src/screens-rmm2.jsx',
   'src/screens-reports.jsx',
   'src/screens-patches.jsx',
+  'src/device-history.jsx',
   'src/app.jsx',
 ];
 

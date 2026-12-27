@@ -493,7 +493,7 @@ func (s *Server) handleRelayWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing relay ticket", http.StatusUnauthorized)
 		return
 	}
-	viewerSubject := ""
+	viewerSubject, viewerLogin := "", ""
 	// guestShare is set when the viewer is a guest a technician let in: it
 	// authenticates with its guest credential instead of an operator token,
 	// and every frame of its session is filtered (remote.GuestPolicy).
@@ -517,24 +517,13 @@ func (s *Server) handleRelayWS(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid or expired session", http.StatusForbidden)
 			return
 		}
-		permission := models.PermDevicesRemote
-		switch metadata.Provider {
-		case "files":
-			permission = models.PermDevicesFiles
-		case "terminal":
-			permission = models.PermDevicesTerminal
-		}
-		permissions, permissionErr := s.permissionsForRole(r.Context(), identity.role)
-		if permissionErr != nil || !permissionSet(permissions)[permission] {
-			http.Error(w, "remote permission was revoked", http.StatusForbidden)
-			return
-		}
-		if identity.scopeUser != "" {
-			allowed, scopeErr := s.store.AgentAllowedForUser(r.Context(), identity.scopeUser, metadata.AgentID)
-			if scopeErr != nil || !allowed {
-				http.Error(w, "device is outside your current access scope", http.StatusForbidden)
-				return
+		if accessErr := s.remoteAccess(r.Context(), identity, metadata.Provider, metadata.AgentID); accessErr != nil {
+			if !errors.Is(accessErr, errRemotePermission) && !errors.Is(accessErr, errRemoteScope) {
+				log.Printf("remote access: could not check session %s: %v", sessionID, accessErr)
+				accessErr = errors.New("your access to this device could not be checked")
 			}
+			http.Error(w, accessErr.Error(), http.StatusForbidden)
+			return
 		}
 		if metadata.Provider == "native" && !metadata.RequireApproval {
 			effective, _, apprErr := s.store.ResolveRemoteApproval(r.Context(), metadata.AgentID)
@@ -543,7 +532,7 @@ func (s *Server) handleRelayWS(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		viewerSubject = identity.relayPrincipal
+		viewerSubject, viewerLogin = identity.relayPrincipal, identity.login
 	}
 	var sess *models.RemoteSession
 	var err error
@@ -574,6 +563,7 @@ func (s *Server) handleRelayWS(w http.ResponseWriter, r *http.Request) {
 			User:            viewerSubject,
 			Kind:            sess.Provider,
 			E2E:             sess.E2E,
+			Login:           viewerLogin,
 			PendingApproval: sess.RequireApproval && guestShare == nil && sess.ConsentDecision != models.RemoteConsentApproved,
 			Since:           time.Now().UTC(),
 		}
@@ -604,6 +594,11 @@ func (s *Server) handleRelayWS(w http.ResponseWriter, r *http.Request) {
 				s.guests.forgetChat(sess.ID)
 			}
 		}()
+		if ended, _ := s.viewerAccessEnded(r.Context(), viewer); ended {
+			// Access ended between the checks above and joining presence, so
+			// whoever ended it did not find this viewer. The relay refuses it below.
+			s.relay.CloseSession(sess.ID, remote.CloseAccessEnded, "access_ended")
+		}
 		if guestShare != nil {
 			policy := remote.GuestPolicy{Control: guestShare.Mode == models.RemoteShareControl, E2E: sess.E2E}
 			if err := s.relay.JoinGuest(sess.ID, sess.AgentID, conn, policy); err != nil {

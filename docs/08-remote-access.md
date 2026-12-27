@@ -33,6 +33,17 @@ native-desktop preflight. The UI disables native desktop when it confirms Waylan
 or no Xorg display; `unknown` never claims support and leaves the technician to
 choose a configured fallback provider.
 
+## Open a device from a link
+
+The console accepts `/?device=<device-id>` to open the Devices screen with that
+device's detail panel after password, two-factor or single sign-on. The id must
+be a UUID. Account links for password reset, email verification and guest join
+take precedence. The link opens only the panel; it does not start remote access
+or a job. Missing and inaccessible devices show the same generic load failure.
+The tab keeps the link while you sign in, also when single sign-on is refused and
+you try again. **Use another account** and opening the console without the link
+discard it.
+
 ## Providers
 
 ### `terminal` (elevated shell)
@@ -462,6 +473,24 @@ captures the screen twice.
   reconnecting on either.
 - Terminal and file-transfer sessions are not limited: several shells on one
   machine are ordinary.
+
+### When the access ends
+
+A native session lasts no longer than the access it was opened with.
+
+- **At once**, when the technician signs out or resets the password, the account
+  is disabled, deleted or made to use single sign-on, or the API token is
+  revoked. Changing one's own password ends the sessions of the other sign-ins
+  and keeps the current one.
+- **Within 30 seconds**, when the sign-in or API token expires, the role loses
+  the permission for that kind of session, or the device leaves the technician's
+  scope. An account disabled because the last client, site or department it
+  could see was deleted is found here too.
+
+Guests leave with the technician who let them in. The viewer is closed with code
+**4415**: the console says why and does not reconnect. Sessions of the bootstrap
+`RMM_ADMIN_TOKEN` have no sign-in to end, and MeshCentral and RustDesk sessions
+run outside the OpenRMM relay, so end those in the tool itself.
 
 ### Guest access (one-time link and code)
 

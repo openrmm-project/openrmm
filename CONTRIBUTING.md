@@ -27,7 +27,8 @@ pull request nobody can merge.
 See [`docs/02-getting-started`](docs/02-getting-started.md). The short version:
 
 ```bash
-docker compose up -d          # server, console and Postgres
+cp .env.example .env          # then replace RMM_ADMIN_TOKEN in it: openssl rand -hex 32
+docker compose up -d          # server, console and Postgres, on port 3005
 ```
 
 ## Running the tests

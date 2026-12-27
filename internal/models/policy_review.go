@@ -163,7 +163,7 @@ func (r *PolicyReview) Seal() {
 		CheckFailureTasks                             []checkFailureTask
 		Scripts                                       []libraryScript
 		Excluded                                      []string
-	}{p.ID, p.Name, p.Description, p.ProposedBy, p.ApprovedBy, p.Enabled, policyScopes(r.Assignments), tasks, checks, cfTasks, scripts, excludedAgents(r.Exclusions)})
+	}{p.ID, p.Name, p.Description, p.ProposedBy, p.ApprovedBy, p.Enabled, policyScopes(r.Assignments), tasks, checks, cfTasks, scripts, excludedScopes(r.Exclusions)})
 }
 
 // Seal computes the patch policy review's fingerprint from its content.
@@ -183,11 +183,11 @@ func (r *PatchPolicyReview) Seal() {
 		Scopes                                             []string
 		Excluded                                           []string
 	}{p.ID, p.Name, p.Timezone, p.Reboot, p.ProposedBy, p.ApprovedBy, p.Enabled, p.AutoApprove, p.Exclusions,
-		p.AutoApproveAgeDays, p.WindowStartMin, p.WindowEndMin, p.WindowDays, scopes, excludedAgents(r.Exclusions)})
+		p.AutoApproveAgeDays, p.WindowStartMin, p.WindowEndMin, p.WindowDays, scopes, excludedScopes(r.Exclusions)})
 }
 
-// policyScopes and excludedAgents are the order-free forms the fingerprint
-// seals: each assignment with its filters, and the devices left out.
+// policyScopes and excludedScopes are the order-free forms the fingerprint
+// seals: each assignment with its filters, and what the policy leaves out.
 func policyScopes(as []PolicyAssignment) []string {
 	out := make([]string, 0, len(as))
 	for _, a := range as {
@@ -197,10 +197,19 @@ func policyScopes(as []PolicyAssignment) []string {
 	return out
 }
 
-func excludedAgents(es []PolicyExclusion) []string {
+// excludedScopes seals a device by its bare id and any other scope as
+// "type:id". The bare id is the form from when only devices could be left out:
+// keep it, or every review of a policy with excluded devices that is open
+// across an update would go stale.
+func excludedScopes(es []PolicyExclusion) []string {
 	out := make([]string, 0, len(es))
 	for _, e := range es {
-		out = append(out, e.AgentID)
+		scope := e.Scope()
+		if scope.ScopeType == ScopeAgent {
+			out = append(out, scope.ScopeID)
+		} else {
+			out = append(out, scope.String())
+		}
 	}
 	sort.Strings(out)
 	return out
@@ -248,6 +257,9 @@ func ValidatePatchPolicy(p *PatchPolicy) error {
 		return fmt.Errorf("name is longer than 200 characters")
 	}
 	for _, c := range p.AutoApprove {
+		if c == PatchClassUpgrade {
+			return fmt.Errorf("feature updates are never approved automatically: approve each one on its own")
+		}
 		if !slices.Contains(PatchPolicyClasses, c) {
 			return fmt.Errorf("unknown patch classification %q", c)
 		}

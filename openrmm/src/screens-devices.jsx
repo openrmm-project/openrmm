@@ -138,7 +138,7 @@ function RebootDetails({ device }) {
   </div>;
 }
 
-function DevicesScreen({ navigate }) {
+function DevicesScreen({ navigate, route }) {
   const devicesQ = useQuery(['devices'], () => api.listDevices(), { invalidateOn: ['devices'], poll: 10000 });
   const { can } = useAuth();
   const sitesQ = useQuery(['sites-all'], () => can('clients.view') ? api.listSites() : Promise.resolve({ sites: [] }), { invalidateOn: ['org'] });
@@ -163,7 +163,7 @@ function DevicesScreen({ navigate }) {
     return next;
   });
   const shows = (key) => !hiddenCols.includes(key);
-  const [selected, setSelected] = useState(null);
+  const [selected, setSelected] = useState(() => route?.params?.deviceId || null);
   const [bulkOpen, setBulkOpen] = useState(false);
   const presence = useRemotePresence();
   // Department names for the list's Department column and the pending-operations
@@ -299,7 +299,7 @@ function DevicesScreen({ navigate }) {
         </div>
       </Card>
 
-      <PendingDeviceOperations devices={devices} sites={sites} groups={groups} />
+      <PendingDeviceOperations devices={devices} clients={clients} sites={sites} groups={groups} />
       {window.RemoteApprovalProposalsPanel && <window.RemoteApprovalProposalsPanel />}
 
       {devicesQ.error && devices.length > 0 && (
@@ -375,7 +375,7 @@ function DevicesScreen({ navigate }) {
 // PendingDeviceOperations lists the moves and deletions the AI assistant or an
 // MCP client has proposed. Nothing in them has happened: a person reviews each
 // one here, and approving runs it with that person's permissions and scope.
-function PendingDeviceOperations({ devices, sites, groups }) {
+function PendingDeviceOperations({ devices, clients, sites, groups }) {
   const { can } = useAuth();
   // A server without the feature, or a caller without access, simply shows
   // nothing: this panel must never be what breaks the Devices screen.
@@ -384,7 +384,8 @@ function PendingDeviceOperations({ devices, sites, groups }) {
   const pending = window.DeviceBulk.awaiting(opsQ.data?.operations);
   if (!pending.length) return null;
   const names = {
-    site: (id) => sites.find((s) => s.id === id)?.name,
+    // With its client: two clients may each have a site of this name.
+    site: (id) => { const s = sites.find((x) => x.id === id), c = s && clients.find((x) => x.id === s.client_id); return s && (c ? c.name + ' ▸ ' : '') + s.name; },
     group: (id) => groups.find((g) => g.id === id)?.name,
   };
   return (
@@ -483,12 +484,8 @@ function BulkDeployModal({ open, onClose, devices, sites, clients, navigate }) {
   const { can } = useAuth();
   const toast = useToast();
   const groupsQ = useQuery(['groups'], () => can('clients.view') ? api.listGroups() : Promise.resolve({ groups: [] }), {});
-  const groups = groupsQ.data?.groups || [];
-  const [sel, setSel] = useState({});
-  const [q, setQ] = useState('');
-  const [companyF, setCompanyF] = useState('');
-  const [siteF, setSiteF] = useState('');
-  const [deptF, setDeptF] = useState('');
+  const org = useMemo(() => ({ index: scopeIndex({ clients, sites, groups: groupsQ.data?.groups, devices }) }), [clients, sites, groupsQ.data, devices]);
+  const [sel, setSel] = useState([]); // the chosen devices' keys in the tree
   const [shell, setShell] = useState('bash');
   const [script, setScript] = useState('');
   const [desc, setDesc] = useState('');
@@ -514,20 +511,15 @@ function BulkDeployModal({ open, onClose, devices, sites, clients, navigate }) {
     setLibId(id);
     setValues(Object.fromEntries(((s && s.params) || []).map((p) => [p.name, p.kind === 'enum' ? (p.values || [])[0] || '' : ''])));
   };
-  useEffect(() => { if (open) { setSel({}); setQ(''); setCompanyF(''); setSiteF(''); setDeptF(''); setScript(''); setDesc(''); setTimeoutSec(600); setExecMode('sandboxed'); setShell('bash'); setSource('text'); setLibId(''); setValues({}); } }, [open]);
+  useEffect(() => { if (open) { setSel([]); setScript(''); setDesc(''); setTimeoutSec(600); setExecMode('sandboxed'); setShell('bash'); setSource('text'); setLibId(''); setValues({}); } }, [open]);
 
   const clientOfSite = (sid) => (sites.find((s) => s.id === sid) || {}).client_id;
   const companyOf = (d) => clientOfSite(d.site_id);
-  const ids = Object.keys(sel).filter((k) => sel[k]);
+  // A device that is gone from the list is no longer a target.
+  const ids = sel.filter((key) => org.index.nodes.has(key)).map((key) => scopeOf(key).scope_id);
   const ready = ids.length > 0 && (source === 'library' ? !!lib && !missing : !!script.trim()) && jobTimeoutValid(timeoutSec);
-  const toggle = (id) => setSel((s) => ({ ...s, [id]: !s[id] }));
-  const filtered = devices.filter((d) =>
-    (!q || window.deviceNames(d).some((name) => name.toLowerCase().includes(q.toLowerCase())) || (d.description || '').toLowerCase().includes(q.toLowerCase())) &&
-    (!companyF || companyOf(d) === companyF) &&
-    (!siteF || d.site_id === siteF) &&
-    (!deptF || d.group_id === deptF));
-  const selectAll = () => { const n = { ...sel }; filtered.forEach((d) => { n[d.id] = true; }); setSel(n); };
-  const selCompanies = new Set(devices.filter((d) => sel[d.id]).map((d) => companyOf(d) || '∅')).size;
+  const picked = new Set(ids);
+  const selCompanies = new Set(devices.filter((d) => picked.has(d.id)).map((d) => companyOf(d) || '∅')).size;
 
   const submit = async () => {
     if (!ready) return;
@@ -556,24 +548,8 @@ function BulkDeployModal({ open, onClose, devices, sites, clients, navigate }) {
         </div>
         <div className="grid md:grid-cols-2 gap-4">
           <div className="space-y-2 min-w-0">
-            <div className="flex flex-wrap sm:flex-nowrap gap-1.5">
-              <div className="min-w-0 max-w-full"><Select compact value={companyF} onChange={(e) => { setCompanyF(e.target.value); setSiteF(''); setDeptF(''); }}><option value="">{t('deploy.allCompanies')}</option>{clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select></div>
-              <div className="min-w-0 max-w-full"><Select compact value={siteF} onChange={(e) => { setSiteF(e.target.value); setDeptF(''); }}><option value="">{t('deploy.allSites')}</option>{sites.filter((s) => !companyF || s.client_id === companyF).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select></div>
-              <div className="min-w-0 max-w-full"><Select compact value={deptF} onChange={(e) => setDeptF(e.target.value)} disabled={!siteF}><option value="">{siteF ? t('deploy.allDepts') : t('deploy.pickSite')}</option>{groups.filter((g) => g.site_id === siteF).map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</Select></div>
-            </div>
-            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('deploy.filterHost')} className="h-8" />
-            <div className="flex items-center justify-between text-[11.5px] text-faint"><span>{t('deploy.selection', { selected: ids.length, companies: tn('deploy.companies', selCompanies), batches: tn('deploy.batches', selCompanies) })}</span><span className="flex gap-3"><button onClick={selectAll} className="hover:text-ink">{t('action.selectAll')}</button><button onClick={() => setSel({})} className="hover:text-ink">{t('action.clear')}</button></span></div>
-            <div className="rounded-xl border border-line max-h-60 overflow-y-auto scroll-area divide-y divide-line">
-              {filtered.map((d) => (
-                <label key={d.id} className="flex items-center gap-2 px-3 py-2 text-[12.5px] cursor-pointer hover:bg-elevated/40">
-                  <input type="checkbox" checked={!!sel[d.id]} onChange={() => toggle(d.id)} />
-                  <span className={cx('h-1.5 w-1.5 rounded-full', d.status === 'online' ? 'bg-ok' : 'bg-bad')} />
-                  <OsIcon os={d.os} size={13} /><span className="text-ink truncate flex-1">{d.hostname}</span>
-                  {d.status !== 'online' && <span className="text-[10px] text-faint">{t('status.offline')}</span>}
-                </label>
-              ))}
-              {filtered.length === 0 && <div className="px-3 py-6 text-center text-[12px] text-faint">{t('deploy.noDevices')}</div>}
-            </div>
+            <div className="text-[11.5px] text-muted">{t('deploy.selection', { selected: ids.length, companies: tn('deploy.companies', selCompanies), batches: tn('deploy.batches', selCompanies) })}</div>
+            <ScopeTree key={String(open)} org={org} label={t('nav.devices')} cascade everyone={t('pol.globalName')} pickable={(node) => node.type === 'agent'} selected={sel} onChange={setSel} height="h-60 md:h-80" />
           </div>
           <div className="space-y-3 min-w-0">
             {canLibrary && (
@@ -624,9 +600,9 @@ function BulkDeployModal({ open, onClose, devices, sites, clients, navigate }) {
             <JobTimeoutField value={timeoutSec} onChange={setTimeoutSec} />
           </div>
         </div>
-        <div className="flex items-center justify-between gap-3 pt-3 border-t border-line">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-line">
           <div className="text-[11.5px] text-faint flex items-center gap-1.5 max-w-[60%]"><Icon name="shield" size={13} className="shrink-0" />{t('deploy.companyNote')}</div>
-          <div className="flex gap-2">
+          <div className="ms-auto flex gap-2">
             <Button variant="ghost" onClick={onClose}>{t('action.cancel')}</Button>
             <Button variant="primary" icon="flash" loading={busy} disabled={!ready} onClick={submit}>{t('deploy.create', { n: ids.length })}</Button>
           </div>
@@ -760,7 +736,13 @@ function DeviceDetail({ id, onClose, navigate, sites, clients, initialTab }) {
     url.searchParams.set('dev', id);
     url.searchParams.set('host', d.hostname);
     url.searchParams.set('os', d.os || '');
-    window.open(url.toString(), '_blank');
+    // The new tab starts with a copy of this one's notes. Without this note, which
+    // only the console can leave, the address does not connect.
+    const { tabNote, VIEWER_KEY } = window.SessionShare;
+    tabNote.set(VIEWER_KEY, id);
+    const tab = window.open(url.toString(), '_blank');
+    tabNote.drop(VIEWER_KEY);
+    if (!tab) toast.error(t('remote.failed'), t('remote.popupBlocked'));
   };
   // The remote id is asked in a console dialog, not the browser's prompt.
   const [remoteIdAsk, setRemoteIdAsk] = useState(null); // { field, label }
@@ -855,10 +837,11 @@ function DeviceDetail({ id, onClose, navigate, sites, clients, initialTab }) {
           </div>
 
           <div className="px-5 pb-3"><RebootDetails device={d} /></div>
-          <Tabs className="px-5" value={tab} onChange={setTab} tabs={[{ value: 'inventory', label: t('device.tab.inventory') }, ...(can('jobs.view') ? [{ value: 'jobs', label: t('nav.jobs') }] : []), ...(can('checks.view') ? [{ value: 'checks', label: t('device.tab.checks') }] : []), ...(can('tasks.view') ? [{ value: 'tasks', label: t('device.tab.tasks') }] : []), ...(can('patches.view') ? [{ value: 'patches', label: t('nav.patches') }] : []), ...(can('jobs.create') ? [{ value: 'run', label: t('device.runScript') }] : []), ...(can('devices.manage') ? [{ value: 'notes', label: t('device.tab.notes') }] : [])]} />
+          <Tabs className="px-5" value={tab} onChange={setTab} tabs={[{ value: 'inventory', label: t('device.tab.inventory') }, ...(can('jobs.view') ? [{ value: 'jobs', label: t('nav.jobs') }] : []), ...(can('checks.view') ? [{ value: 'checks', label: t('device.tab.checks') }] : []), ...(can('tasks.view') ? [{ value: 'tasks', label: t('device.tab.tasks') }] : []), ...(can('devices.view') && window.DeviceHistory ? [{ value: 'history', label: t('device.tab.history') }] : []), ...(can('patches.view') ? [{ value: 'patches', label: t('nav.patches') }] : []), ...(can('jobs.create') ? [{ value: 'run', label: t('device.runScript') }] : []), ...(can('devices.manage') ? [{ value: 'notes', label: t('device.tab.notes') }] : [])]} />
 
           <div className="flex-1 overflow-y-auto scroll-area p-5">
             {tab === 'inventory' && <InventoryView id={id} />}
+            {tab === 'history' && can('devices.view') && window.DeviceHistory && <window.DeviceHistory device={d} navigate={navigate} onClose={onClose} />}
             {tab === 'jobs' && can('jobs.view') && <DeviceJobs id={id} navigate={navigate} onClose={onClose} />}
             {tab === 'checks' && can('checks.view') && <DeviceChecks id={id} navigate={navigate} onClose={onClose} />}
             {tab === 'tasks' && can('tasks.view') && <DeviceTasks id={id} navigate={navigate} onClose={onClose} />}
@@ -868,7 +851,8 @@ function DeviceDetail({ id, onClose, navigate, sites, clients, initialTab }) {
           </div>
         </>
       )}
-      {!d && <div className="flex-1 flex items-center justify-center"><Spinner size={22} /></div>}
+      {!d && devQ.error && <div className="flex-1 flex items-center justify-center p-6"><EmptyState icon="alert" title={t('dmon.loadFailed')} action={<Button variant="secondary" icon="close" onClick={onClose}>{t('action.close')}</Button>} /></div>}
+      {!d && !devQ.error && <div className="flex-1 flex items-center justify-center"><Spinner size={22} /></div>}
       {remote && <RemoteViewer deviceId={remote.deviceId} hostname={remote.hostname} os={remote.os} filesOnly={remote.filesOnly} onClose={() => setRemote(null)} />}
       {term && <TerminalViewer deviceId={term.deviceId} hostname={term.hostname} onClose={() => setTerm(null)} />}
       {d && <ShareAccessModal open={shareOpen} onClose={() => setShareOpen(false)} device={d} />}
@@ -1306,7 +1290,7 @@ function GuestJoinScreen() {
   const [ended, setEnded] = useState('');
   useEffect(() => {
     if (location.hash) {
-      history.replaceState(null, '', location.pathname + location.search);
+      history.replaceState(null, '', location.href.split('#')[0]);
       try {
         RemoteChat.forget(JSON.parse(sessionStorage.getItem(GUEST_STORE) || 'null')?.requestId);
         sessionStorage.removeItem(GUEST_STORE);
@@ -1890,6 +1874,14 @@ function RemoteViewer({ deviceId, hostname, os, filesOnly, onClose, guest, theme
         if (ev.cryptoFailed) {
           approvalPendingRef.current = false;
           setStatus('closed'); setNotice(t('viewer.encryptionFailed')); toast.error(t('viewer.encryptionFailed')); return;
+        }
+        if (ev.code === 4415) {
+          // The access this session was opened with ended (internal/remote/relay.go),
+          // so connecting again would be refused. Before the approval check below,
+          // which would say that the person at the device refused.
+          approvalPendingRef.current = false;
+          setApproval(null);
+          setStatus('closed'); setNotice(t('viewer.accessEnded')); toast.error(t('viewer.accessEnded')); return;
         }
         if (approvalPendingRef.current) {
           // Never auto-reconnect while waiting for end-user approval: doing so
@@ -2476,6 +2468,7 @@ function TerminalViewer({ deviceId, hostname, onClose }) {
         if (stopped) return;
         setEncrypted(false); setStatus('closed');
         if (event.cryptoFailed) toast.error(t('viewer.encryptionFailed'));
+        if (event.code === 4415) term.write('\r\n\x1b[33m' + t('viewer.accessEnded') + '\x1b[0m\r\n');
       };
       ws.onerror = () => {};
     };
@@ -2988,7 +2981,7 @@ function DevicePatches({ id, hostname }) {
   const q = useQuery([id, 'dpatches'], () => api.devicePatches(id), { invalidateOn: ['patches'], poll: 5000 });
   const patches = q.data?.patches || [];
   const approved = patches.filter((p) => p.status === 'approved').length;
-  const classColor = (c) => (c === 'security' || c === 'critical') ? 'text-bad' : (c === 'important' || c === 'moderate') ? 'text-warn' : 'text-faint';
+  const classColor = (c) => (c === 'security' || c === 'critical') ? 'text-bad' : (c === 'important' || c === 'moderate') ? 'text-warn' : c === 'upgrade' ? 'text-brandhi' : 'text-faint';
   const act = async (fn, msg) => { try { await fn(); toast.info(msg); window.dataBus.emit('patches'); } catch (e) { toast.error(t('common.failed'), e.message); } };
   return (
     <div>

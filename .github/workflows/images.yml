@@ -117,7 +117,10 @@ jobs:
           # would be kept until the base image's digest moved: `main` images
           # kept a busybox that Alpine had already fixed. Rebuilding the stage
           # costs seconds.
-          no-cache-filters: ${{ matrix.target }}
+          #
+          # Empty on a release tag: `no-cache` already rebuilds every stage
+          # there, and buildx refuses the two options together.
+          no-cache-filters: ${{ !startsWith(github.ref, 'refs/tags/') && matrix.target || '' }}
           provenance: true
           sbom: true
 

@@ -118,7 +118,7 @@ function renderRich(text) {
 const CHAT_TITLE_MAX = 120;
 function chatTitleLength(title) { return [...(title || '').trim()].length; }
 
-function ChatScreen({ navigate }) {
+function ChatScreen({ route, navigate }) {
   const sessionsQ = useQuery(['chat-sessions'], () => api.listSessions(), { invalidateOn: ['chat'] });
   const [active, setActive] = useState(null);
   const sessions = sessionsQ.data?.sessions || [];
@@ -132,9 +132,9 @@ function ChatScreen({ navigate }) {
 
   // initialize selection + handle dashboard "ask the AI" handoff
   useEffect(() => {
-    const prompt = sessionStorage.getItem('rmm-ask');
+    const prompt = route.params.prompt;
     if (prompt) {
-      sessionStorage.removeItem('rmm-ask');
+      navigate('chat'); // taken: it is sent once
       api.createSession(prompt.slice(0, 48)).then((s) => { setActive(s.id); setTimeout(() => api.sendMessage(s.id, prompt), 120); });
       return;
     }

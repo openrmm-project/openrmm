@@ -490,9 +490,29 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The approval of `publish` is asked for only once this passes. The images
+  # come from another workflow, so without it a release can be approved and
+  # published while they failed, which is what happened to v0.15.0.
+  container-images:
+    name: Server and console images
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: read          # the Container images run of this tag
+      attestations: read     # the images' build provenance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Wait for the images of this tag and check them
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/release-images.sh "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$GITHUB_SHA"
+
   publish:
     name: Sign, attest and publish
-    needs: [portable, macos-sidecar, sbom]
+    needs: [portable, macos-sidecar, sbom, container-images]
     runs-on: ubuntu-latest
     # Gates the only job that reads the private signing key behind a protected
     # GitHub Environment. Configure "release" with required reviewers and a branch
@@ -751,26 +771,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The server and console images come from "Container images" (images.yml),
-      # which the same tag push started. It is usually done long before the
-      # release is approved; its vulnerability scan must have passed too.
-      - name: Wait for the Container images run of this tag
-        run: |
-          set -euo pipefail
-          for _ in $(seq 60); do
-            run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow images.yml --event push \
-              --commit "$GITHUB_SHA" --json databaseId,status,conclusion,headBranch \
-              | jq -c --arg tag "$TAG" '[.[] | select(.headBranch == $tag)][0] // empty')
-            if [ -n "$run" ] && [ "$(jq -r .status <<<"$run")" = completed ]; then
-              conclusion=$(jq -r .conclusion <<<"$run")
-              if [ "$conclusion" = success ]; then exit 0; fi
-              echo "::error::Container images for $TAG ended '$conclusion' (run $(jq -r .databaseId <<<"$run")): fix it, then re-run this job"
-              exit 1
-            fi
-            sleep 60
-          done
-          echo "::error::no finished Container images run for $TAG after an hour"
-          exit 1
+      # Again, right before pinning: the images can be built again after the
+      # approval, and what gets pinned must have passed the scan too.
+      - name: The server and console images still pass
+        run: bash .github/scripts/release-images.sh "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_SHA"
       - name: Resolve the three images and check their provenance
         id: images
         run: |

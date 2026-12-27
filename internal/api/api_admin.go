@@ -134,6 +134,7 @@ func (s *Server) deleteAPIToken(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.endRemoteWithoutAccess()
 	_ = s.store.AddAudit(r.Context(), actorOf(r), "apitoken.revoke", id, nil)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
 }

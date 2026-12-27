@@ -69,7 +69,7 @@ test('renaming a chat counts characters like the server and says when there are 
 
 // The screen itself, run outside the browser: hooks and child components are
 // stubs, so each test clicks the real handlers and reads the calls they make.
-async function chatScreen(sessions, { fail } = {}) {
+async function chatScreen(sessions, { fail, ask } = {}) {
   const chat = await readFile(path.join(root, 'src/screens-chat.jsx'), 'utf8');
   const code = chat.slice(chat.indexOf('const CHAT_TITLE_MAX'), chat.indexOf('function ChatThread('));
   const states = [], calls = [], toasts = [];
@@ -79,7 +79,7 @@ async function chatScreen(sessions, { fail } = {}) {
     React: { createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) }) },
     useState: (initial) => { const i = cursor++; if (!(i in states)) states[i] = initial; return [states[i], (v) => { states[i] = typeof v === 'function' ? v(states[i]) : v; }]; },
     useEffect(init) { init(); },
-    sessionStorage: { getItem: () => null },
+    setTimeout: (run) => run(),
     useQuery: () => ({ data: { sessions } }),
     useToast: () => ({ success: toast('success'), info: toast('info'), error: toast('error') }),
     api: new Proxy({}, { get: (_, name) => async (...args) => { calls.push([name, ...args]); if (fail) throw new Error(fail); return {}; } }),
@@ -88,7 +88,9 @@ async function chatScreen(sessions, { fail } = {}) {
   };
   vm.createContext(sandbox);
   vm.runInContext(transformSync(code, { loader: 'jsx' }).code, sandbox, { filename: 'screens-chat.jsx' });
-  const render = () => { cursor = 0; tree = sandbox.ChatScreen({}); };
+  let route = { name: 'chat', params: ask ? { prompt: ask } : {} };
+  const navigate = (name, params = {}) => { route = { name, params }; };
+  const render = () => { cursor = 0; tree = sandbox.ChatScreen({ route, navigate }); };
   const walk = (node, match) => (!node || typeof node !== 'object' ? [] : [...(match(node) ? [node] : []), ...node.children.flatMap((child) => walk(child, match))]);
   const find = (type, label, from = tree) => walk(from, (n) => n.type === type && (label === undefined || n.children.includes(label)))[0];
   // Enter starts the save without returning its promise, so let it settle.
@@ -119,6 +121,13 @@ test('chat opens the first pinned conversation even when a newer one exists', as
   const ui = await chatScreen(SESSIONS);
   assert.equal(ui.active(), 'pinned');
   assert.equal((await chatScreen([])).active(), undefined);
+});
+
+test('the question asked on the dashboard is sent once, in a conversation of its own', async () => {
+  const ask = 'Which devices have been offline for more than seven days?';
+  const ui = await chatScreen(SESSIONS, { ask });
+  await ui.act(() => {}); // another render, as when the list of conversations arrives
+  assert.deepEqual(ui.calls().map(([name, ...args]) => [name, args.at(-1)]), [['createSession', ask.slice(0, 48)], ['sendMessage', ask]]);
 });
 
 test('the conversation menu pins and unpins the conversation it was opened on', async () => {

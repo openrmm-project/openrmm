@@ -192,14 +192,23 @@ var migrationV53SQL string
 //go:embed migrations/054_chat_session_pin.sql
 var migrationV54SQL string
 
-//go:embed migrations/055_execution_mode.sql
+//go:embed migrations/055_device_events.sql
 var migrationV55SQL string
 
-//go:embed migrations/056_script_signatures.sql
+//go:embed migrations/056_patch_install_request.sql
 var migrationV56SQL string
 
-//go:embed migrations/057_library_only_scripts.sql
+//go:embed migrations/057_policy_scope_exceptions.sql
 var migrationV57SQL string
+
+//go:embed migrations/058_execution_mode.sql
+var migrationV58SQL string
+
+//go:embed migrations/059_script_signatures.sql
+var migrationV59SQL string
+
+//go:embed migrations/060_library_only_scripts.sql
+var migrationV60SQL string
 
 var migrations = []migration{
 	{version: 1, name: "baseline", sql: migrationV1SQL},
@@ -256,9 +265,12 @@ var migrations = []migration{
 	{version: 52, name: "remote_approval_and_branding", sql: migrationV52SQL},
 	{version: 53, name: "remote_approval_proposals", sql: migrationV53SQL},
 	{version: 54, name: "chat_session_pin", sql: migrationV54SQL},
-	{version: 55, name: "execution_mode", sql: migrationV55SQL},
-	{version: 56, name: "script_signatures", sql: migrationV56SQL},
-	{version: 57, name: "library_only_scripts", sql: migrationV57SQL},
+	{version: 55, name: "device_events", sql: migrationV55SQL},
+	{version: 56, name: "patch_install_request", sql: migrationV56SQL},
+	{version: 57, name: "policy_scope_exceptions", sql: migrationV57SQL},
+	{version: 58, name: "execution_mode", sql: migrationV58SQL},
+	{version: 59, name: "script_signatures", sql: migrationV59SQL},
+	{version: 60, name: "library_only_scripts", sql: migrationV60SQL},
 }
 
 // Migrate applies pending migrations atomically. The transaction-scoped lock

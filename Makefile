@@ -3,7 +3,7 @@
 # Go toolchain. Override if `go` isn't on PATH, e.g.:
 #   make remote-dist GO=$(ls -d $HOME/go/pkg/mod/golang.org/toolchain@*/bin/go | head -1)
 GO ?= go
-VERSION ?= 0.14.2
+VERSION ?= 0.15.1
 AGENT_LDFLAGS := -X main.agentVersion=$(patsubst v%,%,$(VERSION))
 ifdef RMM_UPDATE_PUBLIC_KEY
 AGENT_LDFLAGS += -X main.updatePublicKey=$(RMM_UPDATE_PUBLIC_KEY)
@@ -178,10 +178,11 @@ tidy:
 
 # Applies pending migrations with the database OWNER's credentials.
 #
-# The server cannot do this itself any more, and that is the point: it connects
-# as a restricted role that cannot alter the schema, which is what stops a
-# compromised server from deleting the audit trail. So the owner credential is
-# used here, for a few seconds, in a container that never serves a request.
+# For a server that connects as the restricted openrmm_app role (APP_DB_PASSWORD
+# in .env). That role cannot alter the schema, which is what stops a compromised
+# server from deleting the audit trail. So the owner credential is used here, for
+# a few seconds, in a container that never serves a request. A server that
+# connects as the owner applies its own migrations and does not need this.
 #
 # Only needed when a new version brings a migration. Forgetting is not silent —
 # the server refuses to start and prints what to run.
@@ -195,7 +196,8 @@ migrate:
 	  echo "RMM_MIGRATE_DATABASE_URL is not set."; \
 	  echo ""; \
 	  echo "It must point at the database OWNER — the role the server does NOT use."; \
-	  echo "Set it in .env; see .env.example for the development value."; \
+	  echo "Pass it to make. For the development stack:"; \
+	  echo "  make migrate RMM_MIGRATE_DATABASE_URL='postgres://rmm:rmm@postgres:5432/rmm?sslmode=disable'"; \
 	  exit 1; }
 	@echo "Applying migrations to $${RMM_MIGRATE_DATABASE_URL%%\?*}"
 	@docker compose run --rm --no-deps \

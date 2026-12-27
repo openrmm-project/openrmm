@@ -33,8 +33,8 @@ to many devices** carry no variables, and the console says so. Parameters
 2. Open **Scripts → Script variables**, create a name such as
    `HUNTRESS_ACCOUNT_KEY`, and mark it **Secret** before entering a credential.
 3. Set a global value to reuse it across devices. Optionally override it for a
-   client, site, department or individual device; configuring every level is not
-   required. Inheritance, from least to most specific, is:
+   client, site, department or individual device, chosen in a tree; configuring
+   every level is not required. Inheritance, from least to most specific, is:
    **global → client → site → department → device**. Removing an override restores
    the next matching value; values from other clients are never a fallback.
 4. Edit the library script and select the variables it may receive. The definition

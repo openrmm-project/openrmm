@@ -239,7 +239,7 @@ test('select filter grids in deploy and check modals have room for their labels'
   const deploy = devices.slice(devices.indexOf('function BulkDeployModal('), devices.indexOf('function DeviceRole('));
   assert.match(deploy, /width="max-w-5xl"/);
   assert.doesNotMatch(deploy, /\bgrid-cols-3\b/);
-  assert.match(deploy, /<div className="flex flex-wrap sm:flex-nowrap gap-1\.5">\s*<div className="min-w-0 max-w-full"><Select compact value=\{companyF\}/);
+  assert.match(deploy, /<div className="space-y-2 min-w-0">\s*<div className="[^"]*">\{t\('deploy\.selection'/, 'the tree has the whole column');
 
   const ui = await readFile(path.join(root, 'src/ui.jsx'), 'utf8');
   assert.match(ui, /compact \? 'h-8 pl-2\.5 pr-7 text-\[12px\]' : 'h-9 px-3 pr-8 text-\[13px\]'/);
@@ -251,7 +251,7 @@ test('select filter grids in deploy and check modals have room for their labels'
   assert.match(checkModal, /width="max-w-2xl"/);
   assert.match(checkModal, /grid-cols-2 sm:grid-cols-3 items-end gap-3/);
 
-  for (const name of ['max-w-5xl', 'max-w-2xl', 'items-end', 'flex-wrap', 'sm:flex-nowrap', 'min-w-0', 'max-w-full', 'h-8', 'pl-2.5', 'pr-7', 'right-2', 'text-[12px]', 'left-0', 'right-0']) {
+  for (const name of ['max-w-5xl', 'max-w-2xl', 'items-end', 'flex-wrap', 'min-w-0', 'contain-inline-size', 'max-w-full', 'h-8', 'pl-2.5', 'pr-7', 'right-2', 'text-[12px]', 'left-0', 'right-0']) {
     assert.ok(generated(name), `${name} is not generated`);
   }
   assert.match(css, /\.max-w-\\\[calc\\\(100vw-2rem\\\)\\\]\s*\{/, 'max-w-[calc(100vw-2rem)] is not generated');

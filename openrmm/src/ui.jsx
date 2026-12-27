@@ -43,7 +43,9 @@ function scheduleZone(tz) { return tz || 'UTC'; }
 
 /* --------------------------- query / mutation ----------------------------- */
 function useQuery(deps, fn, opts = {}) {
-  const [state, setState] = useState({ data: opts.initial, loading: true, error: null });
+  const pending = { data: opts.initial, loading: true, error: null };
+  const [state, setState] = useState(pending);
+  const activeDeps = useRef(deps);
   const fnRef = useRef(fn); fnRef.current = fn;
   const mounted = useRef(true);
   const seqRef = useRef(0);
@@ -52,12 +54,14 @@ function useQuery(deps, fn, opts = {}) {
     if (skipIfBusy && inFlightRef.current) return;
     const seq = ++seqRef.current;
     inFlightRef.current = true;
-    if (!silent) setState((s) => ({ ...s, loading: s.data === undefined }));
+    if (opts.clearOnLoad) setState(pending);
+    else if (!silent) setState((s) => ({ ...s, loading: s.data === undefined }));
     try { const d = await fnRef.current(); if (mounted.current && seq === seqRef.current) setState({ data: d, loading: false, error: null }); }
     catch (e) { if (mounted.current && seq === seqRef.current) setState((s) => ({ ...s, loading: false, error: e })); }
     finally { if (seq === seqRef.current) inFlightRef.current = false; }
   }, []);
   useEffect(() => {
+    activeDeps.current = deps;
     mounted.current = true; load();
     const invalidate = opts.invalidateOn;
     const off = window.dataBus.sub((k) => { if (k === '*' || !invalidate || invalidate.includes(k)) load(true); });
@@ -65,7 +69,10 @@ function useQuery(deps, fn, opts = {}) {
     return () => { mounted.current = false; off(); if (timer) clearInterval(timer); };
     // eslint-disable-next-line
   }, deps);
-  return { ...state, refetch: () => load(true) };
+  // The new report's headers render before the effect starts its request.
+  // Hide the old rows on that render too, even if the old request succeeded.
+  const changed = opts.clearOnLoad && deps.some((d, i) => !Object.is(d, activeDeps.current[i]));
+  return { ...(changed ? pending : state), refetch: () => load(true) };
 }
 
 function useMutation(fn) {
@@ -219,13 +226,16 @@ function Tabs({ tabs, value, onChange, className = '' }) {
 }
 
 /* ------------------------------ form controls ----------------------------- */
-function Field({ label, hint, children, className = '' }) {
+// group is for a field with several controls: a label around them would press the
+// first one when someone clicks beside another.
+function Field({ label, hint, children, className = '', group = false }) {
+  const Box = group ? 'div' : 'label';
   return (
-    <label className={cx('block', className)}>
+    <Box className={cx('block', className)} {...(group ? { role: 'group', 'aria-label': label } : {})}>
       {label && <div className="text-[12px] font-medium text-muted mb-1.5">{label}</div>}
       {children}
       {hint && <div className="text-[11.5px] text-faint mt-1">{hint}</div>}
-    </label>
+    </Box>
   );
 }
 const inputCoreCls = 'w-full rounded-lg bg-app border text-ink placeholder:text-faint focus:outline-hidden focus:border-transparent focus:ring-2 transition';

@@ -20,7 +20,8 @@ import (
 // An empty mode leaves the agent on the default policy (full).
 func agentWithPolicy(t *testing.T, mode string) *agent {
 	t.Helper()
-	a := &agent{send: make(chan []byte, 8)}
+	// Connected: a patch result waits for the connection.
+	a := &agent{send: make(chan []byte, 8), conn: &websocket.Conn{}}
 	if mode == "" {
 		return a
 	}
@@ -197,10 +198,14 @@ func TestStartRemoteSessionRefusesAFileSessionUnderTheLocalPolicy(t *testing.T) 
 // shows the same request still installing.
 func TestHandlePatchInstallRefusedByReadOnlyAndAllowedElsewhere(t *testing.T) {
 	var installs atomic.Int32
-	install := func(ids []string) ([]protocol.PatchResultItem, bool) {
+	var featureUpdates atomic.Int32
+	install := func(m protocol.PatchInstallMsg) ([]protocol.PatchResultItem, bool) {
 		installs.Add(1)
+		if m.FeatureUpdates {
+			featureUpdates.Add(1)
+		}
 		var out []protocol.PatchResultItem
-		for _, id := range ids {
+		for _, id := range m.Identifiers {
 			out = append(out, protocol.PatchResultItem{Identifier: id, Success: true})
 		}
 		return out, false
@@ -222,18 +227,24 @@ func TestHandlePatchInstallRefusedByReadOnlyAndAllowedElsewhere(t *testing.T) {
 			t.Errorf("read_only item %d = %+v", i, item)
 		}
 	}
+	// Windows feature updates come in a request of their own.
+	ro.handlePatchInstall(protocol.PatchInstallMsg{RequestID: "r-up", Identifiers: ids[:1], FeatureUpdates: true})
+	if res := nextPatchResult(t, ro); installs.Load() != 0 || res.RequestID != "r-up" || len(res.Results) != 1 || res.Results[0].Success ||
+		!strings.Contains(res.Results[0].Error, "read_only") {
+		t.Fatalf("read_only feature update: %d installs, result %+v", installs.Load(), res)
+	}
 
 	for _, mode := range []string{PolicySandboxOnly, PolicySignedElevatedOnly, ""} {
 		a := agentWithPolicy(t, mode)
 		a.patchInstaller = install
-		a.handlePatchInstall(protocol.PatchInstallMsg{RequestID: "r-" + mode, Identifiers: ids})
+		a.handlePatchInstall(protocol.PatchInstallMsg{RequestID: "r-" + mode, Identifiers: ids, FeatureUpdates: mode == PolicySandboxOnly})
 		res := nextPatchResult(t, a)
 		if len(res.Results) != len(ids) || !res.Results[0].Success {
 			t.Errorf("%q: the install did not go through: %+v", mode, res)
 		}
 	}
-	if installs.Load() != 3 {
-		t.Fatalf("installer ran %d times, want 3 (every policy but read_only)", installs.Load())
+	if installs.Load() != 3 || featureUpdates.Load() != 1 {
+		t.Fatalf("installer ran %d times (%d for feature updates), want 3 (every policy but read_only) and 1", installs.Load(), featureUpdates.Load())
 	}
 }
 

@@ -154,8 +154,8 @@ Units of work targeted at an agent.
 | shell | text | `bash`/`sh`/`powershell`/`cmd`/`python` |
 | script | text | source to run |
 | timeout_sec | int | maximum execution time in seconds (5–86400, default 600; migration 047) |
-| execution_mode | text | `sandboxed` or `elevated` (migration 055), fixed when the job is created. `NOT NULL`, with a `CHECK`; the column default is `elevated` so rows that predate it keep running as they did, while the server writes `sandboxed` when a caller names none ([26](26-script-privilege-separation.md)) |
-| script_signature, script_param_defs, script_var_names | text, jsonb, jsonb | the library script's offline Ed25519 signature and signed input declarations, snapshotted when the job is created so an endpoint with a local signing policy can verify it without trusting the server (migration 056) |
+| execution_mode | text | `sandboxed` or `elevated` (migration 058), fixed when the job is created. `NOT NULL`, with a `CHECK`; the column default is `elevated` so rows that predate it keep running as they did, while the server writes `sandboxed` when a caller names none ([26](26-script-privilege-separation.md)) |
+| script_signature, script_param_defs, script_var_names | text, jsonb, jsonb | the library script's offline Ed25519 signature and signed input declarations, snapshotted when the job is created so an endpoint with a local signing policy can verify it without trusting the server (migration 059) |
 | status | text | `awaiting_approval`→`pending`→`sent`→`running`→`completed`/`failed`, or `rejected` |
 | requires_approval | bool | true for AI proposals |
 | created_by | text | actor (`admin`, `api`, `ai:<actor>`, `mcp:<actor>`) |
@@ -256,18 +256,18 @@ cannot run, be scheduled or be released. `script_variables` carries the same
 three columns with the same meaning ([25](25-script-variables.md#ai-chat-and-mcp)).
 `variables` (jsonb, migration 029) lists the script variable names the script
 may receive; a name it does not list is never sent to it.
-`execution_mode` (`sandboxed`/`elevated`, migration 055) is the privilege tier it
+`execution_mode` (`sandboxed`/`elevated`, migration 058) is the privilege tier it
 runs in. It is part of the hash a release for the AI is bound to when it is
 `sandboxed`, so changing the mode in either direction withdraws the release.
-`signature`, `signed_hash`, `signed_by` and `signed_at` (migration 056) hold an
+`signature`, `signed_hash`, `signed_by` and `signed_at` (migration 059) hold an
 offline Ed25519 signature made with `rmm-sign`, bound to the content hash it was
 made over; an edit clears them ([26](26-script-privilege-separation.md)).
-`hidden_from_scoped` (bool, migration 057) keeps a script away from users
+`hidden_from_scoped` (bool, migration 060) keeps a script away from users
 restricted to a scope of clients: they do not list, open, run or pick it. The
 scripts converted from a task's or check's own code start hidden, because the
 library is global and those tasks and checks were not; only
 `PUT /api/scripts/{id}/visibility` changes it, never an edit of the script.
-Migration 057 also converted every task and script check that carried its own
+Migration 060 also converted every task and script check that carried its own
 code into a script of the library ([10](10-monitoring-policies.md#scheduled-tasks)).
 
 ### `script_variables` / `script_variable_values`
@@ -305,7 +305,11 @@ provided the policy is switched on: `enabled` (migration 032, default true)
 gates every resolution, and `approved_at` records when an AI proposal was
 reviewed. Since migration 033 an assignment can be narrowed by `os` and `role`
 (empty = any) or be `global`; `policy_exclusions` / `patch_policy_exclusions`
-(policy_id, agent_id) list devices a policy leaves out; `agents.os_role`
+list what a policy leaves out. Since migration 057 an exception is a
+`scope_type` (`client`/`site`/`group`/`agent`) + `scope_id`, like an
+assignment, unique per policy; exceptions made before it are kept as `agent`.
+Triggers remove an exception when its client, site, department or device is
+deleted. `agents.os_role`
 (detected) and `agents.role_override` (an administrator's correction) give a
 device's role. Since migration 034 `agents.logged_in_user` (text, `''` when no
 one is logged in or the agent is older than 0.11) holds the user of the active
@@ -337,7 +341,7 @@ is its rows in `check_attachments` (below).
 | hysteresis | double | band a recovering value must clear the threshold by (0–100, default 2) |
 | cooldown_sec | int | quiet period before the same condition may raise again (default 300) |
 | timeout_sec | int | how long the agent may run the check (5–86400, default 180). The server deadline is this plus 30 seconds |
-| execution_mode | text | `sandboxed` or `elevated` (migration 055); only a `script` check can be `elevated`, every other type is always `sandboxed` |
+| execution_mode | text | `sandboxed` or `elevated` (migration 058); only a `script` check can be `elevated`, every other type is always `sandboxed` |
 | timeout_policy | text | `count` (default) or `ignore`. `count` records one failure; `ignore` does not move the streak |
 | created_at | timestamptz | |
 
@@ -377,7 +381,7 @@ made, and dropped the columns. An item with no row is Not in use.
 Edits the AI proposed to existing objects (migration 038): `kind` (script, check,
 task, policy, patch_policy), `target_id`, `base_hash` (the object's editable view
 as the proposal saw it), `changes` (JSONB: fields, attachments, assignments,
-exclusions), `reason`, `proposed_by`, `status` (pending, applied, rejected,
+exceptions), `reason`, `proposed_by`, `status` (pending, applied, rejected,
 stale, superseded, failed), `decided_by`, `outcome`, `created_at`,
 `decided_at`. One pending row per object (partial unique index). A decision
 locks both the proposal and its target. The edit, outcome and audit commit in
@@ -408,7 +412,7 @@ Scheduled automation. Like checks, it applies through its rows in
 | run_at_minutes | int[] | for `weekly`: times of day, minutes since midnight in `timezone` |
 | timezone | text | IANA zone the times of day are in, daylight saving included; default `UTC` (migration 025) |
 | timeout_sec | int | maximum execution time in seconds for each job this task creates (5–86400, default 600; migration 047) |
-| execution_mode | text | `sandboxed` or `elevated` (migration 055). A task that runs a library script runs the less privileged of its own mode and the script's |
+| execution_mode | text | `sandboxed` or `elevated` (migration 058). A task that runs a library script runs the less privileged of its own mode and the script's |
 | trigger_on_warning | bool | `on_check_failure`: also run when a check reaches warning (default false; migration 051) |
 | trigger_cooldown_sec | int | `on_check_failure`: least time between two runs for the same check and device (60–86400, default 900) |
 | trigger_max_runs | int | `on_check_failure`: most runs for the same check and device in 24 hours (1–100, default 3) |
@@ -480,6 +484,18 @@ raised, acknowledged, suppressed, resolved, reopened, and `task_run` when a task
 that runs on check failure started, failed to start or was over its limit for it. The alert row holds current
 state; this holds how it got there.
 
+### `device_events`
+What a device's [History tab](29-device-history.md) shows that no other table
+keeps: `kind` (`patch_installed`, `patch_failed`, `patch_scan_failed`,
+`restarted`, `agent_updated`, `online`, `offline`), `title` (the patch's),
+`detail` jsonb (identifier and error of a patch, error category of a scan, the
+versions of an agent update or an estimated restart flag) and `created_at`.
+For restarts, the timestamp records when the server observed a changed boot ID.
+Without a boot ID, it records the estimated boot time and `detail.estimated` is
+true. The trigger `agents_device_events` on `agents` writes the last
+four kinds and keeps the newest 1,000 of each per device. Rows go after
+`RMM_DEVICE_HISTORY_RETENTION_DAYS` (365), or with the device.
+
 ### `alert_suppressions`
 A silence or maintenance window (`kind` = `silence`/`maintenance`, `ends_at`,
 `reason`, author). Lets a known-noisy condition or a planned window stop mailing
@@ -505,9 +521,11 @@ must be recovered separately with the database backup.
 `agent_patches` tracks each device's missing/approved/installing/installed/failed/
 excluded state, with server times for the install claim (`install_claimed_at`)
 and its result (`install_result_at`) so an older scan cannot reopen them.
+Migration 056 adds `install_request_id` for each outstanding install. The
+server clears it on completion or if it cannot queue the install.
 `agent_patch_scan_state` holds one row per device: the current scan request and
 its deadline, the last attempt and last success, the last refreshed catalog,
-the scan source and the failure count used for backoff (migration 049). `patch_approvals` stores the latest global/client/site/agent
+the scan source and the failure count used for backoff (migration 049). `patch_approvals` stores the latest global/client/site/group/agent
 approve-or-decline decision; a device reporting a patch takes the most specific
 one covering it, and a new decision replaces the narrower ones inside its scope. `patch_policies` stores auto-approval, exclusions,
 maintenance windows (with the IANA `timezone` their days and minutes are in,

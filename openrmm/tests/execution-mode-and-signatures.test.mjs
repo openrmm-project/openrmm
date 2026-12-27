@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 import { transformSync } from 'esbuild';
+import { scopeGlobals } from './scope-tree-helpers.mjs';
 
 const rmm2 = await readFile(new URL('../src/screens-rmm2.jsx', import.meta.url), 'utf8');
 const rmm = await readFile(new URL('../src/screens-rmm.jsx', import.meta.url), 'utf8');
@@ -124,6 +125,7 @@ test('signed parameterless library scripts dispatch by script_id in RunOnDevice 
   const calls1 = [];
   let cursor1 = 0;
   const sb1 = {
+    ...scopeGlobals(),
     React: { createElement: (type, props, ...children) => ({ type, props: props || {}, children }) },
     useState(initial) { const i = cursor1++; if (!(i in states1)) states1[i] = typeof initial === 'function' ? initial() : initial; return [states1[i], (v) => { states1[i] = typeof v === 'function' ? v(states1[i]) : v; }]; },
     useToast: () => ({ success() {}, error() {} }),
@@ -138,7 +140,7 @@ test('signed parameterless library scripts dispatch by script_id in RunOnDevice 
   vm.runInContext(transformSync(runSrc, { loader: 'jsx' }).code, sb1);
   const render1 = () => { cursor1 = 0; return sb1.RunOnDevice({ script: { id: 's-signed', name: 'Signed', shell: 'bash', body: 'echo hi', params: [], variables: [], execution_mode: 'elevated', signed: true }, devMap: { d1: { id: 'd1', hostname: 'HOST-1', status: 'online' } }, onClose() {}, onDone() {} }); };
   let t1 = render1();
-  walk((n) => n.type === 'Select', t1)[0].props.onChange({ target: { value: 'd1' } });
+  walk((n) => n.type === 'ScopeTree', t1)[0].props.onChange(['agent:d1']);
   t1 = render1();
   await walk((n) => n.type === 'Button' && n.props.variant === 'primary', t1)[0].props.onClick();
   assert.deepEqual(calls1, [{ name: 'runLibraryScript', args: ['d1', 's-signed', {}] }]);

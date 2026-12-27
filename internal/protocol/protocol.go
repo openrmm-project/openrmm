@@ -232,7 +232,7 @@ type JobMsg struct {
 	// ExecElevated (RFC #349). A server that predates the field sends none,
 	// which the agent reads as elevated, what such a server always meant. A
 	// value the agent does not know is refused rather than guessed at.
-	// Agents before 0.15.0 ignore the field, so the server refuses to dispatch
+	// Agents before 0.16.0 ignore the field, so the server refuses to dispatch
 	// sandboxed jobs to them.
 	ExecutionMode string `json:"execution_mode,omitempty"`
 	// SandboxNetwork optionally restricts outbound network access for a

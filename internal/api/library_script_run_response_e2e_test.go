@@ -25,7 +25,7 @@ func TestRunningALibraryScriptDoesNotShowItsCodeE2EIntegration(t *testing.T) {
 	h := hub.New()
 	cfg := &config.Config{APIRateLimit: 10000, SettingsEncryptionKey: "synthetic-run-response-key"}
 	f.handler = (&Server{cfg: cfg, store: f.store, hub: h, jobs: jobs.New(f.store, h).WithSettings(cfg)}).Router()
-	agent, err := f.store.CreateAgent(ctx, "RUN-"+uuid.NewString()[:6], "linux", "amd64", "0.15.0", "tok-"+uuid.NewString(), nil, nil)
+	agent, err := f.store.CreateAgent(ctx, "RUN-"+uuid.NewString()[:6], "linux", "amd64", "0.16.0", "tok-"+uuid.NewString(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -45,7 +45,7 @@ func TestExecutionModeThroughTheAPIE2E(t *testing.T) {
 		}
 	}
 	suffix := uuid.NewString()[:8]
-	oldAgent, err := st.CreateAgent(ctx, "old-"+suffix, "linux", "amd64", "0.14.2", "tok-old-"+suffix, nil, nil)
+	oldAgent, err := st.CreateAgent(ctx, "old-"+suffix, "linux", "amd64", "0.15.1", "tok-old-"+suffix, nil, nil)
 	must(err)
 	newAgent, err := st.CreateAgent(ctx, "new-"+suffix, "linux", "amd64", models.MinAgentVersionExecutionMode, "tok-new-"+suffix, nil, nil)
 	must(err)
@@ -119,16 +119,16 @@ func TestExecutionModeThroughTheAPIE2E(t *testing.T) {
 	// and never sent.
 	held := decodeJob(propose(oldAgent.ID, ``), http.StatusCreated)
 	if held.Status != models.JobAwaitingApproval || held.RequiresAgentVersion != models.MinAgentVersionExecutionMode {
-		t.Fatalf("sandboxed job on 0.14.2 = (%q, requires %q), want awaiting_approval requiring %s", held.Status, held.RequiresAgentVersion, models.MinAgentVersionExecutionMode)
+		t.Fatalf("sandboxed job on 0.15.1 = (%q, requires %q), want awaiting_approval requiring %s", held.Status, held.RequiresAgentVersion, models.MinAgentVersionExecutionMode)
 	}
 	elevated := decodeJob(propose(oldAgent.ID, `,"execution_mode":"elevated"`), http.StatusCreated)
 	if elevated.RequiresAgentVersion != "" {
-		t.Errorf("an elevated job on 0.14.2 is held: requires %q", elevated.RequiresAgentVersion)
+		t.Errorf("an elevated job on 0.15.1 is held: requires %q", elevated.RequiresAgentVersion)
 	}
 
 	approved := decodeJob(call(http.MethodPost, "/api/jobs/"+held.ID+"/approve", ``), http.StatusOK)
 	if approved.Status != models.JobPending || approved.RequiresAgentVersion == "" {
-		t.Fatalf("approved sandboxed job on 0.14.2 = (%q, requires %q), want pending and still held", approved.Status, approved.RequiresAgentVersion)
+		t.Fatalf("approved sandboxed job on 0.15.1 = (%q, requires %q), want pending and still held", approved.Status, approved.RequiresAgentVersion)
 	}
 	if frameWaiting(oldFrames) {
 		t.Fatal("a sandboxed job was sent to an agent that would run it with full rights")
@@ -141,12 +141,12 @@ func TestExecutionModeThroughTheAPIE2E(t *testing.T) {
 	// Control: an elevated job runs on the same old agent, as it always has.
 	sent := decodeJob(call(http.MethodPost, "/api/jobs/"+elevated.ID+"/approve", ``), http.StatusOK)
 	if sent.Status != models.JobSent || !frameWaiting(oldFrames) {
-		t.Fatalf("elevated job on 0.14.2 = %q, want sent with a frame", sent.Status)
+		t.Fatalf("elevated job on 0.15.1 = %q, want sent with a frame", sent.Status)
 	}
 	// Control: a sandboxed job is sent on approval to an agent that enforces the mode.
 	onNew := decodeJob(propose(newAgent.ID, ``), http.StatusCreated)
 	if got := decodeJob(call(http.MethodPost, "/api/jobs/"+onNew.ID+"/approve", ``), http.StatusOK); got.Status != models.JobSent || !frameWaiting(newFrames) {
-		t.Fatalf("sandboxed job on 0.15.0 = %q, want sent with a frame", got.Status)
+		t.Fatalf("sandboxed job on 0.16.0 = %q, want sent with a frame", got.Status)
 	}
 
 	// The device updates: the flag goes and the held job is sent.

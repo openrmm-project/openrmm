@@ -258,14 +258,14 @@ func TestProposePythonRequiresACapableAgent(t *testing.T) {
 
 	// Elevated bash is unaffected: it has been executable since the first
 	// release, so gating it would refuse work that would in fact succeed.
-	// Sandboxed bash is not refused below 0.15.0: it is held, not sent, until
+	// Sandboxed bash is not refused below 0.16.0: it is held, not sent, until
 	// the agent is updated (see the execution_mode tests).
 	fs.versions["a1"] = "0.1.0"
 	if _, err := svc.Propose(context.Background(), "a1", "bash", "echo", "d", "admin", true, models.ExecElevated); err != nil {
 		t.Errorf("elevated bash should not be version-gated: %v", err)
 	}
 	if _, err := svc.Propose(context.Background(), "a1", "bash", "echo", "d", "admin", true, models.ExecSandboxed); err != nil {
-		t.Errorf("sandboxed bash on an agent older than 0.15.0 is held, not refused: %v", err)
+		t.Errorf("sandboxed bash on an agent older than 0.16.0 is held, not refused: %v", err)
 	}
 }
 

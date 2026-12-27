@@ -22,12 +22,12 @@ three layers (RFC #349):
 | Mode | Purpose | Default for |
 |------|---------|-------------|
 | `sandboxed` | Read-only checks, diagnostics, non-administrative automation | All newly created library scripts, tasks, script checks, and ad-hoc jobs |
-| `elevated` | Administrative operations requiring `SYSTEM` (Windows) or `root` (Linux / macOS) | Pre-0.15 rows preserved on upgrade; explicit operator choice; high-level admin AI tools (`reboot_device`, `restart_service`, etc.); patches install through an operation of their own, not a script |
+| `elevated` | Administrative operations requiring `SYSTEM` (Windows) or `root` (Linux / macOS) | Pre-0.16 rows preserved on upgrade; explicit operator choice; high-level admin AI tools (`reboot_device`, `restart_service`, etc.); patches install through an operation of their own, not a script |
 
 ### Key invariants
 
 - **No silent privilege elevation on upgrade or omission:** migration `058`
-  preserves pre-0.15 scripts, tasks, script checks, and script jobs as
+  preserves pre-0.16 scripts, tasks, script checks, and script jobs as
   `elevated` so existing automation does not break. New creations omit or set
   `execution_mode: "sandboxed"` by default; running `elevated` is always an
   explicit choice shown prominently during approval and policy activation.
@@ -51,12 +51,12 @@ three layers (RFC #349):
   the way around it: a proposal that gives a task or a check another library
   script is refused when what runs would then be elevated and was not before. It
   is checked when the edit is proposed and again when a person applies it.
-- **Held, not failed, on agents older than `0.15.0`:** an older agent would
+- **Held, not failed, on agents older than `0.16.0`:** an older agent would
   ignore `execution_mode` and run a `sandboxed` script with full rights, so the
   server never sends one. Nothing is refused and nothing fails: the job is
   created (or approved) as usual and stays `pending`, the job carries
-  `requires_agent_version` (`"0.15.0"`) while it waits, and the console shows
-  "Update the agent to 0.15.0 or later" on the job and on the batch. It is sent
+  `requires_agent_version` (`"0.16.0"`) while it waits, and the console shows
+  "Update the agent to 0.16.0 or later" on the job and on the batch. It is sent
   as soon as the device reports a version that enforces the mode, on the next
   connection, with no action on the job. A downgrade after approval is held the
   same way. Cancelling a job that waits is final: it ends as failed ("canceled

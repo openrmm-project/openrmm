@@ -399,7 +399,7 @@ curl -s localhost:8080/api/jobs/$JID -H "Authorization: Bearer $RMM_ADMIN_TOKEN"
 
 A job runs `sandboxed` unless you ask for `"execution_mode":"elevated"` in the
 proposal; the approval screen highlights an elevated one. A sandboxed job for a
-device whose agent is older than 0.15.0 is not failed: it waits, and the console
+device whose agent is older than 0.16.0 is not failed: it waits, and the console
 tells you to update the agent ([26](26-script-privilege-separation.md)).
 
 ## Use the AI chat

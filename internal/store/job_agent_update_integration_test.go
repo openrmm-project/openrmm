@@ -82,7 +82,7 @@ func TestJobHeldForAgentUpdateIntegration(t *testing.T) {
 	}
 
 	// The device updates: the flag goes, and the job is dispatchable.
-	if err := st.RefreshAgentInfo(ctx, agent.ID, HostnameOnly("held-"+suffix), "linux", "amd64", "0.15.0"); err != nil {
+	if err := st.RefreshAgentInfo(ctx, agent.ID, HostnameOnly("held-"+suffix), "linux", "amd64", "0.16.0"); err != nil {
 		t.Fatal(err)
 	}
 	want("sandboxed pending after the update", sandboxedPending, "")

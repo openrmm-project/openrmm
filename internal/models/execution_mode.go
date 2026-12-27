@@ -38,7 +38,7 @@ const LegacyExecutionMode = ExecElevated
 // to an older agent, so an outdated endpoint can never silently run a
 // sandboxed workload with full privileges: the job is held, with a message to
 // update the agent, until the device reports this version or later.
-const MinAgentVersionExecutionMode = "0.15.0"
+const MinAgentVersionExecutionMode = "0.16.0"
 
 // StoredExecutionMode is the mode a row is written with: the one given, or
 // sandboxed when the caller named none. An omission therefore can never grant

@@ -2,6 +2,9 @@ package models
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
 	"testing"
 
 	"github.com/p1ngu/rmm/internal/protocol"
@@ -44,12 +47,15 @@ func TestExecutionModeHelpers(t *testing.T) {
 		t.Errorf("sandboxed+empty must be sandboxed")
 	}
 
-	// AgentReadsExecutionMode requires >= 0.15.0.
-	if AgentReadsExecutionMode("0.14.2") || AgentReadsExecutionMode("") || AgentReadsExecutionMode("unknown") {
-		t.Errorf("pre-0.15 or unknown version must return false")
+	// AgentReadsExecutionMode requires >= 0.16.0. The agents of 0.15.0 and 0.15.1
+	// were released without the sandbox and ignore the mode.
+	for _, version := range []string{"0.14.2", "0.15.0", "0.15.1", "", "unknown"} {
+		if AgentReadsExecutionMode(version) {
+			t.Errorf("version %q must return false", version)
+		}
 	}
-	if !AgentReadsExecutionMode("0.15.0") || !AgentReadsExecutionMode("0.16.1") {
-		t.Errorf("0.15.0+ must return true")
+	if !AgentReadsExecutionMode("0.16.0") || !AgentReadsExecutionMode("0.16.1") {
+		t.Errorf("0.16.0+ must return true")
 	}
 }
 
@@ -196,20 +202,36 @@ func TestHeldForAgentUpdate(t *testing.T) {
 		typ, mode, status, agentVersion string
 		want                            bool
 	}{
-		{"sandboxed pending on 0.14.2", JobRunScript, ExecSandboxed, JobPending, "0.14.2", true},
-		{"sandboxed awaiting approval on 0.14.2", JobRunScript, ExecSandboxed, JobAwaitingApproval, "0.14.2", true},
-		{"no mode means sandboxed", JobRunScript, "", JobPending, "0.14.2", true},
+		{"sandboxed pending on 0.15.1", JobRunScript, ExecSandboxed, JobPending, "0.15.1", true},
+		{"sandboxed awaiting approval on 0.15.1", JobRunScript, ExecSandboxed, JobAwaitingApproval, "0.15.1", true},
+		{"no mode means sandboxed", JobRunScript, "", JobPending, "0.15.1", true},
 		{"agent reporting no version", JobRunScript, ExecSandboxed, JobPending, "", true},
-		{"agent that enforces the mode", JobRunScript, ExecSandboxed, JobPending, "0.15.0", false},
+		{"agent that enforces the mode", JobRunScript, ExecSandboxed, JobPending, "0.16.0", false},
 		{"a later agent", JobRunScript, ExecSandboxed, JobPending, "1.2.0", false},
-		{"elevated is never held", JobRunScript, ExecElevated, JobPending, "0.14.2", false},
-		{"already sent", JobRunScript, ExecSandboxed, JobSent, "0.14.2", false},
-		{"already finished", JobRunScript, ExecSandboxed, JobCompleted, "0.14.2", false},
-		{"already failed", JobRunScript, ExecSandboxed, JobFailed, "0.14.2", false},
-		{"device queries are not scripts", JobDeviceQuery, ExecSandboxed, JobPending, "0.14.2", false},
+		{"elevated is never held", JobRunScript, ExecElevated, JobPending, "0.15.1", false},
+		{"already sent", JobRunScript, ExecSandboxed, JobSent, "0.15.1", false},
+		{"already finished", JobRunScript, ExecSandboxed, JobCompleted, "0.15.1", false},
+		{"already failed", JobRunScript, ExecSandboxed, JobFailed, "0.15.1", false},
+		{"device queries are not scripts", JobDeviceQuery, ExecSandboxed, JobPending, "0.15.1", false},
 	} {
 		if got := HeldForAgentUpdate(tc.typ, tc.mode, tc.status, tc.agentVersion); got != tc.want {
 			t.Errorf("%s: HeldForAgentUpdate = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// The agent built from this source enforces the mode, so the version it reports
+// by default must say so: a lower one would have its sandboxed jobs held.
+func TestAgentDefaultVersionReadsTheExecutionMode(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("..", "..", "cmd", "agent", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^var agentVersion = "([^"]+)"`).FindSubmatch(source)
+	if m == nil {
+		t.Fatal("cannot find the compiled-in agent version")
+	}
+	if version := string(m[1]); !AgentReadsExecutionMode(version) {
+		t.Errorf("the agent reports %q by default, below %s", version, MinAgentVersionExecutionMode)
 	}
 }

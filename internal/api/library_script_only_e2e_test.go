@@ -31,7 +31,7 @@ func TestTasksAndChecksRunOnlyLibraryScriptsE2EIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent, err := f.store.CreateAgent(ctx, "LIB-"+uuid.NewString()[:6], "linux", "amd64", "0.15.0", "tok-"+uuid.NewString(), &site.ID, nil)
+	agent, err := f.store.CreateAgent(ctx, "LIB-"+uuid.NewString()[:6], "linux", "amd64", "0.16.0", "tok-"+uuid.NewString(), &site.ID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

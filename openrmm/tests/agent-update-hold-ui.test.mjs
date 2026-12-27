@@ -28,10 +28,10 @@ function notice() {
 
 test('the notice names the version the agent must reach, for one job and for a batch', () => {
   const AgentUpdateNotice = notice();
-  const one = JSON.stringify(AgentUpdateNotice({ version: '0.15.0' }));
-  assert.match(one, /execmode\.updateAgent\{\\"version\\":\\"0\.15\.0\\"\}/);
-  const many = JSON.stringify(AgentUpdateNotice({ version: '0.15.0', count: 3 }));
-  assert.match(many, /execmode\.updateAgentBatch\{\\"version\\":\\"0\.15\.0\\",\\"n\\":3\}/);
+  const one = JSON.stringify(AgentUpdateNotice({ version: '0.16.0' }));
+  assert.match(one, /execmode\.updateAgent\{\\"version\\":\\"0\.16\.0\\"\}/);
+  const many = JSON.stringify(AgentUpdateNotice({ version: '0.16.0', count: 3 }));
+  assert.match(many, /execmode\.updateAgentBatch\{\\"version\\":\\"0\.16\.0\\",\\"n\\":3\}/);
 });
 
 test('a job that is not held shows nothing: the notice would be noise on the common case', () => {

@@ -1,7 +1,7 @@
 -- Tasks and script checks run library scripts only (issue #349).
 --
 -- Until now a task or a script check could carry the shell and the code of its
--- own. From 0.15.0 each names a script of the library instead, so what runs on
+-- own. From 0.16.0 each names a script of the library instead, so what runs on
 -- a schedule is the same reviewed, versioned, signable object everywhere.
 --
 -- This migration moves what already exists there. Every task and every script
@@ -34,7 +34,7 @@ INSERT INTO scripts (id, name, description, category, shell, body, default_args,
                      proposed_by, approved_by, execution_mode, hidden_from_scoped, created_at, updated_at)
 SELECT md5('openrmm:converted-task:' || t.id::text)::uuid,
        COALESCE(NULLIF(btrim(t.name), ''), 'Task ' || left(t.id::text, 8)),
-       'Converted from the task "' || t.name || '" when tasks began to run library scripts only (0.15.0).',
+       'Converted from the task "' || t.name || '" when tasks began to run library scripts only (0.16.0).',
        'Converted from tasks',
        COALESCE(NULLIF(btrim(t.shell), ''), 'bash'), t.script, '', '[]'::jsonb, '[]'::jsonb,
        t.proposed_by, t.approved_by, t.execution_mode, TRUE, t.created_at, now()
@@ -75,7 +75,7 @@ INSERT INTO scripts (id, name, description, category, shell, body, default_args,
                      proposed_by, approved_by, execution_mode, hidden_from_scoped, created_at, updated_at)
 SELECT md5('openrmm:converted-check:' || c.id::text)::uuid,
        COALESCE(NULLIF(btrim(c.name), ''), 'Check ' || left(c.id::text, 8)),
-       'Converted from the check "' || c.name || '" when script checks began to run library scripts only (0.15.0).',
+       'Converted from the check "' || c.name || '" when script checks began to run library scripts only (0.16.0).',
        'Converted from checks',
        COALESCE(NULLIF(btrim(c.config->>'shell'), ''), 'bash'), c.config->>'script', '', '[]'::jsonb, '[]'::jsonb,
        c.proposed_by, c.approved_by, c.execution_mode, TRUE, c.created_at, now()

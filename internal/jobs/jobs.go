@@ -157,7 +157,7 @@ func heldForAgentUpdate(a *models.Agent, mode string) bool {
 }
 
 // agentCanRunAutonomously refuses a sandboxed autonomous run on an agent older
-// than 0.15.0. Autonomous jobs run now or never, so unlike an approved job they
+// than 0.16.0. Autonomous jobs run now or never, so unlike an approved job they
 // cannot wait for the device to be updated.
 func agentCanRunAutonomously(a *models.Agent, mode string) error {
 	if !heldForAgentUpdate(a, mode) {

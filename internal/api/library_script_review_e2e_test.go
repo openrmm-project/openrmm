@@ -36,7 +36,7 @@ func (f *scriptFixture) device(t *testing.T) (clientID, agentID string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := f.store.CreateAgent(ctx, "PC-"+uuid.NewString()[:8], "linux", "amd64", "0.15.0", "tok-"+uuid.NewString(), &site.ID, nil)
+	a, err := f.store.CreateAgent(ctx, "PC-"+uuid.NewString()[:8], "linux", "amd64", "0.16.0", "tok-"+uuid.NewString(), &site.ID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

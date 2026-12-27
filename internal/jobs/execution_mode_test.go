@@ -46,8 +46,8 @@ func TestSandboxedIsHeldNotFailedOnPre015Agents(t *testing.T) {
 	st := newFakeStore()
 	st.agents["old"] = true
 	st.agents["new"] = true
-	st.versions["old"] = "0.14.2"
-	st.versions["new"] = "0.15.0"
+	st.versions["old"] = "0.15.1"
+	st.versions["new"] = "0.16.0"
 	hub := newCaptureHub("old", "new")
 	svc := New(st, hub)
 
@@ -58,11 +58,11 @@ func TestSandboxedIsHeldNotFailedOnPre015Agents(t *testing.T) {
 	hold := func(name string, j *models.Job, err error) {
 		t.Helper()
 		if err != nil {
-			t.Errorf("%s on 0.14.2 must be held, not refused: %v", name, err)
+			t.Errorf("%s on 0.15.1 must be held, not refused: %v", name, err)
 			return
 		}
 		if j.Status != models.JobPending {
-			t.Errorf("%s on 0.14.2: status %q, want pending (held)", name, j.Status)
+			t.Errorf("%s on 0.15.1: status %q, want pending (held)", name, j.Status)
 		}
 		held = append(held, j.ID)
 	}
@@ -81,13 +81,13 @@ func TestSandboxedIsHeldNotFailedOnPre015Agents(t *testing.T) {
 	// Approval-gated entrypoints create awaiting jobs; the hold applies when
 	// they are approved and dispatched.
 	if _, _, err := svc.ProposeBatch(ctx, []string{"new", "old"}, "bash", "uptime", "batch", "admin", models.ExecSandboxed); err != nil {
-		t.Errorf("ProposeBatch with a 0.14.2 member must not be refused: %v", err)
+		t.Errorf("ProposeBatch with a 0.15.1 member must not be refused: %v", err)
 	}
 	if _, err := svc.ProposeBulk(ctx, []string{"new", "old"}, "bash", "uptime", "bulk", "admin", models.ExecSandboxed); err != nil {
-		t.Errorf("ProposeBulk with a 0.14.2 member must not be refused: %v", err)
+		t.Errorf("ProposeBulk with a 0.15.1 member must not be refused: %v", err)
 	}
 	if _, err := svc.ProposeBulkScript(ctx, []string{"new", "old"}, sandboxScript, nil, "bulk lib", "admin"); err != nil {
-		t.Errorf("ProposeBulkScript with a 0.14.2 member must not be refused: %v", err)
+		t.Errorf("ProposeBulkScript with a 0.15.1 member must not be refused: %v", err)
 	}
 	if len(hub.frames("old")) != 0 {
 		t.Fatalf("%d frames were sent to the outdated agent before any update", len(hub.frames("old")))
@@ -109,18 +109,18 @@ func TestSandboxedIsHeldNotFailedOnPre015Agents(t *testing.T) {
 		}
 	}
 
-	// Legitimate controls. Elevated runs on 0.14.2 exactly as before, sandboxed
-	// runs on 0.15.0 immediately, and the held jobs go out once the agent is updated.
+	// Legitimate controls. Elevated runs on 0.15.1 exactly as before, sandboxed
+	// runs on 0.16.0 immediately, and the held jobs go out once the agent is updated.
 	if j, err := svc.Propose(ctx, "old", "bash", "echo root", "elev", "admin", false, models.ExecElevated); err != nil || j.Status != models.JobSent {
-		t.Fatalf("elevated control on 0.14.2: status=%v err=%v, want sent", statusOf(j), err)
+		t.Fatalf("elevated control on 0.15.1: status=%v err=%v, want sent", statusOf(j), err)
 	}
 	if j, err := svc.RunScriptWithParams(ctx, "old", elevScript, nil, "elev lib", "admin", false); err != nil || j.Status != models.JobSent {
-		t.Fatalf("elevated library control on 0.14.2: status=%v err=%v, want sent", statusOf(j), err)
+		t.Fatalf("elevated library control on 0.15.1: status=%v err=%v, want sent", statusOf(j), err)
 	}
 	if j, err := svc.Propose(ctx, "new", "bash", "uptime", "sb", "admin", false, models.ExecSandboxed); err != nil || j.Status != models.JobSent {
-		t.Fatalf("sandboxed control on 0.15.0: status=%v err=%v, want sent", statusOf(j), err)
+		t.Fatalf("sandboxed control on 0.16.0: status=%v err=%v, want sent", statusOf(j), err)
 	}
-	st.versions["old"] = "0.15.0"
+	st.versions["old"] = "0.16.0"
 	before := len(hub.frames("old"))
 	svc.DispatchPending(ctx, "old")
 	if got := len(hub.frames("old")) - before; got < len(held) {
@@ -146,16 +146,16 @@ func statusOf(j *models.Job) string {
 func TestSandboxedHoldAppliesOnApproveAndDispatch(t *testing.T) {
 	ctx := context.Background()
 	st := newFakeStore()
-	st.versions["a1"] = "0.15.0"
+	st.versions["a1"] = "0.16.0"
 	hub := newCaptureHub("a1")
 	svc := New(st, hub)
 
-	// 1. Proposed while the agent is 0.15.0, approved after it fell back to 0.14.2.
+	// 1. Proposed while the agent is 0.16.0, approved after it fell back to 0.15.1.
 	j, err := svc.Propose(ctx, "a1", "bash", "uptime", "diag", "admin", true, models.ExecSandboxed)
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.versions["a1"] = "0.14.2"
+	st.versions["a1"] = "0.15.1"
 	approved, err := svc.Approve(ctx, j.ID, "approver")
 	if err != nil {
 		t.Fatalf("approving a job whose agent is outdated must not fail: %v", err)
@@ -168,7 +168,7 @@ func TestSandboxedHoldAppliesOnApproveAndDispatch(t *testing.T) {
 	}
 
 	// Control: once the agent is updated, the approved job is sent.
-	st.versions["a1"] = "0.15.0"
+	st.versions["a1"] = "0.16.0"
 	svc.DispatchPending(ctx, "a1")
 	if len(hub.frames("a1")) != 1 {
 		t.Fatalf("expected 1 frame after the update, got %d", len(hub.frames("a1")))
@@ -177,8 +177,8 @@ func TestSandboxedHoldAppliesOnApproveAndDispatch(t *testing.T) {
 		t.Fatalf("job is %q after the update, want sent", got.Status)
 	}
 
-	// 2. A pending job created while the agent was offline on 0.15.0, whose agent
-	// reconnects as 0.14.2: it must neither be sent nor failed.
+	// 2. A pending job created while the agent was offline on 0.16.0, whose agent
+	// reconnects as 0.15.1: it must neither be sent nor failed.
 	hubOffline := newCaptureHub()
 	svc2 := New(st, hubOffline)
 	j2, err := svc2.Propose(ctx, "a1", "bash", "uptime", "offline diag", "admin", false, models.ExecSandboxed)
@@ -188,7 +188,7 @@ func TestSandboxedHoldAppliesOnApproveAndDispatch(t *testing.T) {
 	if j2.Status != models.JobPending {
 		t.Fatalf("offline job status=%q want pending", j2.Status)
 	}
-	st.versions["a1"] = "0.14.2"
+	st.versions["a1"] = "0.15.1"
 	svc.DispatchPending(ctx, "a1")
 	if len(hub.frames("a1")) != 1 {
 		t.Fatalf("DispatchPending sent a sandboxed job to a downgraded agent")
@@ -202,7 +202,7 @@ func TestSandboxedHoldAppliesOnApproveAndDispatch(t *testing.T) {
 // sandboxed one for an outdated agent is the one place the service still says no,
 // with the message to update the agent.
 func TestAutonomousSandboxedRefusesOutdatedAgent(t *testing.T) {
-	old := &models.Agent{ID: "a1", Hostname: "host-a1", Version: "0.14.2"}
+	old := &models.Agent{ID: "a1", Hostname: "host-a1", Version: "0.15.1"}
 	err := agentCanRunAutonomously(old, models.ExecSandboxed)
 	if err == nil || !strings.Contains(err.Error(), models.MinAgentVersionExecutionMode) || !strings.Contains(err.Error(), "update the agent") {
 		t.Fatalf("outdated agent: %v, want a message to update the agent", err)
@@ -213,7 +213,7 @@ func TestAutonomousSandboxedRefusesOutdatedAgent(t *testing.T) {
 	if err := agentCanRunAutonomously(old, models.ExecElevated); err != nil {
 		t.Fatalf("elevated has always run the same way: %v", err)
 	}
-	if err := agentCanRunAutonomously(&models.Agent{Version: "0.15.0"}, models.ExecSandboxed); err != nil {
+	if err := agentCanRunAutonomously(&models.Agent{Version: "0.16.0"}, models.ExecSandboxed); err != nil {
 		t.Fatalf("an agent that enforces the mode: %v", err)
 	}
 	if err := agentCanRunAutonomously(&models.Agent{Version: ""}, models.ExecSandboxed); err == nil {
@@ -224,7 +224,7 @@ func TestAutonomousSandboxedRefusesOutdatedAgent(t *testing.T) {
 func TestSignedLibraryScriptSnapshotAndWirePropagation(t *testing.T) {
 	ctx := context.Background()
 	st := newFakeStore()
-	st.versions["a1"] = "0.15.0"
+	st.versions["a1"] = "0.16.0"
 	hub := newCaptureHub("a1")
 	svc := New(st, hub)
 

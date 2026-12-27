@@ -404,7 +404,7 @@ Scheduled automation. Like checks, it applies through its rows in
 | id | uuid PK | |
 | name | text | |
 | script_id | uuid FK → scripts | the library script the task runs. Required by the API; `ON DELETE SET NULL` at the database, so the API refuses to delete a script a task or script check still uses |
-| shell, script | text | empty for every task saved since 0.15: the shell and code come from the library script. They only hold the text of a task from before 0.15 until it is given a library script |
+| shell, script | text | empty for every task saved since 0.16: the shell and code come from the library script. They only hold the text of a task from before 0.16 until it is given a library script |
 | schedule_kind | text | `interval` / `daily` / `weekly` / `on_check_failure` |
 | interval_sec | int | for `interval` |
 | run_at_minute | int | for `daily`: minutes since midnight in `timezone` |

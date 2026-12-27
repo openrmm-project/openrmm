@@ -231,7 +231,7 @@ sees highlighted. Edit proposals (`propose_script_edit`, `propose_task_edit`,
 is an action only a person takes in the console. The high-level actions (install
 or uninstall software, restart a service, install a printer, flush DNS, reboot)
 are `elevated` by nature and are labelled so. An autonomous run of a `sandboxed`
-script on an agent older than 0.15.0 is refused with a message to update the
+script on an agent older than 0.16.0 is refused with a message to update the
 agent, because it runs now or never and cannot wait for the update. See
 [26](26-script-privilege-separation.md).
 

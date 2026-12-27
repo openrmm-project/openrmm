@@ -9,12 +9,12 @@ tag.
 ### Added
 
 - **Hybrid script privilege separation, OS-native sandboxing, local endpoint
-  policies, and offline Ed25519 script signing (`0.15.0`, issue
+  policies, and offline Ed25519 script signing (`0.16.0`, issue
   [#349](https://github.com/openrmm-project/openrmm/issues/349)).**
   - **Execution modes (`sandboxed` vs. `elevated`) and resource containment:**
     library scripts, scheduled tasks, script checks, and jobs carry an explicit
     `execution_mode` (migrations `058_execution_mode.sql`). Newly created items
-    default to `sandboxed`, while pre-0.15 rows stay `elevated` on upgrade so
+    default to `sandboxed`, while pre-0.16 rows stay `elevated` on upgrade so
     existing automation does not break. Tasks referencing a library script run
     at the least-privileged mode of the two, and AI edit proposals may only
     lower privileges (never raise `sandboxed` to `elevated`). Every script run
@@ -25,10 +25,10 @@ tag.
     (`RMM_SCRIPT_MAX_CPU_PERCENT`, off by default) uses `cpu.max` on Linux and a
     hard CPU rate on the Windows Job Object.
   - **Version hold for older agents:** a `sandboxed` job for a device whose
-    agent is below `0.15.0` is not failed and not sent, so an outdated or
+    agent is below `0.16.0` is not failed and not sent, so an outdated or
     downgraded endpoint can never run it with full privileges. The job waits as
     `pending`, carries `requires_agent_version`, and the console shows a message
-    to update the agent; it is sent once the device reports `0.15.0` or later.
+    to update the agent; it is sent once the device reports `0.16.0` or later.
     Bulk batches run on the up-to-date devices and wait on the others.
     Autonomous AI runs and script checks, which cannot wait, are refused with the
     same message. `elevated` workloads continue to run on older agents during
@@ -159,7 +159,7 @@ tag.
   this script*); read each one for passwords or keys before you do. API clients
   that create tasks or script checks must send `script_id` instead of `shell` and
   `script`.
-- Update agents to `0.15.0` (they self-update from `/dl/`). Until a device is
+- Update agents to `0.16.0` (they self-update from `/dl/`). Until a device is
   updated, a `sandboxed` job for it waits instead of running with full rights,
   and the console says so; `elevated` jobs are unaffected.
 - On Linux and macOS each `sandboxed` run drops to a UID of its own, so there is

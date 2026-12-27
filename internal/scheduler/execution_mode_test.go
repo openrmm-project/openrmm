@@ -14,9 +14,9 @@ import (
 	"github.com/p1ngu/rmm/internal/store/storetest"
 )
 
-// Sandboxed script checks must fail closed on agents older than 0.15.0 (marked
+// Sandboxed script checks must fail closed on agents older than 0.16.0 (marked
 // unknown with an update message, never dispatched), while elevated script
-// checks on older agents and sandboxed script checks on 0.15.0+ dispatch normally.
+// checks on older agents and sandboxed script checks on 0.16.0+ dispatch normally.
 func TestSandboxedScriptCheckVersionGateIntegration(t *testing.T) {
 	url := os.Getenv("RMM_TEST_DATABASE_URL")
 	if url == "" {
@@ -27,11 +27,11 @@ func TestSandboxedScriptCheckVersionGateIntegration(t *testing.T) {
 	live := hub.New()
 	s := New(st, live, nil, nil)
 
-	oldAgent, err := st.CreateAgent(ctx, "old-host", "linux", "amd64", "0.14.2", "hash-old", nil, nil)
+	oldAgent, err := st.CreateAgent(ctx, "old-host", "linux", "amd64", "0.15.1", "hash-old", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	newAgent, err := st.CreateAgent(ctx, "new-host", "linux", "amd64", "0.15.0", "hash-new", nil, nil)
+	newAgent, err := st.CreateAgent(ctx, "new-host", "linux", "amd64", "0.16.0", "hash-new", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestSandboxedScriptCheckVersionGateIntegration(t *testing.T) {
 	sbOld, err := st.CreateCheck(ctx, &models.Check{
 		Attachments:   models.OnAgent(&oldAgent.ID),
 		Type:          models.CheckScript,
-		Name:          "Sandboxed on 0.14.2",
+		Name:          "Sandboxed on 0.15.1",
 		ExecutionMode: models.ExecSandboxed,
 		Config:        json.RawMessage(`{"script_id":"` + lowScript.ID + `"}`),
 		Enabled:       true, IntervalSec: 60, TimeoutSec: 15, FailureCount: 2, RecoveryCount: 2,
@@ -62,7 +62,7 @@ func TestSandboxedScriptCheckVersionGateIntegration(t *testing.T) {
 	elOld, err := st.CreateCheck(ctx, &models.Check{
 		Attachments:   models.OnAgent(&oldAgent.ID),
 		Type:          models.CheckScript,
-		Name:          "Elevated on 0.14.2",
+		Name:          "Elevated on 0.15.1",
 		ExecutionMode: models.ExecElevated,
 		Config:        json.RawMessage(`{"script_id":"` + rootScript.ID + `"}`),
 		Enabled:       true, IntervalSec: 60, TimeoutSec: 15, FailureCount: 2, RecoveryCount: 2,
@@ -73,7 +73,7 @@ func TestSandboxedScriptCheckVersionGateIntegration(t *testing.T) {
 	sbNew, err := st.CreateCheck(ctx, &models.Check{
 		Attachments:   models.OnAgent(&newAgent.ID),
 		Type:          models.CheckScript,
-		Name:          "Sandboxed on 0.15.0",
+		Name:          "Sandboxed on 0.16.0",
 		ExecutionMode: models.ExecSandboxed,
 		Config:        json.RawMessage(`{"script_id":"` + lowScript.ID + `","network":"none"}`),
 		Enabled:       true, IntervalSec: 60, TimeoutSec: 15, FailureCount: 2, RecoveryCount: 2,
@@ -113,11 +113,11 @@ func TestSandboxedScriptCheckVersionGateIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetCheckState(sbOld): %v", err)
 	}
-	if stOld.Status != models.CheckUnknown || !strings.Contains(stOld.LastOutput, "0.15.0") {
-		t.Fatalf("sandboxed check on 0.14.2 state = (%q, %q), want unknown with 0.15.0 message", stOld.Status, stOld.LastOutput)
+	if stOld.Status != models.CheckUnknown || !strings.Contains(stOld.LastOutput, "0.16.0") {
+		t.Fatalf("sandboxed check on 0.15.1 state = (%q, %q), want unknown with 0.16.0 message", stOld.Status, stOld.LastOutput)
 	}
 
-	// New 0.15.0 agent receives the sandboxed check with execution_mode and config intact.
+	// New 0.16.0 agent receives the sandboxed check with execution_mode and config intact.
 	newMsgs := drain(newCh)
 	if len(newMsgs) != 1 || newMsgs[0].CheckID != sbNew.ID || newMsgs[0].ExecutionMode != models.ExecSandboxed {
 		t.Fatalf("new agent received %+v, want sandboxed check %s", newMsgs, sbNew.ID)

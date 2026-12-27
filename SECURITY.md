@@ -119,7 +119,7 @@ designed defense-first. This summarizes the posture; details live in
 
 - `elevated` scripts and the terminal run with the agent service's root/SYSTEM
   privileges. `sandboxed` scripts, the default for new ones, run in an
-  unprivileged worker from agent `0.15.0`; scripts saved before that stay
+  unprivileged worker from agent `0.16.0`; scripts saved before that stay
   `elevated` until somebody changes them. What the sandbox does and does not
   contain is in
   [docs/26-script-privilege-separation.md](docs/26-script-privilege-separation.md).

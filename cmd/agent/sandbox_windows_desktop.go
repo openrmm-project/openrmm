@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"sync"
@@ -11,181 +12,198 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// The sandbox token is a restricted token: an access check passes only if one
-// of its restricting SIDs is granted as well. A process that cannot open its
-// window station and desktop cannot initialise user32 or its console, and dies
-// at start with 0xC0000142 (STATUS_DLL_INIT_FAILED), whatever it runs.
+// A program that uses user32, PowerShell among them, connects to a window
+// station and a desktop when it starts. One that cannot ends at once with
+// 0xC0000142 (STATUS_DLL_INIT_FAILED), whatever it was going to do.
 //
-// An interactive session grants its logon SID, which the token carries as a
-// restricting SID. The agent runs as the LocalSystem service, in session 0, on
-// a window station whose DACL names only SYSTEM and Administrators, so none of
-// the restricting SIDs passes and no sandboxed script can start. CI found it:
-// the same tests passed for an administrator and failed for SYSTEM.
+// Outside the session of a signed-in user, Windows takes the station from the
+// logon session of the program: the name is Service-0x<high>-<low>$, and the
+// desktop on it is Default. If there is none, Windows has the program create
+// it, which a restricted token may not. A run of the installed agent has a logon
+// session of its own (ownLogonSession), so the agent creates its station and
+// desktop before it starts.
 //
-// So the agent grants the SID of its own sandboxed runs (sandboxRunsSIDText) a
-// small set of rights on its window station and desktop. A run of the service
-// carries it both as a group and as a restricting SID (localServiceToken), so
-// the one entry passes the two checks Windows makes. Only this agent puts it in
-// a token, so no other program gains access. The rights are
-// those user32 and the console need to start: to enumerate and read the
-// station, and to read objects, create windows and menus on the desktop. They
-// do not include hooks, journalling, writing to other threads' windows,
-// switching desktops or the clipboard, and a Low Integrity process cannot send
-// window messages to the higher integrity windows there in any case.
-//
-// Windows shares that station among the services that run as LocalSystem
-// without a desktop of their own, so the rights stay at what a script needs. A
-// program that opens a console or a window of its own needs more and does not
-// start: in PowerShell, Start-Process needs -NoNewWindow.
+// They are the run's alone. Only SYSTEM and the per-job SID may open them, so a
+// run shares neither windows nor the memory for them with another run or with
+// the services that run as LocalSystem, which all use one station.
 var (
-	sandboxUser32                 = windows.NewLazySystemDLL("user32.dll")
-	procGetProcessWindowStation   = sandboxUser32.NewProc("GetProcessWindowStation")
-	procGetThreadDesktop          = sandboxUser32.NewProc("GetThreadDesktop")
-	procGetUserObjectInformationW = sandboxUser32.NewProc("GetUserObjectInformationW")
-	procOpenWindowStationW        = sandboxUser32.NewProc("OpenWindowStationW")
-	procOpenDesktopW              = sandboxUser32.NewProc("OpenDesktopW")
-	procCloseWindowStation        = sandboxUser32.NewProc("CloseWindowStation")
-	procCloseDesktop              = sandboxUser32.NewProc("CloseDesktop")
-	sandboxDesktopGrant           sync.Mutex
-	sandboxDesktopGranted         bool
+	sandboxUser32               = windows.NewLazySystemDLL("user32.dll")
+	procGetProcessWindowStation = sandboxUser32.NewProc("GetProcessWindowStation")
+	procSetProcessWindowStation = sandboxUser32.NewProc("SetProcessWindowStation")
+	procCreateWindowStationW    = sandboxUser32.NewProc("CreateWindowStationW")
+	procCreateDesktopW          = sandboxUser32.NewProc("CreateDesktopW")
+	procCloseWindowStation      = sandboxUser32.NewProc("CloseWindowStation")
+	procCloseDesktop            = sandboxUser32.NewProc("CloseDesktop")
+
+	// agentStation is the agent's own window station. A desktop is created on
+	// the station of the whole process, so the agent moves to the run's for that
+	// one call, one run at a time, and back. Nothing else in the agent uses
+	// windows, and a program it starts meanwhile takes its station from its own
+	// logon session.
+	agentStationMu sync.Mutex
+	agentStation   uintptr
 )
 
 const (
-	uoiName = 2 // GetUserObjectInformation: the object's name
+	cwfCreateOnly       = 1 // CreateWindowStation: fail if the name exists
+	sandboxDesktopName  = "Default"
+	allWinstaRights     = 0x000F037F // STANDARD_RIGHTS_REQUIRED | WINSTA_ALL_ACCESS
+	allDesktopRights    = 0x000F01FF // STANDARD_RIGHTS_REQUIRED | every DESKTOP_* right
+	readControl         = 0x00020000
+	winstaEnumDesktops  = 0x0001
+	winstaReadAttribute = 0x0002
+	winstaClipboard     = 0x0004
+	winstaGlobalAtoms   = 0x0020
+	winstaEnumerate     = 0x0100
+	desktopReadObjects  = 0x0001
+	desktopCreateWindow = 0x0002
+	desktopCreateMenu   = 0x0004
+	desktopHookControl  = 0x0008
+	desktopEnumerate    = 0x0040
+	desktopWriteObjects = 0x0080
 
-	// Rights on a window station (winuser.h WINSTA_*).
-	winstaEnumDesktops      = 0x0001
-	winstaReadAttributes    = 0x0002
-	winstaAccessGlobalAtoms = 0x0020
-	winstaEnumerate         = 0x0100
-	sandboxWinstaRights     = winstaEnumDesktops | winstaReadAttributes | winstaAccessGlobalAtoms | winstaEnumerate
-
-	// Rights on a desktop (winuser.h DESKTOP_*).
-	desktopReadObjects   = 0x0001
-	desktopCreateWindow  = 0x0002
-	desktopCreateMenu    = 0x0004
-	desktopEnumerate     = 0x0040
-	sandboxDesktopRights = desktopReadObjects | desktopCreateWindow | desktopCreateMenu | desktopEnumerate
-
-	readControl = 0x00020000
-	writeDAC    = 0x00040000
+	// What Windows gives a service on a station of its own, without creating
+	// desktops, ending the session and changing permissions.
+	sandboxWinstaRights = readControl | winstaEnumDesktops | winstaReadAttribute |
+		winstaClipboard | winstaGlobalAtoms | winstaEnumerate
+	sandboxDesktopRights = readControl | desktopReadObjects | desktopCreateWindow |
+		desktopCreateMenu | desktopHookControl | desktopEnumerate | desktopWriteObjects
 )
 
-// ensureSandboxDesktopAccess opens the agent's window station and desktop to
-// sandboxed runs once per process. It does nothing unless the agent runs as
-// LocalSystem: an agent started by a person has a logon SID that already
-// passes, and its interactive desktop is not touched. Granting again is
-// harmless (the entry is merged), which matters because the window station
-// outlives the agent until the machine restarts.
-func ensureSandboxDesktopAccess() error {
+// sandboxDesktop is the window station and the desktop of one run. They last as
+// long as the agent holds them or a program of the run uses them.
+type sandboxDesktop struct {
+	name             string
+	station, desktop uintptr
+}
+
+// sandboxStationName is the station Windows looks for when a program of this
+// logon session starts.
+func sandboxStationName(session windows.LUID) string {
+	return fmt.Sprintf("Service-0x%x-%x$", uint32(session.HighPart), session.LowPart)
+}
+
+// newSandboxDesktop creates the window station and desktop of the run that token
+// is for. It does nothing unless the agent runs as LocalSystem: a run of an
+// agent somebody started by hand is in that person's logon session and uses the
+// station of it.
+func newSandboxDesktop(token windows.Token, jobSID *windows.SID) (*sandboxDesktop, error) {
+	d := &sandboxDesktop{}
 	if !runningAsLocalSystem() {
-		return nil
+		return d, nil
 	}
-	sandboxDesktopGrant.Lock()
-	defer sandboxDesktopGrant.Unlock()
-	if sandboxDesktopGranted {
-		return nil
+	session, err := logonSessionOf(token)
+	if err != nil {
+		return nil, err
 	}
-	if err := grantRunsOnOwnDesktop(sandboxWinstaRights, sandboxDesktopRights); err != nil {
-		return fmt.Errorf("cannot open the agent's desktop to sandboxed runs: %w", err)
+	d.name = sandboxStationName(session)
+	if err := d.create(jobSID); err != nil {
+		d.close()
+		return nil, fmt.Errorf("cannot create the window station of the run: %w", err)
 	}
-	sandboxDesktopGranted = true
-	return nil
+	return d, nil
 }
 
-func userObjectName(handle uintptr) (string, error) {
-	var buf [256]uint16
-	var needed uint32
-	r, _, err := procGetUserObjectInformationW.Call(handle, uoiName,
-		uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)*2), uintptr(unsafe.Pointer(&needed)))
+func (d *sandboxDesktop) create(jobSID *windows.SID) error {
+	name, err := windows.UTF16PtrFromString(d.name)
+	if err != nil {
+		return err
+	}
+	desktopName, err := windows.UTF16PtrFromString(sandboxDesktopName)
+	if err != nil {
+		return err
+	}
+	stationAccess, err := sandboxObjectSecurity(allWinstaRights, sandboxWinstaRights, jobSID)
+	if err != nil {
+		return err
+	}
+	desktopAccess, err := sandboxObjectSecurity(allDesktopRights, sandboxDesktopRights, jobSID)
+	if err != nil {
+		return err
+	}
+
+	agentStationMu.Lock()
+	defer agentStationMu.Unlock()
+	if agentStation == 0 {
+		own, _, err := procGetProcessWindowStation.Call()
+		if own == 0 {
+			return fmt.Errorf("GetProcessWindowStation: %w", err)
+		}
+		agentStation = own
+	}
+	// A station that is already there is not ours to use: it fails instead.
+	station, _, err := procCreateWindowStationW.Call(uintptr(unsafe.Pointer(name)), cwfCreateOnly,
+		allWinstaRights, uintptr(unsafe.Pointer(stationAccess)))
+	if station == 0 {
+		return fmt.Errorf("CreateWindowStation(%s): %w", d.name, err)
+	}
+	d.station = station
+	if err := openToLowIntegrity(station); err != nil {
+		return fmt.Errorf("window station %s: %w", d.name, err)
+	}
+	if r, _, err := procSetProcessWindowStation.Call(station); r == 0 {
+		return fmt.Errorf("SetProcessWindowStation(%s): %w", d.name, err)
+	}
+	desktop, _, createErr := procCreateDesktopW.Call(uintptr(unsafe.Pointer(desktopName)), 0, 0, 0,
+		allDesktopRights, uintptr(unsafe.Pointer(desktopAccess)))
+	r, _, backErr := procSetProcessWindowStation.Call(agentStation)
+	d.desktop = desktop
+	if desktop == 0 {
+		return fmt.Errorf("CreateDesktop(%s): %w", d.name, createErr)
+	}
 	if r == 0 {
-		return "", fmt.Errorf("GetUserObjectInformation: %w", err)
+		return fmt.Errorf("SetProcessWindowStation(the agent's): %w", backErr)
 	}
-	return windows.UTF16ToString(buf[:]), nil
-}
-
-// grantRunsOnOwnDesktop adds the SID of sandboxed runs to the DACL of the
-// process's window station and of the calling thread's desktop, opening each by
-// name with the rights to read and rewrite it.
-func grantRunsOnOwnDesktop(winstaRights, desktopRights uint32) error {
-	ws, _, err := procGetProcessWindowStation.Call()
-	if ws == 0 {
-		return fmt.Errorf("GetProcessWindowStation: %w", err)
-	}
-	wsName, err := userObjectName(ws)
-	if err != nil {
-		return err
-	}
-	dk, _, err := procGetThreadDesktop.Call(uintptr(windows.GetCurrentThreadId()))
-	if dk == 0 {
-		return fmt.Errorf("GetThreadDesktop: %w", err)
-	}
-	dkName, err := userObjectName(dk)
-	if err != nil {
-		return err
-	}
-
-	wsName16, err := windows.UTF16PtrFromString(wsName)
-	if err != nil {
-		return err
-	}
-	hws, _, err := procOpenWindowStationW.Call(uintptr(unsafe.Pointer(wsName16)), 0, readControl|writeDAC)
-	if hws == 0 {
-		return fmt.Errorf("OpenWindowStation(%s): %w", wsName, err)
-	}
-	defer procCloseWindowStation.Call(hws)
-	if err := grantRuns(hws, winstaRights); err != nil {
-		return fmt.Errorf("window station %s: %w", wsName, err)
-	}
-
-	dkName16, err := windows.UTF16PtrFromString(dkName)
-	if err != nil {
-		return err
-	}
-	hdk, _, err := procOpenDesktopW.Call(uintptr(unsafe.Pointer(dkName16)), 0, 0, readControl|writeDAC)
-	if hdk == 0 {
-		return fmt.Errorf("OpenDesktop(%s): %w", dkName, err)
-	}
-	defer procCloseDesktop.Call(hdk)
-	if err := grantRuns(hdk, desktopRights); err != nil {
-		return fmt.Errorf("desktop %s: %w", dkName, err)
+	if err := openToLowIntegrity(desktop); err != nil {
+		return fmt.Errorf("desktop of %s: %w", d.name, err)
 	}
 	return nil
 }
 
-// grantRuns merges an allow entry for sandboxed runs with the given rights into
-// the DACL of a window station or desktop.
-func grantRuns(handle uintptr, rights uint32) error {
-	sd, err := windows.GetSecurityInfo(windows.Handle(handle), windows.SE_WINDOW_OBJECT, windows.DACL_SECURITY_INFORMATION)
-	if err != nil {
-		return fmt.Errorf("read the DACL: %w", err)
+// close gives the station and the desktop back. Windows removes them when the
+// last program that uses them has ended.
+func (d *sandboxDesktop) close() {
+	if d.desktop != 0 {
+		_, _, _ = procCloseDesktop.Call(d.desktop)
+		d.desktop = 0
 	}
-	dacl, _, err := sd.DACL()
-	if err != nil {
-		return fmt.Errorf("read the DACL: %w", err)
+	if d.station != 0 {
+		_, _, _ = procCloseWindowStation.Call(d.station)
+		d.station = 0
 	}
-	sid, err := windows.StringToSid(sandboxRunsSIDText)
+}
+
+// sandboxObjectSecurity gives SYSTEM all rights on a new window station or
+// desktop, the run those of runRights, and nobody else any.
+func sandboxObjectSecurity(allRights, runRights uint32, jobSID *windows.SID) (*windows.SecurityAttributes, error) {
+	sd, err := windows.SecurityDescriptorFromString(fmt.Sprintf("D:P(A;;%#x;;;SY)(A;;%#x;;;%s)", allRights, runRights, jobSID))
+	if err != nil {
+		return nil, fmt.Errorf("build the permissions: %w", err)
+	}
+	attributes := &windows.SecurityAttributes{SecurityDescriptor: sd}
+	attributes.Length = uint32(unsafe.Sizeof(*attributes))
+	return attributes, nil
+}
+
+// openToLowIntegrity labels a window station or desktop Low Integrity, like the
+// run it is for, which could not create a window on it otherwise.
+func openToLowIntegrity(handle uintptr) error {
+	sd, err := windows.SecurityDescriptorFromString("S:(ML;;NW;;;LW)")
 	if err != nil {
 		return err
 	}
-	next, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{{
-		AccessPermissions: windows.ACCESS_MASK(rights),
-		AccessMode:        windows.GRANT_ACCESS,
-		Inheritance:       windows.NO_INHERITANCE,
-		Trustee: windows.TRUSTEE{
-			TrusteeForm:  windows.TRUSTEE_IS_SID,
-			TrusteeType:  windows.TRUSTEE_IS_GROUP,
-			TrusteeValue: windows.TrusteeValueFromSID(sid),
-		},
-	}}, dacl)
-	runtime.KeepAlive(sid) // the entry holds its address as a number
+	label, _, err := sd.SACL()
+	if err != nil {
+		return err
+	}
+	if label == nil {
+		return errors.New("no integrity label")
+	}
+	err = windows.SetSecurityInfo(windows.Handle(handle), windows.SE_WINDOW_OBJECT,
+		windows.LABEL_SECURITY_INFORMATION, nil, nil, nil, label)
 	runtime.KeepAlive(sd)
 	if err != nil {
-		return fmt.Errorf("build the DACL: %w", err)
-	}
-	if err := windows.SetSecurityInfo(windows.Handle(handle), windows.SE_WINDOW_OBJECT,
-		windows.DACL_SECURITY_INFORMATION, nil, nil, next, nil); err != nil {
-		return fmt.Errorf("write the DACL: %w", err)
+		return fmt.Errorf("write the integrity label: %w", err)
 	}
 	return nil
 }

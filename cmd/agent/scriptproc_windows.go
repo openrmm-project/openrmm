@@ -27,7 +27,23 @@ import (
 // job, so a helper the script left running on purpose lives on, still under the
 // job's caps.
 
-var procNtResumeProcess = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtResumeProcess")
+var (
+	procNtResumeProcess         = windows.NewLazySystemDLL("ntdll.dll").NewProc("NtResumeProcess")
+	procSetInformationJobObject = windows.NewLazySystemDLL("kernel32.dll").NewProc("SetInformationJobObject")
+)
+
+// setJobInformation hands info to a Job Object. windows.SetInformationJobObject
+// takes the address as a number, which goes stale when the caller's stack moves
+// before the system reads it; Call keeps what a pointer among its arguments
+// refers to in place.
+func setJobInformation[T any](job windows.Handle, class uint32, info *T) error {
+	r, _, err := procSetInformationJobObject.Call(uintptr(job), uintptr(class),
+		uintptr(unsafe.Pointer(info)), unsafe.Sizeof(*info))
+	if r == 0 {
+		return err
+	}
+	return nil
+}
 
 func currentScriptLimits() scriptLimits {
 	return scriptLimitsWith(defaultScriptLimits(defaultMaxScriptProcessesWindows), os.Getenv)
@@ -89,8 +105,7 @@ func containScriptWith(cmd *exec.Cmd, limits scriptLimits, strict bool) (contain
 	}
 	if strict {
 		ui := jobObjectBasicUIRestrictions{UIRestrictionsClass: jobObjectUILimitAll}
-		if _, err := windows.SetInformationJobObject(c.job, jobObjectInfoBasicUIRestrictions,
-			uintptr(unsafe.Pointer(&ui)), uint32(unsafe.Sizeof(ui))); err != nil {
+		if err := setJobInformation(c.job, jobObjectInfoBasicUIRestrictions, &ui); err != nil {
 			_ = windows.CloseHandle(job)
 			return nil, fmt.Errorf("cannot set sandbox job UI restrictions: %w", err)
 		}
@@ -132,8 +147,7 @@ func (c *jobContainment) setLimits(killOnClose bool) error {
 		info.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_JOB_MEMORY
 		info.JobMemoryLimit = uintptr(c.limits.MaxMemoryBytes)
 	}
-	if _, err := windows.SetInformationJobObject(c.job, windows.JobObjectExtendedLimitInformation,
-		uintptr(unsafe.Pointer(&info)), uint32(unsafe.Sizeof(info))); err != nil {
+	if err := setJobInformation(c.job, windows.JobObjectExtendedLimitInformation, &info); err != nil {
 		return err
 	}
 	if c.limits.MaxCPUPercent > 0 {
@@ -141,8 +155,7 @@ func (c *jobContainment) setLimits(killOnClose bool) error {
 			ControlFlags: jobObjectCPURateControlEnable | jobObjectCPURateControlHardCap,
 			CPURate:      jobCPURate(c.limits.MaxCPUPercent, runtime.NumCPU()),
 		}
-		if _, err := windows.SetInformationJobObject(c.job, windows.JobObjectCpuRateControlInformation,
-			uintptr(unsafe.Pointer(&rate)), uint32(unsafe.Sizeof(rate))); err != nil {
+		if err := setJobInformation(c.job, windows.JobObjectCpuRateControlInformation, &rate); err != nil {
 			return fmt.Errorf("cannot set the script's CPU cap: %w", err)
 		}
 	}

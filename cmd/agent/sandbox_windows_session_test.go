@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -89,6 +90,7 @@ func TestSandboxedWindowsRunIsNotTheAgentsIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, g := range groups.AllGroups() {
+		t.Logf("group %s, attributes %#x", g.Sid, g.Attributes)
 		if g.Attributes&windows.SE_GROUP_ENABLED != 0 && (isPrivilegedWindowsSID(g.Sid) || g.Sid.IsWellKnown(windows.WinRestrictedCodeSid)) {
 			t.Errorf("the run belongs to %s", g.Sid)
 		}
@@ -278,6 +280,9 @@ func TestSandboxedWindowsRunGainsNothingByNetworkName(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "known.txt"), []byte("known"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	service := func(host, mode string) string {
+		return fmt.Sprintf("OpenRMMSandboxNameTest-%s-%s-%d", host, mode, os.Getpid())
+	}
 	volume := filepath.VolumeName(dir)
 	if len(volume) != 2 {
 		t.Skipf("no drive letter in %s", dir)
@@ -286,13 +291,15 @@ func TestSandboxedWindowsRunGainsNothingByNetworkName(t *testing.T) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
+		t.Cleanup(func() { _ = exec.Command("sc.exe", "delete", service(host, mode)).Run() })
 		share := `\\` + host + `\` + volume[:1] + `$` + strings.TrimPrefix(dir, volume)
 		code, stdout, stderr := runScriptSpec(ctx, scriptSpec{Shell: "powershell", Mode: mode, Script: fmt.Sprintf(`$d = '%s'
 try { Write-Output ('READ=' + [IO.File]::ReadAllText($d + '\known.txt')) } catch { Write-Output ('READ=no: ' + $_.Exception.InnerException.Message) }
 try { [IO.File]::WriteAllText($d + '\%s.txt', 'x'); Write-Output 'WRITE=done' } catch { Write-Output ('WRITE=no: ' + $_.Exception.InnerException.Message) }
-$null = sc.exe '\\%s' qc OpenRMMNoSuchService
-Write-Output "SERVICES=$LASTEXITCODE"
-exit 0`, share, mode, host)})
+$null = sc.exe '\\%[3]s' create '%[4]s' binPath= 'cmd.exe /c exit' type= own start= demand
+Write-Output "SERVICE_CREATE=$LASTEXITCODE"
+if ($LASTEXITCODE -eq 0) { $null = sc.exe '\\%[3]s' delete '%[4]s' }
+exit 0`, share, mode, host, service(host, mode))})
 		vals := map[string]string{}
 		for _, line := range strings.Split(stdout, "\n") {
 			if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
@@ -300,7 +307,7 @@ exit 0`, share, mode, host)})
 			}
 		}
 		t.Logf("%s at %s: %v", mode, host, vals)
-		if code != 0 || vals["READ"] == "" || vals["WRITE"] == "" || vals["SERVICES"] == "" {
+		if code != 0 || vals["READ"] == "" || vals["WRITE"] == "" || vals["SERVICE_CREATE"] == "" {
 			t.Fatalf("the %s script did not try everything: code=%d stdout=%q stderr=%q", mode, code, stdout, stderr)
 		}
 		return vals
@@ -318,28 +325,10 @@ exit 0`, share, mode, host)})
 		if control["WRITE"] == "done" && run["WRITE"] == "done" {
 			t.Errorf("a sandboxed script wrote a protected file through %s", host)
 		}
-		// 1060: the service manager let the caller in and has no such service.
-		if control["SERVICES"] == "1060" && run["SERVICES"] == "1060" {
-			t.Errorf("a sandboxed script reached the service manager through %s", host)
+		// Everybody may connect to the service manager, by the local path too.
+		// To create a service, which runs as SYSTEM, takes an administrator.
+		if control["SERVICE_CREATE"] == "0" && run["SERVICE_CREATE"] == "0" {
+			t.Errorf("a sandboxed script created a service through %s", host)
 		}
-	}
-}
-
-// Which window station and desktop a sandboxed run is on, for the record: they
-// follow the logon session, and what may be granted on them depends on whether
-// other programs use them too.
-func TestSandboxedWindowsRunWindowStationReport(t *testing.T) {
-	for _, mode := range []string{protocol.ExecElevated, protocol.ExecSandboxed} {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		code, stdout, stderr := runScriptSpec(ctx, scriptSpec{Shell: "powershell", Mode: mode, Script: `Add-Type -Namespace OpenRMM -Name Station -MemberDefinition @'
-[DllImport("user32.dll")] public static extern IntPtr GetProcessWindowStation();
-[DllImport("user32.dll")] public static extern IntPtr GetThreadDesktop(uint thread);
-[DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
-[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool GetUserObjectInformationW(IntPtr h, int what, System.Text.StringBuilder text, int size, out int needed);
-public static string Of(IntPtr h) { var b = new System.Text.StringBuilder(256); int n; return GetUserObjectInformationW(h, 2, b, 512, out n) ? b.ToString() : "?"; }
-'@
-Write-Output ([OpenRMM.Station]::Of([OpenRMM.Station]::GetProcessWindowStation()) + '\' + [OpenRMM.Station]::Of([OpenRMM.Station]::GetThreadDesktop([OpenRMM.Station]::GetCurrentThreadId())))`})
-		cancel()
-		t.Logf("%s: code=%d station=%q stderr=%q", mode, code, strings.TrimSpace(stdout), stderr)
 	}
 }

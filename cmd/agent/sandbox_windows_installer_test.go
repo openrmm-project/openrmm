@@ -88,6 +88,9 @@ exit 0`, packages["program"], packages["interface"])})
 // not registered as a product, so it leaves nothing to remove.
 func writeProbePackage(t *testing.T, path, marker string) {
 	t.Helper()
+	// The installer wants a handle used and closed on the thread that opened it.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	msi := windows.NewLazySystemDLL("msi.dll")
 	var kept []*uint16 // what the calls below point at, until the last of them
 	defer func() { runtime.KeepAlive(kept) }()
@@ -99,6 +102,8 @@ func writeProbePackage(t *testing.T, path, marker string) {
 		kept = append(kept, p)
 		return uintptr(unsafe.Pointer(p))
 	}
+	// For calls that take no address of a variable here: only Call itself keeps
+	// one in place when the stack grows.
 	call := func(name string, args ...uintptr) {
 		t.Helper()
 		if r, _, _ := msi.NewProc(name).Call(args...); r != 0 {
@@ -108,7 +113,9 @@ func writeProbePackage(t *testing.T, path, marker string) {
 	// MSIHANDLE is 32 bits wide on every system.
 	var db uint32
 	const createPackage = 3 // MSIDBOPEN_CREATE
-	call("MsiOpenDatabaseW", text(path), createPackage, uintptr(unsafe.Pointer(&db)))
+	if r, _, _ := msi.NewProc("MsiOpenDatabaseW").Call(text(path), createPackage, uintptr(unsafe.Pointer(&db))); r != 0 {
+		t.Fatalf("MsiOpenDatabaseW: %v", windows.Errno(r))
+	}
 	defer msi.NewProc("MsiCloseHandle").Call(uintptr(db))
 
 	guid := func() string {
@@ -159,7 +166,9 @@ func writeProbePackage(t *testing.T, path, marker string) {
 		template, revision, pages, words = 7, 9, 14, 15 // PID_TEMPLATE, PID_REVNUMBER, PID_PAGECOUNT, PID_WORDCOUNT
 	)
 	var summary uint32
-	call("MsiGetSummaryInformationW", uintptr(db), 0, 4, uintptr(unsafe.Pointer(&summary)))
+	if r, _, _ := msi.NewProc("MsiGetSummaryInformationW").Call(uintptr(db), 0, 4, uintptr(unsafe.Pointer(&summary))); r != 0 {
+		t.Fatalf("MsiGetSummaryInformationW: %v", windows.Errno(r))
+	}
 	call("MsiSummaryInfoSetPropertyW", uintptr(summary), template, typeText, 0, 0, text("Intel;1033"))
 	call("MsiSummaryInfoSetPropertyW", uintptr(summary), revision, typeText, 0, 0, text(guid()))
 	call("MsiSummaryInfoSetPropertyW", uintptr(summary), pages, typeLong, 200, 0, 0)

@@ -194,11 +194,10 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
   token built via `CreateRestrictedToken`:
   - `DISABLE_MAX_PRIVILEGE` strips every privilege from the token.
   - Disables the administrative group SIDs (`BUILTIN\Administrators`,
-    Power Users, Backup Operators, Account Operators, Server Operators and
-    Enterprise Admins).
+    Power Users, Backup Operators, Account Operators and Server Operators).
   - Sets `SidsToRestrict` to `[Everyone, BUILTIN\Users, Authenticated Users,
-    RESTRICTED, <the sandboxed runs' own SID>, <logon SID if present>,
-    <per-job random SID>]` without `WRITE_RESTRICTED`, so dual `AccessCheck` denies both reads and writes to
+    RESTRICTED, <logon SID if present>, <per-job random SID>]` without
+    `WRITE_RESTRICTED`, so dual `AccessCheck` denies both reads and writes to
     `SYSTEM`/`Administrators`-only paths such as `C:\ProgramData\rmm-agent`
     while permitting read/execute of system binaries and DLLs.
   - Lowers `TokenIntegrityLevel` to Low Integrity (`S-1-16-4096`) for OS-wide
@@ -260,12 +259,13 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
     is not a group of the run either, because the sandboxes of other programs
     open their own processes to it. If any of this is not so, the script does
     not run.
-  - When the agent runs as `LocalSystem`, grants a SID that only OpenRMM's
-    sandboxed runs carry the rights a process needs to start on the window station and desktop the agent runs on,
-    which otherwise admit only `SYSTEM` and `Administrators`. Windows shares
-    them among the services that run as `LocalSystem`, so the rights do not
-    include hooks, the clipboard, switching desktops or writing to other
-    windows. If the grant fails, the script does not run.
+  - When the agent runs as `LocalSystem`, gives each run a window station and a
+    desktop of its own, which only `SYSTEM` and the per-job SID may open. Windows
+    looks for them under the name of the run's logon session when a program such
+    as PowerShell starts, and the run may not create them itself. The run shares
+    no windows with another run, nor with the services that run as `LocalSystem`,
+    which have one station in common. If they cannot be created, the script does
+    not run.
 - **Opt-in PowerShell `ConstrainedLanguageMode` (`constrained_language: true`):**
   the agent puts `$ExecutionContext.SessionState.LanguageMode =
   'ConstrainedLanguage'` in front of the script, so the mode applies from its

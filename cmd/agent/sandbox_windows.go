@@ -308,9 +308,9 @@ func lockWindowsSandboxDir(dir, currentUserSID, jobSID string) error {
 //   - has no privileges (DISABLE_MAX_PRIVILEGE);
 //   - has the well-known administrative group SIDs disabled;
 //   - carries restricting SIDs (Everyone, BUILTIN\Users, Authenticated Users,
-//     RESTRICTED, sandboxRunsSIDText, optional LogonSessionId, and the per-job
-//     SID) WITHOUT SYSTEM or Administrators so dual AccessCheck denies statedir
-//     reads/writes and system-directory writes whoever the agent runs as;
+//     RESTRICTED, optional LogonSessionId, and the per-job SID) WITHOUT SYSTEM
+//     or Administrators so dual AccessCheck denies statedir reads/writes and
+//     system-directory writes whoever the agent runs as;
 //   - is Low Integrity (S-1-16-4096) for OS-wide No-Write-Up enforcement;
 //   - has a TokenDefaultDacl that lets the child open what it creates, its own
 //     process included, and another sandboxed run not.
@@ -394,20 +394,14 @@ func sandboxBaseToken(jobSID *windows.SID) (windows.Token, error) {
 	return token, nil
 }
 
-// sandboxRunsSIDText names the sandboxed runs of the installed agent, all of
-// them and nothing else: its numbers are random and belong to no computer or
-// domain. What every run needs and nobody else should have is opened to it, and
-// that is the agent's window station and desktop alone.
-const sandboxRunsSIDText = "S-1-5-21-3372018837-1650249373-2796481025-349"
-
 // localServiceToken signs in Local Service with the groups a run needs besides
-// its own: a logon SID, LOCAL, sandboxRunsSIDText and the per-job SID.
+// its own: a logon SID, LOCAL and the per-job SID.
 //
 // An access check on a restricted token is made twice, with the token's own
-// SIDs and with its restricting SIDs, and both must pass. The last two are
-// restricting SIDs of the run as well (restrictSandboxToken), so they pass both:
-// what is opened to one of them is open to the run, and nothing has to be opened
-// to Local Service, which other services use.
+// SIDs and with its restricting SIDs, and both must pass. The per-job SID is a
+// restricting SID of the run as well (restrictSandboxToken), so it passes both:
+// what is opened to it is open to the run, and nothing has to be opened to Local
+// Service, which other services use.
 //
 // RESTRICTED is a restricting SID only. Other programs' sandboxes open their own
 // processes to it, so as a group it would open those to a run.
@@ -420,18 +414,13 @@ func localServiceToken(jobSID *windows.SID) (windows.Token, error) {
 	if err != nil {
 		return 0, err
 	}
-	allRuns, err := windows.StringToSid(sandboxRunsSIDText)
-	if err != nil {
-		return 0, err
-	}
 	const enabled = windows.SE_GROUP_MANDATORY | windows.SE_GROUP_ENABLED_BY_DEFAULT | windows.SE_GROUP_ENABLED
 	groups := struct { // TOKEN_GROUPS
 		count  uint32
-		groups [4]windows.SIDAndAttributes
-	}{count: 4, groups: [4]windows.SIDAndAttributes{
+		groups [3]windows.SIDAndAttributes
+	}{count: 3, groups: [3]windows.SIDAndAttributes{
 		{Sid: logonSID, Attributes: enabled | windows.SE_GROUP_LOGON_ID},
 		{Sid: local, Attributes: enabled},
-		{Sid: allRuns, Attributes: enabled},
 		{Sid: jobSID, Attributes: enabled},
 	}}
 	if err := procLogonUserExExW.Find(); err != nil {
@@ -574,9 +563,11 @@ func restrictSandboxToken(cur windows.Token, agentSID string, jobSID *windows.SI
 		windows.WinBuiltinAccountOperatorsSid,
 		windows.WinBuiltinSystemOperatorsSid,
 	} {
-		if sid, err := windows.CreateWellKnownSid(wk); err == nil {
-			disable = append(disable, windows.SIDAndAttributes{Sid: sid})
+		sid, err := windows.CreateWellKnownSid(wk)
+		if err != nil {
+			return 0, fmt.Errorf("CreateWellKnownSid(%d): %w", wk, err)
 		}
+		disable = append(disable, windows.SIDAndAttributes{Sid: sid})
 	}
 
 	var restrict []windows.SIDAndAttributes
@@ -592,11 +583,6 @@ func restrictSandboxToken(cur windows.Token, agentSID string, jobSID *windows.SI
 		}
 		restrict = append(restrict, windows.SIDAndAttributes{Sid: sid})
 	}
-	allRuns, err := windows.StringToSid(sandboxRunsSIDText)
-	if err != nil {
-		return 0, fmt.Errorf("StringToSid(sandboxed runs): %w", err)
-	}
-	restrict = append(restrict, windows.SIDAndAttributes{Sid: allRuns})
 	if groups, err := cur.GetTokenGroups(); err == nil {
 		for _, g := range groups.AllGroups() {
 			if g.Attributes&windows.SE_GROUP_LOGON_ID != 0 && g.Sid != nil {
@@ -606,16 +592,12 @@ func restrictSandboxToken(cur windows.Token, agentSID string, jobSID *windows.SI
 	}
 	restrict = append(restrict, windows.SIDAndAttributes{Sid: jobSID})
 
-	var disablePtr uintptr
-	if len(disable) > 0 {
-		disablePtr = uintptr(unsafe.Pointer(&disable[0]))
-	}
 	var restricted windows.Token
 	r1, _, callErr := procCreateRestrictedToken.Call(
 		uintptr(cur),
 		uintptr(disableMaxPrivilege),
 		uintptr(len(disable)),
-		disablePtr,
+		uintptr(unsafe.Pointer(&disable[0])),
 		0,
 		0,
 		uintptr(len(restrict)),
@@ -735,9 +717,6 @@ func prepareSandboxedRun(ctx context.Context, spec scriptSpec) (*preparedScript,
 	if spec.ReadOnlyRoot {
 		return nil, -1, fmt.Errorf("sandbox_readonly_root is only supported on Linux agents (this device runs windows)")
 	}
-	if err := ensureSandboxDesktopAccess(); err != nil {
-		return nil, -1, fmt.Errorf("sandboxed execution unavailable: %w", err)
-	}
 	jobSID, err := newJobSandboxSID()
 	if err != nil {
 		return nil, -1, fmt.Errorf("cannot generate sandbox identity: %w", err)
@@ -746,17 +725,25 @@ func prepareSandboxedRun(ctx context.Context, spec scriptSpec) (*preparedScript,
 	if err != nil {
 		return nil, -1, fmt.Errorf("sandboxed execution unavailable: %w", err)
 	}
+	desktop, err := newSandboxDesktop(token, jobSID)
+	if err != nil {
+		token.Close()
+		return nil, -1, fmt.Errorf("sandboxed execution unavailable: %w", err)
+	}
 	base, err := windowsSandboxBase(currentUserSID)
 	if err != nil {
+		desktop.close()
 		token.Close()
 		return nil, -1, fmt.Errorf("sandboxed execution unavailable: %w", err)
 	}
 	jobDir, err := os.MkdirTemp(base, "openrmm-sandbox-*")
 	if err != nil {
+		desktop.close()
 		token.Close()
 		return nil, -1, fmt.Errorf("cannot create sandbox temp directory: %w", err)
 	}
 	cleanupAll := func() {
+		desktop.close()
 		token.Close()
 		removeSandboxDir(jobDir)
 	}

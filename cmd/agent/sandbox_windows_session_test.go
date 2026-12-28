@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 	"unsafe"
@@ -90,11 +89,18 @@ func TestSandboxedWindowsRunIsNotTheAgentsIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	logons := 0
 	for _, g := range groups.AllGroups() {
 		t.Logf("group %s, attributes %#x", g.Sid, g.Attributes)
+		if g.Attributes&windows.SE_GROUP_LOGON_ID != 0 {
+			logons++
+		}
 		if g.Attributes&windows.SE_GROUP_ENABLED != 0 && (isPrivilegedWindowsSID(g.Sid) || g.Sid.IsWellKnown(windows.WinRestrictedCodeSid)) {
 			t.Errorf("the run belongs to %s", g.Sid)
 		}
+	}
+	if logons != 1 {
+		t.Errorf("the run has %d logon SIDs, want its own alone", logons)
 	}
 	var n uint32
 	_ = windows.GetTokenInformation(token, windows.TokenPrivileges, nil, 0, &n)
@@ -117,8 +123,8 @@ func TestSandboxedWindowsRunIsNotTheAgentsIdentity(t *testing.T) {
 	}
 }
 
-// The account a script sees for itself. What whoami prints about the groups, and
-// which of them have a name, is for the record.
+// The account and the groups a script sees for itself. Scripts read the integrity
+// level there to find out whether they are elevated.
 func TestSandboxedWindowsRunSaysWhoItIs(t *testing.T) {
 	if !runningAsLocalSystem() {
 		t.Skip("needs the agent running as LocalSystem, as installed")
@@ -126,42 +132,12 @@ func TestSandboxedWindowsRunSaysWhoItIs(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	code, stdout, stderr := runScriptSpec(ctx, scriptSpec{
-		Shell: "powershell",
-		Mode:  protocol.ExecSandboxed,
-		Script: `Write-Output ("WHO=" + (& whoami.exe))
-foreach ($what in '/user', '/groups', '/logonid', '/priv') {
-  $said = (& whoami.exe $what 2>&1 | Out-String).Trim()
-  Write-Output ("whoami " + $what + ": exit " + $LASTEXITCODE + "` + "`n" + `" + $said)
-}
-foreach ($g in [System.Security.Principal.WindowsIdentity]::GetCurrent().Groups) {
-  try { $name = $g.Translate([System.Security.Principal.NTAccount]).Value } catch { $name = $_.Exception.InnerException.GetType().Name + ": " + $_.Exception.InnerException.Message }
-  Write-Output ("group " + $g.Value + ": " + $name)
-}
-exit 0`,
+		Shell:  "powershell",
+		Mode:   protocol.ExecSandboxed,
+		Script: "whoami.exe\nwhoami.exe /groups\nexit $LASTEXITCODE",
 	})
-	t.Logf("code=%d stderr=%q\n%s", code, stderr, stdout)
-	if code != 0 || !strings.Contains(strings.ToLower(stdout), `who=nt authority\local service`) {
-		t.Errorf("whoami does not print Local Service: code=%d stdout=%q stderr=%q", code, stdout, stderr)
-	}
-
-	// The same question to the tokens the run's is made from.
-	jobSID, err := newJobSandboxSID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, signIn := range map[string]func(*windows.SID) (windows.Token, error){
-		"signed in":   localServiceToken,
-		"own session": sandboxBaseToken,
-	} {
-		token, err := signIn(jobSID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cmd := exec.CommandContext(ctx, "whoami.exe", "/groups")
-		cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(token), CreationFlags: windows.CREATE_NO_WINDOW}
-		out, err := cmd.CombinedOutput()
-		t.Logf("whoami /groups, token %q: %v\n%s", name, err, out)
-		token.Close()
+	if code != 0 || !strings.HasPrefix(strings.ToLower(stdout), `nt authority\local service`) || !strings.Contains(stdout, lowIntegritySIDText) {
+		t.Errorf("whoami does not print Local Service at Low Integrity: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 }
 

@@ -345,7 +345,6 @@ var (
 	procLogonUserW               = sandboxAdvapi32.NewProc("LogonUserW")
 	procLogonUserExExW           = sandboxAdvapi32.NewProc("LogonUserExExW")
 	procImpersonateLoggedOnUser  = sandboxAdvapi32.NewProc("ImpersonateLoggedOnUser")
-	procAllocateLocallyUniqueID  = sandboxAdvapi32.NewProc("AllocateLocallyUniqueId")
 	errSandboxIdentityUnexpected = errors.New("Windows returned another identity than the one asked for")
 )
 
@@ -397,7 +396,9 @@ func sandboxBaseToken(jobSID *windows.SID) (windows.Token, error) {
 }
 
 // localServiceToken signs in Local Service with the groups a run needs besides
-// its own: a logon SID, LOCAL and the per-job SID.
+// its own: LOCAL and the per-job SID. Windows adds no logon SID when it is given
+// groups. The run gets one with its logon session (ownLogonSession), and should
+// have no other: whoami /groups fails for a token with two.
 //
 // An access check on a restricted token is made twice, with the token's own
 // SIDs and with its restricting SIDs, and both must pass. The per-job SID is a
@@ -409,10 +410,6 @@ func sandboxBaseToken(jobSID *windows.SID) (windows.Token, error) {
 // RESTRICTED is a restricting SID only. Other programs' sandboxes open their own
 // processes to it, so as a group it would open those to a run.
 func localServiceToken(jobSID *windows.SID) (windows.Token, error) {
-	logonSID, err := newLogonSID()
-	if err != nil {
-		return 0, err
-	}
 	local, err := windows.CreateWellKnownSid(windows.WinLocalSid)
 	if err != nil {
 		return 0, err
@@ -420,9 +417,8 @@ func localServiceToken(jobSID *windows.SID) (windows.Token, error) {
 	const enabled = windows.SE_GROUP_MANDATORY | windows.SE_GROUP_ENABLED_BY_DEFAULT | windows.SE_GROUP_ENABLED
 	groups := struct { // TOKEN_GROUPS
 		count  uint32
-		groups [3]windows.SIDAndAttributes
-	}{count: 3, groups: [3]windows.SIDAndAttributes{
-		{Sid: logonSID, Attributes: enabled | windows.SE_GROUP_LOGON_ID},
+		groups [2]windows.SIDAndAttributes
+	}{count: 2, groups: [2]windows.SIDAndAttributes{
 		{Sid: local, Attributes: enabled},
 		{Sid: jobSID, Attributes: enabled | windows.SE_GROUP_OWNER},
 	}}
@@ -445,16 +441,6 @@ func localServiceToken(jobSID *windows.SID) (windows.Token, error) {
 		return 0, callErr
 	}
 	return token, nil
-}
-
-// newLogonSID makes the SID that names a logon (S-1-5-5-x-y). Windows adds one
-// itself only when it is given no groups.
-func newLogonSID() (*windows.SID, error) {
-	var id windows.LUID
-	if r, _, err := procAllocateLocallyUniqueID.Call(uintptr(unsafe.Pointer(&id))); r == 0 {
-		return nil, fmt.Errorf("AllocateLocallyUniqueId: %w", err)
-	}
-	return windows.StringToSid(fmt.Sprintf("S-1-5-5-%d-%d", uint32(id.HighPart), id.LowPart))
 }
 
 // ownLogonSession returns a copy of token in a logon session of its own. This

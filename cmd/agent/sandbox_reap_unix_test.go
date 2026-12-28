@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -92,6 +91,8 @@ func TestSandboxCleanupCannotBeStoppedByTheRun(t *testing.T) {
 			}
 		}
 	}
+	// WaitStatus.Stopped is false on macOS when the signal was SIGSTOP.
+	stopped := func(ws syscall.WaitStatus) bool { return ws&0xff == 0x7f }
 	bystander, _ := start(neighbour, "sleep 60")
 	var attackers []int
 	var orders []io.Writer
@@ -99,14 +100,16 @@ func TestSandboxCleanupCannotBeStoppedByTheRun(t *testing.T) {
 		pid, in := start(run, `my $first = <STDIN>; while (1) { for my $p ($first .. $first + 400) { kill "STOP", $p } }`)
 		attackers, orders = append(attackers, pid), append(orders, in)
 	}
+	// The control: a process of the run's id, as the helper would be, is held. It
+	// is started before the attack: stopped between its change of user and its
+	// exec, it would hold this test as well.
+	victim, _ := start(run, "sleep 60")
 	for _, order := range orders {
-		if _, err := fmt.Fprintln(order, slices.Max(attackers)+1); err != nil {
+		if _, err := fmt.Fprintln(order, victim); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// The control: a process of the run's id, as the helper would be, is held.
-	victim, _ := start(run, "sleep 60")
-	if !waitFor(victim, syscall.WaitStatus.Stopped, 10*time.Second) {
+	if !waitFor(victim, stopped, 10*time.Second) {
 		t.Fatal("control: the attackers did not stop a process of their own id, so they prove nothing")
 	}
 

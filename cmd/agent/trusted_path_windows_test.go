@@ -300,3 +300,23 @@ func TestPolicyFileAsSystemNeedsATrustedPath(t *testing.T) {
 		refused(t, filepath.Join(link, "policy.json"), "reparse point")
 	})
 }
+
+// The directory of a run goes even when something in it is closed to the agent.
+func TestSandboxDirectoryClosedToTheAgentIsRemoved(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "openrmm-sandbox-test")
+	closed := filepath.Join(dir, "closed")
+	if err := os.MkdirAll(closed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(closed, "file"), []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setTestSecurity(t, closed, "D:P(D;OICI;FA;;;SY)(D;OICI;FA;;;BA)(D;OICI;FA;;;"+testUserSID(t)+")")
+	if err := os.RemoveAll(dir); err == nil {
+		t.Fatal("control: the folder was not closed to the agent")
+	}
+	removeSandboxDir(dir)
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Errorf("the directory is still there: %v", err)
+	}
+}

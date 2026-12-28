@@ -250,9 +250,13 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
     log records each such run as a logon of `LOCAL SERVICE` (type 5) and one of
     type 9 (new credentials) for `openrmm-sandbox`, a name that is not an account.
   - Opens what a run creates, its own process included, to its per-job SID and
-    not to one that every sandboxed run carries, nor to Local Service,
-    which other services run as and which owns it. One run cannot open, read or
-    end the process of another, and neither can such a service.
+    not to one that every sandboxed run carries, nor to Local Service, which
+    other services run as. One run cannot open, read or end the process of
+    another, and neither can such a service.
+  - Makes the per-job SID the owner of what a run creates when the agent runs as
+    `LocalSystem`. Windows lets an owner change the permissions, and otherwise
+    the owner would be Local Service. A script can also create a folder for its
+    owner alone and use it, as Python does for every temporary folder.
   - Checks the identity before it uses it: the account, the groups, that no
     administrative group came along, and that the logon session is neither the
     agent's nor the one Windows services share as Local Service. `RESTRICTED`
@@ -264,8 +268,9 @@ Every script run (`sandboxed` and `elevated`) is bounded by the agent:
     looks for them under the name of the run's logon session when a program such
     as PowerShell starts, and the run may not create them itself. The run shares
     no windows with another run, nor with the services that run as `LocalSystem`,
-    which have one station in common. If they cannot be created, the script does
-    not run.
+    which have one station in common. A program that opens a console or a window
+    of its own starts there, and nobody sees it, as with any Windows service. If
+    the station or the desktop cannot be created, the script does not run.
 - **Opt-in PowerShell `ConstrainedLanguageMode` (`constrained_language: true`):**
   the agent puts `$ExecutionContext.SessionState.LanguageMode =
   'ConstrainedLanguage'` in front of the script, so the mode applies from its
@@ -535,11 +540,11 @@ script signature** panel (or call `PUT /api/scripts/{id}/signature` with
   empty network namespace, and `sandbox_readonly_root` (`policy.json` only)
   gives it a read-only filesystem. On Windows and macOS the request is refused
   rather than ignored.
-- **A sandboxed Windows script cannot open a console or a window of its own**
-  when the agent runs as `SYSTEM`, as the installed service does. A program
-  started that way ends at once with `0xC0000142`. Programs the script calls
-  directly work, and so does `Start-Process` with `-NoNewWindow`; without it,
-  `Start-Process` opens a new console.
+- **With a Windows agent that somebody starts by hand, a sandboxed script cannot
+  use a folder it creates for its owner alone**, such as Python's
+  `tempfile.TemporaryDirectory()`. The owner is then the person, and the sandbox
+  keeps out what only that person may open. The installed service has no such
+  limit.
 - **A signature authenticates content, not the decision to run it.** A
   signature proves the key holder approved that exact script, mode, parameters
   and variable names. It does not stop whoever controls the server from asking a

@@ -270,7 +270,7 @@ const sandboxDirRights = "0x1301ff"
 // remaining blocked from modifying Medium/High/System objects anywhere else.
 func lockWindowsSandboxDir(dir, currentUserSID, jobSID string) error {
 	var aces strings.Builder
-	aces.WriteString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;RC;;;OW)") // OW: as in ownerKeepsNoRights
+	aces.WriteString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
 	if !strings.EqualFold(currentUserSID, "S-1-5-18") && !strings.EqualFold(currentUserSID, "S-1-5-32-544") {
 		aces.WriteString("(A;OICI;FA;;;")
 		aces.WriteString(currentUserSID)
@@ -313,7 +313,9 @@ func lockWindowsSandboxDir(dir, currentUserSID, jobSID string) error {
 //     system-directory writes whoever the agent runs as;
 //   - is Low Integrity (S-1-16-4096) for OS-wide No-Write-Up enforcement;
 //   - has a TokenDefaultDacl that lets the child open what it creates, its own
-//     process included, and another sandboxed run not.
+//     process included, and another sandboxed run not;
+//   - makes the per-job SID the owner of what the run creates, when the agent is
+//     SYSTEM (ownWhatTheRunCreates).
 func createWindowsSandboxToken(jobSID *windows.SID) (windows.Token, string, error) {
 	tu, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
@@ -401,7 +403,8 @@ func sandboxBaseToken(jobSID *windows.SID) (windows.Token, error) {
 // SIDs and with its restricting SIDs, and both must pass. The per-job SID is a
 // restricting SID of the run as well (restrictSandboxToken), so it passes both:
 // what is opened to it is open to the run, and nothing has to be opened to Local
-// Service, which other services use.
+// Service, which other services use. It may also own things
+// (ownWhatTheRunCreates).
 //
 // RESTRICTED is a restricting SID only. Other programs' sandboxes open their own
 // processes to it, so as a group it would open those to a run.
@@ -421,7 +424,7 @@ func localServiceToken(jobSID *windows.SID) (windows.Token, error) {
 	}{count: 3, groups: [3]windows.SIDAndAttributes{
 		{Sid: logonSID, Attributes: enabled | windows.SE_GROUP_LOGON_ID},
 		{Sid: local, Attributes: enabled},
-		{Sid: jobSID, Attributes: enabled},
+		{Sid: jobSID, Attributes: enabled | windows.SE_GROUP_OWNER},
 	}}
 	if err := procLogonUserExExW.Find(); err != nil {
 		return 0, err
@@ -546,11 +549,26 @@ func checkSandboxIdentity(token windows.Token, jobSID *windows.SID) error {
 	return fmt.Errorf("the run's own SID is missing: %w", errSandboxIdentityUnexpected)
 }
 
-// ownerKeepsNoRights takes from the owner of an object the rights Windows gives
-// it whatever the DACL says, to read and to change the permissions. What a run
-// of the installed agent creates belongs to Local Service, which other services
-// use; the run itself has full control through its own SID.
-const ownerKeepsNoRights = "(A;;RC;;;OW)"
+// ownWhatTheRunCreates makes the per-job SID the owner of everything a run
+// creates, in place of the token's user.
+//
+// Windows lets the owner of an object read and change its permissions whatever
+// they say. The user is Local Service, which other services run as, so they could
+// open a run's files to themselves. An entry for OWNER RIGHTS would take that
+// away, but where a folder passes one on, Windows refuses to create anything that
+// comes with permissions of its own. Python does that for every temporary folder,
+// with permissions that name the owner, and only a restricting SID can be an
+// owner that gets in.
+func ownWhatTheRunCreates(token windows.Token, jobSID *windows.SID) error {
+	owner := struct{ Owner *windows.SID }{Owner: jobSID} // TOKEN_OWNER
+	err := windows.SetTokenInformation(token, windows.TokenOwner,
+		(*byte)(unsafe.Pointer(&owner)), uint32(unsafe.Sizeof(owner)))
+	runtime.KeepAlive(jobSID)
+	if err != nil {
+		return fmt.Errorf("SetTokenInformation(TokenOwner): %w", err)
+	}
+	return nil
+}
 
 // restrictSandboxToken derives the sandbox token from cur. agentSID is the
 // agent's own account.
@@ -583,12 +601,19 @@ func restrictSandboxToken(cur windows.Token, agentSID string, jobSID *windows.SI
 		}
 		restrict = append(restrict, windows.SIDAndAttributes{Sid: sid})
 	}
-	if groups, err := cur.GetTokenGroups(); err == nil {
-		for _, g := range groups.AllGroups() {
-			if g.Attributes&windows.SE_GROUP_LOGON_ID != 0 && g.Sid != nil {
-				restrict = append(restrict, windows.SIDAndAttributes{Sid: g.Sid})
-			}
+	groups, err := cur.GetTokenGroups()
+	if err != nil {
+		return 0, fmt.Errorf("GetTokenGroups: %w", err)
+	}
+	jobSIDIsGroup := false
+	for _, g := range groups.AllGroups() {
+		if g.Sid == nil {
+			continue
 		}
+		if g.Attributes&windows.SE_GROUP_LOGON_ID != 0 {
+			restrict = append(restrict, windows.SIDAndAttributes{Sid: g.Sid})
+		}
+		jobSIDIsGroup = jobSIDIsGroup || g.Sid.Equals(jobSID)
 	}
 	restrict = append(restrict, windows.SIDAndAttributes{Sid: jobSID})
 
@@ -633,11 +658,21 @@ func restrictSandboxToken(cur windows.Token, agentSID string, jobSID *windows.SI
 	}
 	runtime.KeepAlive(lowSID)
 
+	// Only a group of the token can be an owner. The token of an agent somebody
+	// runs by hand cannot be given one, and what its runs create stays that
+	// person's.
+	if jobSIDIsGroup {
+		if err := ownWhatTheRunCreates(restricted, jobSID); err != nil {
+			restricted.Close()
+			return 0, err
+		}
+	}
+
 	// What the run creates (its process, its threads, their tokens) is opened
 	// to the per-job SID, not to one that every sandboxed run carries: one run
 	// could then open another's process.
 	var daclText strings.Builder
-	daclText.WriteString("D:(A;;GA;;;SY)(A;;GA;;;BA)" + ownerKeepsNoRights)
+	daclText.WriteString("D:(A;;GA;;;SY)(A;;GA;;;BA)")
 	if !strings.EqualFold(agentSID, "S-1-5-18") && !strings.EqualFold(agentSID, "S-1-5-32-544") {
 		daclText.WriteString("(A;;GA;;;")
 		daclText.WriteString(agentSID)

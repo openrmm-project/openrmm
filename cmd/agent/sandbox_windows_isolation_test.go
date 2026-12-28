@@ -232,6 +232,56 @@ Write-Output ("FILE=" + (Get-Content -LiteralPath (Join-Path $folder 'file')))`,
 	}
 }
 
+// privateFolder is what Python passes for a temporary folder (os.mkdir with mode
+// 0o700): closed to everyone but SYSTEM, Administrators and the owner.
+const privateFolder = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)"
+
+// A run may create a folder for its owner alone, and is that owner. Windows
+// refuses such a folder below one that limits what an owner may do.
+func TestSandboxedWindowsRunMayCreateAPrivateFolder(t *testing.T) {
+	if !runningAsLocalSystem() {
+		t.Skip("needs the agent running as LocalSystem, as installed")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	t.Run("powershell", func(t *testing.T) {
+		code, stdout, stderr := runScriptSpec(ctx, scriptSpec{
+			Shell: "powershell",
+			Mode:  protocol.ExecSandboxed,
+			Script: `$private = New-Object System.Security.AccessControl.DirectorySecurity
+$private.SetSecurityDescriptorSddlForm('` + privateFolder + `')
+$folder = Join-Path $env:TEMP 'private'
+$null = [System.IO.Directory]::CreateDirectory($folder, $private)
+Set-Content -LiteralPath (Join-Path $folder 'file') -Value 'kept' -ErrorAction Stop
+Write-Output ("LISTED=" + @(Get-ChildItem -LiteralPath $folder -ErrorAction Stop).Count)
+Write-Output ("FILE=" + (Get-Content -LiteralPath (Join-Path $folder 'file')))`,
+		})
+		if code != 0 || !strings.Contains(stdout, "LISTED=1") || !strings.Contains(stdout, "FILE=kept") {
+			t.Errorf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+		}
+	})
+	t.Run("python", func(t *testing.T) {
+		run := func(script string) (int, string, string) {
+			return runScriptSpec(ctx, scriptSpec{Shell: "python", Mode: protocol.ExecSandboxed, Script: script})
+		}
+		if code, stdout, stderr := run("import sys\nprint('VERSION', sys.version)"); code != 0 {
+			t.Skipf("no Python that starts in the sandbox: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+		} else {
+			t.Log(stdout)
+		}
+		code, stdout, stderr := run(`import os, tempfile
+with tempfile.TemporaryDirectory() as folder:
+    with open(os.path.join(folder, 'file'), 'w') as f:
+        f.write('kept')
+    print('LISTED=%d' % len(os.listdir(folder)))
+    print('FILE=' + open(os.path.join(folder, 'file')).read())
+print('LEFT=%s' % os.path.exists(folder))`)
+		if code != 0 || !strings.Contains(stdout, "LISTED=1") || !strings.Contains(stdout, "FILE=kept") || !strings.Contains(stdout, "LEFT=False") {
+			t.Errorf("code=%d stdout=%q stderr=%q", code, stdout, stderr)
+		}
+	})
+}
+
 // A sandboxed run on Windows keeps the network, whoever the agent runs as. The
 // elevated run is the control.
 func TestSandboxedWindowsRunReachesTheNetwork(t *testing.T) {

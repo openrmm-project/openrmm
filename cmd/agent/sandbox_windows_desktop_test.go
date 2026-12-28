@@ -267,8 +267,8 @@ try { Write-Output ('NEW_CONSOLE=' + (Start-Process cmd.exe -ArgumentList '/c ex
 exit 0`
 
 // Where a script finds itself: an elevated one on the agent's station, a
-// sandboxed one of the service on its own. Whether a program that opens a console
-// of its own starts there (NEW_CONSOLE=7) is for the record.
+// sandboxed one of the service on its own. In both a program that opens a console
+// of its own starts (NEW_CONSOLE=7).
 func TestSandboxedWindowsRunIsOnItsOwnStation(t *testing.T) {
 	stations := map[string]string{}
 	for _, mode := range []string{protocol.ExecElevated, protocol.ExecSandboxed} {
@@ -280,6 +280,9 @@ func TestSandboxedWindowsRunIsOnItsOwnStation(t *testing.T) {
 			if v, ok := strings.CutPrefix(strings.TrimSpace(line), "STATION="); ok {
 				stations[mode] = v
 			}
+		}
+		if (mode == protocol.ExecElevated || runningAsLocalSystem()) && !strings.Contains(stdout, "NEW_CONSOLE=7") {
+			t.Errorf("a program with a console of its own did not run in the %s script: stdout=%q", mode, stdout)
 		}
 		if code != 0 || stations[mode] == "" || stations[mode] == "?" {
 			t.Fatalf("the %s script did not name its station: code=%d stdout=%q stderr=%q", mode, code, stdout, stderr)

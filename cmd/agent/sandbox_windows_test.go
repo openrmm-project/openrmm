@@ -4,32 +4,33 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 
 	"github.com/p1ngu/rmm/internal/protocol"
 )
 
-func TestSandboxedWindowsLowIntegrityTempAndOrphanKill(t *testing.T) {
+func TestSandboxedWindowsEnvironmentAndTemporaryFolder(t *testing.T) {
 	t.Setenv("RMM_ENROLL_TOKEN", "canary-win-enroll-999")
 	t.Setenv("RMM_AGENT_TOKEN", "canary-win-agent-999")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	// Verify Low Integrity token (S-1-16-4096), sanitized RMM_* env, writable
-	// isolated TEMP directory, and that TEMP is wiped after exit.
+	// Verify sanitized RMM_* env, writable isolated TEMP directory, and that TEMP
+	// is wiped after exit. For the Low Integrity token, see
+	// TestSandboxedWindowsRunIsLowIntegrity.
 	ps := `
 $ErrorActionPreference = 'Stop'
-$groups = (& whoami /groups) -join "` + "`n" + `"
-$low = $groups -match 'S-1-16-4096'
-Write-Output ("LOW=" + $low)
 Write-Output ("TEMP=" + $env:TEMP)
 Write-Output ("ENROLL=" + $(if ($env:RMM_ENROLL_TOKEN) { $env:RMM_ENROLL_TOKEN } else { 'unset' }))
 Write-Output ("PARAM=" + $(if ($env:OPENRMM_PARAM_TAG) { $env:OPENRMM_PARAM_TAG } else { 'unset' }))
@@ -52,9 +53,6 @@ Write-Output ("WRITE_OK=" + (Test-Path (Join-Path $env:TEMP 'work.txt')))
 			vals[k] = v
 		}
 	}
-	if vals["LOW"] != "True" {
-		t.Errorf("expected Low Integrity S-1-16-4096, got stdout=%q", stdout)
-	}
 	if vals["ENROLL"] != "unset" {
 		t.Errorf("RMM_ENROLL_TOKEN leaked into sandboxed env: %+v", vals)
 	}
@@ -67,6 +65,82 @@ Write-Output ("WRITE_OK=" + (Test-Path (Join-Path $env:TEMP 'work.txt')))
 	if tmpDir := vals["TEMP"]; tmpDir != "" {
 		if _, err := os.Stat(tmpDir); !os.IsNotExist(err) {
 			t.Errorf("isolated Windows job temp dir %q still exists after exit", tmpDir)
+		}
+	}
+}
+
+// integrityOf returns the SID of a token's integrity level.
+func integrityOf(t *testing.T, token windows.Token) string {
+	t.Helper()
+	var n uint32
+	_ = windows.GetTokenInformation(token, windows.TokenIntegrityLevel, nil, 0, &n)
+	if n == 0 {
+		t.Fatal("the integrity level of the token cannot be read")
+	}
+	buf := make([]uint64, n/8+1) // aligned for the pointer it starts with
+	if err := windows.GetTokenInformation(token, windows.TokenIntegrityLevel, (*byte)(unsafe.Pointer(&buf[0])), n, &n); err != nil {
+		t.Fatal(err)
+	}
+	level := (*windows.Tokenmandatorylabel)(unsafe.Pointer(&buf[0])).Label.Sid.String()
+	runtime.KeepAlive(buf)
+	return level
+}
+
+// A run is Low Integrity: it writes nowhere that is not Low too, whatever the
+// permissions say. The controls are an elevated script, and a folder that differs
+// in its level alone.
+func TestSandboxedWindowsRunIsLowIntegrity(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if level := integrityOf(t, tokenOfHeldRun(t, ctx)); level != lowIntegritySIDText {
+		t.Errorf("the integrity level of a run is %s, want %s", level, lowIntegritySIDText)
+	}
+
+	base, err := windowsSandboxBase(testUserSID(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.MkdirTemp(base, "openrmm-test-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	setTestSecurity(t, root, "D:P(A;OICI;FA;;;WD)")
+	usual, low := filepath.Join(root, "usual"), filepath.Join(root, "low")
+	for _, dir := range []string{usual, low} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	label, err := windows.SecurityDescriptorFromString("S:(ML;OICI;NW;;;LW)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sacl, _, err := label.SACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(low, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION, nil, nil, nil, sacl); err != nil {
+		t.Fatal(err)
+	}
+	runtime.KeepAlive(label)
+
+	for _, mode := range []string{protocol.ExecElevated, protocol.ExecSandboxed} {
+		code, stdout, stderr := runScriptSpec(ctx, scriptSpec{
+			Shell: "powershell",
+			Mode:  mode,
+			Script: fmt.Sprintf(`foreach ($dir in '%s', '%s') {
+  $name = Split-Path -Leaf $dir
+  try { [System.IO.File]::WriteAllText((Join-Path $dir '%s.txt'), 'x'); Write-Output ($name + '=done') } catch { Write-Output ($name + '=' + $_.Exception.InnerException.GetType().Name) }
+}
+exit 0`, usual, low, mode),
+		})
+		want := "usual=done"
+		if mode == protocol.ExecSandboxed {
+			want = "usual=UnauthorizedAccessException"
+		}
+		if code != 0 || !strings.Contains(stdout, want) || !strings.Contains(stdout, "low=done") {
+			t.Errorf("%s: want %s and low=done: code=%d stdout=%q stderr=%q", mode, want, code, stdout, stderr)
 		}
 	}
 }

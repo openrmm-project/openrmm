@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unsafe"
@@ -116,6 +117,54 @@ func TestSandboxedWindowsRunIsNotTheAgentsIdentity(t *testing.T) {
 	}
 }
 
+// The account a script sees for itself. What whoami prints about the groups, and
+// which of them have a name, is for the record.
+func TestSandboxedWindowsRunSaysWhoItIs(t *testing.T) {
+	if !runningAsLocalSystem() {
+		t.Skip("needs the agent running as LocalSystem, as installed")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	code, stdout, stderr := runScriptSpec(ctx, scriptSpec{
+		Shell: "powershell",
+		Mode:  protocol.ExecSandboxed,
+		Script: `Write-Output ("WHO=" + (& whoami.exe))
+foreach ($what in '/user', '/groups', '/logonid', '/priv') {
+  $said = (& whoami.exe $what 2>&1 | Out-String).Trim()
+  Write-Output ("whoami " + $what + ": exit " + $LASTEXITCODE + "` + "`n" + `" + $said)
+}
+foreach ($g in [System.Security.Principal.WindowsIdentity]::GetCurrent().Groups) {
+  try { $name = $g.Translate([System.Security.Principal.NTAccount]).Value } catch { $name = $_.Exception.InnerException.GetType().Name + ": " + $_.Exception.InnerException.Message }
+  Write-Output ("group " + $g.Value + ": " + $name)
+}
+exit 0`,
+	})
+	t.Logf("code=%d stderr=%q\n%s", code, stderr, stdout)
+	if code != 0 || !strings.Contains(strings.ToLower(stdout), `who=nt authority\local service`) {
+		t.Errorf("whoami does not print Local Service: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+
+	// The same question to the tokens the run's is made from.
+	jobSID, err := newJobSandboxSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, signIn := range map[string]func(*windows.SID) (windows.Token, error){
+		"signed in":   localServiceToken,
+		"own session": sandboxBaseToken,
+	} {
+		token, err := signIn(jobSID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(ctx, "whoami.exe", "/groups")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Token: syscall.Token(token), CreationFlags: windows.CREATE_NO_WINDOW}
+		out, err := cmd.CombinedOutput()
+		t.Logf("whoami /groups, token %q: %v\n%s", name, err, out)
+		token.Close()
+	}
+}
+
 // The base of a sandbox token is checked after Windows hands it over: one that
 // is somebody else, or that lacks the run's own SID, runs nothing.
 func TestSandboxRefusesABaseTokenThatIsNotWhatItAskedFor(t *testing.T) {
@@ -174,8 +223,8 @@ func asToken(t *testing.T, token windows.Token, do func()) {
 	do()
 }
 
-// Other services run as Local Service too. Being the same user as a run, and so
-// the owner of what it creates, gives them nothing of it.
+// Other services run as Local Service too. Being the same user as a run gives
+// them nothing of it: what a run creates belongs to its own SID.
 func TestLocalServiceCannotReachASandboxedRun(t *testing.T) {
 	if !runningAsLocalSystem() {
 		t.Skip("needs the agent running as LocalSystem, as installed")
@@ -225,8 +274,8 @@ func TestLocalServiceCannotReachASandboxedRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if owner, _, err := owned.Owner(); err != nil || !owner.IsWellKnown(windows.WinLocalServiceSid) {
-		t.Fatalf("control: the file of the run belongs to %v (%v), want Local Service", owner, err)
+	if owner, _, err := owned.Owner(); err != nil || !owner.Equals(jobSID) {
+		t.Errorf("the file of the run belongs to %v (%v), want the run's own SID %s", owner, err, jobSID)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)

@@ -1,10 +1,12 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -174,8 +176,12 @@ func (s *Store) UpsertPatchReport(ctx context.Context, agentID string, rep *prot
 	}
 	authoritative := mode == protocol.PatchScanRefreshed || mode == protocol.PatchScanNative
 
-	seen := make([]string, 0, len(rep.Patches))
-	for _, p := range rep.Patches {
+	classified, err := classifyReport(ctx, tx, rep)
+	if err != nil {
+		return err
+	}
+	seen := make([]string, 0, len(classified))
+	for _, p := range classified {
 		if rep.OS == "darwin" {
 			// Agents without the parser fix send softwareupdate's whole detail line as
 			// the title ("Title: macOS 27.2.1, Version: 27.2.1, Size: ...").
@@ -186,25 +192,20 @@ func (s *Store) UpsertPatchReport(ctx context.Context, agentID string, rep *prot
 				}
 			}
 		}
-		class := normalizeClass(p.Classification)
-		if class == models.PatchClassUpgrade && rep.OS != "windows" {
-			class = models.PatchClassOther // only Windows has feature updates
-		}
 		var patchID string
 		err := tx.QueryRow(ctx, `
 			INSERT INTO patches (id, os, identifier, title, classification, kb, cves, reboot_required, first_seen, last_seen)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now(), now())
-			ON CONFLICT (os, identifier) DO UPDATE SET
+			ON CONFLICT (os, identifier, (classification = 'upgrade')) DO UPDATE SET
 			    title=CASE WHEN $9 OR patches.title='' OR (patches.os='darwin' AND patches.title LIKE 'Title: %') THEN EXCLUDED.title ELSE patches.title END,
                 classification=CASE WHEN NOT $9 AND patches.classification IN ('security','critical') THEN patches.classification
-                                    WHEN patches.classification='upgrade' AND EXCLUDED.classification='other' AND NOT $10 THEN 'upgrade'
                                     ELSE EXCLUDED.classification END,
                 kb=CASE WHEN $9 OR patches.kb='' THEN EXCLUDED.kb ELSE patches.kb END,
                 cves=CASE WHEN $9 OR cardinality(patches.cves)=0 THEN EXCLUDED.cves ELSE patches.cves END,
                 reboot_required=CASE WHEN $9 THEN EXCLUDED.reboot_required ELSE patches.reboot_required OR EXCLUDED.reboot_required END,
                 last_seen=now()
 			RETURNING id`,
-			newID(), rep.OS, p.Identifier, p.Title, class, p.KB, emptyToArr(p.CVEs), p.RebootRequired, authoritative, rep.ClassifiesUpgrades).Scan(&patchID)
+			newID(), rep.OS, p.Identifier, p.Title, p.Classification, p.KB, emptyToArr(p.CVEs), p.RebootRequired, authoritative).Scan(&patchID)
 		if err != nil {
 			return err
 		}
@@ -256,6 +257,70 @@ func (s *Store) UpsertPatchReport(ctx context.Context, agentID string, rep *prot
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// featureUpdateTitle matches the titles Microsoft gives Windows feature updates
+// ("Windows 11, version 26H2"). A monthly update names a version too, but its
+// title starts with the month. Migration 058 uses the same pattern.
+var featureUpdateTitle = regexp.MustCompile(`(?i)^(feature update to windows |windows 1[01], version [0-9]{2}h[12])`)
+
+// classifyReport returns a report's patches with the classification each is
+// stored under, in the order the rows are written. A Windows feature update has
+// a catalog row of its own, because Microsoft can give it the KB of a monthly
+// update, so its classification decides which row a report writes. An agent that
+// does not tell feature updates apart reports them as "other": those are known
+// by their title, or by having the title of a feature update other agents
+// reported with the same KB (a title is in the device's language).
+func classifyReport(ctx context.Context, tx pgx.Tx, rep *protocol.PatchReportMsg) ([]protocol.PatchItem, error) {
+	out := slices.Clone(rep.Patches)
+	known := map[string]bool{}
+	if rep.OS == "windows" && !rep.ClassifiesUpgrades {
+		ids := make([]string, len(out))
+		for i := range out {
+			ids[i] = out[i].Identifier
+		}
+		rows, err := tx.Query(ctx, `SELECT identifier, title FROM patches
+			WHERE os='windows' AND classification='`+models.PatchClassUpgrade+`' AND title<>'' AND identifier=ANY($1)`, ids)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, title string
+			if err := rows.Scan(&id, &title); err != nil {
+				return nil, err
+			}
+			known[id+"\x00"+title] = true
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	for i := range out {
+		p := &out[i]
+		p.Classification = normalizeClass(p.Classification)
+		switch {
+		case p.Classification == models.PatchClassUpgrade && rep.OS != "windows":
+			p.Classification = models.PatchClassOther // only Windows has feature updates
+		case p.Classification == models.PatchClassOther && rep.OS == "windows" && !rep.ClassifiesUpgrades &&
+			(featureUpdateTitle.MatchString(p.Title) || known[p.Identifier+"\x00"+p.Title]):
+			p.Classification = models.PatchClassUpgrade
+		}
+	}
+	// Both rows of one KB are taken in the same order by every report too.
+	slices.SortStableFunc(out, func(a, b protocol.PatchItem) int {
+		if c := cmp.Compare(a.Identifier, b.Identifier); c != 0 {
+			return c
+		}
+		upgrade := func(p protocol.PatchItem) int {
+			if p.Classification == models.PatchClassUpgrade {
+				return 1
+			}
+			return 0
+		}
+		return upgrade(a) - upgrade(b)
+	})
+	return out, nil
 }
 
 func normalizeClass(c string) string {
@@ -835,6 +900,11 @@ func (s *Store) ApprovedIdentifiers(ctx context.Context, agentID string) ([]stri
 // feature updates come in a request of their own, and only those a person
 // approved: one approved automatically stays where it is, and so does a patch
 // declined for the device. Never send a request with an empty list.
+//
+// identifiers (nil = everything approved) may hold catalog ids too, which name
+// one patch exactly. An identifier never means a feature update while the device
+// still needs an ordinary update with the same one, so naming a KB to fix a
+// vulnerability does not start a new Windows version.
 func (s *Store) ClaimApprovedPatches(ctx context.Context, agentID string, identifiers []string) (patches, featureUpdates protocol.PatchInstallMsg, err error) {
 	patches.RequestID = newID()
 	featureUpdates.RequestID, featureUpdates.FeatureUpdates = newID(), true
@@ -843,7 +913,11 @@ func (s *Store) ClaimApprovedPatches(ctx context.Context, agentID string, identi
 			install_request_id=CASE WHEN p.classification='`+models.PatchClassUpgrade+`' THEN $4 ELSE $3 END
 		FROM patches p WHERE p.id=ap.patch_id AND ap.agent_id=$1 AND ap.status='approved'
 		AND EXISTS (SELECT 1 FROM agents WHERE id=$1 AND revoked_at IS NULL)
-		AND ($2::text[] IS NULL OR p.identifier = ANY($2))
+		AND ($2::text[] IS NULL OR p.id::text = ANY($2) OR (p.identifier = ANY($2)
+			AND NOT (p.classification='`+models.PatchClassUpgrade+`' AND EXISTS (
+				SELECT 1 FROM agent_patches o JOIN patches op ON op.id=o.patch_id
+				WHERE o.agent_id=ap.agent_id AND o.status<>'installed' AND op.os=p.os AND op.identifier=p.identifier
+				  AND op.classification<>'`+models.PatchClassUpgrade+`'))))
 		AND `+installableSQL+`
 		RETURNING ap.agent_id, p.identifier, ap.install_request_id
 	), registered AS (

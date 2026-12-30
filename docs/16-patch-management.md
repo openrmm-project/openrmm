@@ -9,7 +9,8 @@
    operator requests one with `POST /api/devices/{id}/patches/scan`.
 2. The agent shells out to the native OS update mechanism and sends a
    `patch_report` of currently missing updates.
-3. The server upserts the global `(os, identifier)` catalog and per-device state.
+3. The server upserts the global catalog (one row per `(os, identifier)`, and
+   one more for a Windows feature update) and per-device state.
 4. An operator creates an approval/decline decision at global, client, site,
    department or device scope, or a policy auto-approves matching classifications after the
    configured age. A device that reports the patch later, or reports it again
@@ -211,11 +212,20 @@ has a classification of its own, `upgrade`:
   feature update a policy approved while it was still `other` goes back to
   pending at the scheduler's next pass (`ResetAutomaticFeatureUpdateApprovals`),
   so the maintenance window no longer waits on it.
-- Once one agent reports an update as `upgrade`, the catalog keeps that
-  classification against an older agent's `other`, which is what it sends for
-  a feature update. Any other report still replaces it, including `other`
-  from an agent that tells feature updates apart (`classifies_upgrades` in its
-  report).
+- Microsoft can publish a feature update and a monthly update under one KB
+  (KB5143579 was both in December 2026). The catalog keeps a row for each
+  (migration 058), so each has its own approval, installs and failures.
+- An agent from before the classification sends `other` for a feature update.
+  The server goes by the title instead: "Feature update to Windows ...",
+  "Windows 11, version ...", or the title of a feature update already in the
+  catalog under that KB. An agent that tells feature updates apart
+  (`classifies_upgrades` in its report) is believed as it is.
+- An install request that names a KB means the ordinary update for as long as
+  the device still needs it. A catalog id names one row exactly.
+- The agent matches updates by KB, so a request for a feature update also
+  installs the ordinary update with the same KB if Windows still offers it, even
+  one that is declined, and a failure of either is recorded on the feature
+  update. Changing that needs a new agent.
 - The agent checks the category again before installing. It refuses a feature
   update in a request that is not marked `feature_updates`, so a stale
   classification in the catalog does not start one. The refusal is reported as
@@ -239,7 +249,8 @@ has a classification of its own, `upgrade`:
 
 ## Data model
 
-- `patches`: catalog deduplicated by `(os, identifier)`, with title,
+- `patches`: catalog deduplicated by `(os, identifier)`, with a separate row for
+  a Windows feature update, holding the title,
   classification (`security`, `critical`, `important`, `moderate`,
   `optional`, `other`, or `upgrade` for a Windows feature update), KB, CVEs,
   reboot flag and first/last seen.

@@ -30,13 +30,37 @@ func (f patchApprovalFixture) reportWindowsAs(t *testing.T, agentID string, clas
 	}
 }
 
-func (f patchApprovalFixture) classification(t *testing.T, identifier string) string {
+// classes are the classifications of the catalog rows an update's identifier
+// has, in alphabetical order.
+func (f patchApprovalFixture) classes(t *testing.T, identifier string) string {
 	t.Helper()
-	var class string
-	if err := f.st.pool.QueryRow(f.ctx, `SELECT classification FROM patches WHERE os='windows' AND identifier=$1`, identifier).Scan(&class); err != nil {
+	var classes string
+	if err := f.st.pool.QueryRow(f.ctx, `SELECT COALESCE(string_agg(classification, ' ' ORDER BY classification), '')
+		FROM patches WHERE os='windows' AND identifier=$1`, identifier).Scan(&classes); err != nil {
 		t.Fatal(err)
 	}
-	return class
+	return classes
+}
+
+// offered are the classifications of the updates a device has with an identifier.
+func (f patchApprovalFixture) offered(t *testing.T, agentID, identifier string) string {
+	t.Helper()
+	var classes string
+	if err := f.st.pool.QueryRow(f.ctx, `SELECT COALESCE(string_agg(p.classification || ':' || ap.status, ' ' ORDER BY p.classification), '')
+		FROM agent_patches ap JOIN patches p ON p.id=ap.patch_id WHERE ap.agent_id=$1 AND p.identifier=$2`, agentID, identifier).Scan(&classes); err != nil {
+		t.Fatal(err)
+	}
+	return classes
+}
+
+func (f patchApprovalFixture) rowID(t *testing.T, identifier string, featureUpdate bool) string {
+	t.Helper()
+	var id string
+	if err := f.st.pool.QueryRow(f.ctx, `SELECT id FROM patches WHERE identifier=$1 AND (classification='upgrade')=$2`,
+		identifier, featureUpdate).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 // A Windows feature update installs only once a person approves it: a policy
@@ -120,8 +144,13 @@ func TestFeatureUpdateApprovalCountsAnAutomaticallyApprovedDeviceIntegration(t *
 	older, current := f.agent(t, "older", f.siteA), f.agent(t, "current", f.siteA)
 	item := protocol.PatchItem{Identifier: "KB5050002", Title: "Windows 11, version 25H2", Classification: protocol.PatchOther}
 	f.reportWindowsAs(t, older, false, item)
-	if n, err := f.st.AutoApproveForAgent(f.ctx, older, &models.PatchPolicy{AutoApprove: []string{models.PatchClassOther}}); err != nil || n != 1 {
-		t.Fatalf("auto-approve = %d, %v; want 1", n, err)
+	// An older agent's feature update is known by its title: no policy approves it.
+	if n, err := f.st.AutoApproveForAgent(f.ctx, older, &models.PatchPolicy{AutoApprove: []string{models.PatchClassOther}}); err != nil || n != 0 {
+		t.Fatalf("auto-approve = %d, %v; want 0", n, err)
+	}
+	// One a policy approved before the server knew that.
+	if _, err := f.st.pool.Exec(f.ctx, `UPDATE agent_patches SET status='approved' WHERE agent_id=$1`, older); err != nil {
+		t.Fatal(err)
 	}
 	item.Classification = protocol.PatchUpgrade
 	f.reportWindows(t, current, item)
@@ -146,37 +175,45 @@ func TestFeatureUpdateApprovalCountsAnAutomaticallyApprovedDeviceIntegration(t *
 	listed(models.PatchStatusApproved)
 }
 
-// Once an agent reports an update as a feature update, an older agent, which
-// reports every feature update as "other", does not change the catalog back.
-// Any other report still replaces it, so a wrong classification does not last.
-func TestFeatureUpdateClassificationSticksIntegration(t *testing.T) {
+// A feature update has a catalog row of its own, whichever agent reports it. An
+// older agent reports it as "other": its title says what it is, or the title of
+// a feature update another agent reported with the same KB does.
+func TestFeatureUpdateRowsIntegration(t *testing.T) {
 	f := newPatchApprovalFixture(t)
 	current := f.agent(t, "current", f.siteA)
 	older := f.agent(t, "older", f.siteA)
-	item := func(id, class string) protocol.PatchItem {
-		return protocol.PatchItem{Identifier: id, Title: id, Classification: class}
+	item := func(id, title, class string) protocol.PatchItem {
+		return protocol.PatchItem{Identifier: id, Title: title, KB: id, Classification: class}
+	}
+	want := func(what, got, want string) {
+		t.Helper()
+		if got != want {
+			t.Fatalf("%s: %q, want %q", what, got, want)
+		}
 	}
 
-	f.reportWindows(t, current, item("KB5050002", protocol.PatchUpgrade))
-	f.reportWindowsAs(t, older, false, item("KB5050002", protocol.PatchOther))
-	if got := f.classification(t, "KB5050002"); got != models.PatchClassUpgrade {
-		t.Fatalf("after an older agent's report: %q, want upgrade", got)
-	}
+	f.reportWindowsAs(t, older, false, item("KB5050001", "Feature update to Windows 11, version 25H2", protocol.PatchOther))
+	want("an older agent's feature update, by its title", f.classes(t, "KB5050001"), "upgrade")
 
-	f.reportWindowsAs(t, older, false, item("KB5050003", protocol.PatchOther))
-	f.reportWindows(t, current, item("KB5050003", protocol.PatchUpgrade))
-	if got := f.classification(t, "KB5050003"); got != models.PatchClassUpgrade {
-		t.Fatalf("a row an older agent created: %q, want upgrade", got)
-	}
+	// The title in another language is not recognised until a current agent
+	// reports it too; the older device's next scan then moves it.
+	localized := item("KB5050002", "Windows 11, Version 25H2 (Funktionsupdate) de", protocol.PatchOther)
+	localized.Title = "Funktionsupdate fuer Windows 11"
+	f.reportWindowsAs(t, older, false, localized)
+	want("an unknown title", f.classes(t, "KB5050002"), "other")
+	localized.Classification = protocol.PatchUpgrade
+	f.reportWindows(t, current, localized)
+	want("a current agent's report", f.classes(t, "KB5050002"), "other upgrade")
+	localized.Classification = protocol.PatchOther
+	f.reportWindowsAs(t, older, false, localized)
+	want("the older device after its next scan", f.offered(t, older, "KB5050002"), "upgrade:missing")
 
-	f.reportWindows(t, current, item("KB5050004", protocol.PatchUpgrade))
-	f.reportWindowsAs(t, older, false, item("KB5050004", protocol.PatchSecurity))
-	if got := f.classification(t, "KB5050004"); got != models.PatchClassSecurity {
-		t.Fatalf("a security report after an upgrade one: %q, want security", got)
-	}
+	// A monthly update that names a version is not a feature update.
+	f.reportWindowsAs(t, older, false, item("KB5050003", "2026-12 Cumulative Update for Windows 11, version 26H2 for x64-based Systems", protocol.PatchOther))
+	want("a monthly update", f.classes(t, "KB5050003"), "other")
 
 	// Only Windows has feature updates.
-	if err := f.st.UpsertPatchReport(f.ctx, older, &protocol.PatchReportMsg{OS: "linux", Patches: []protocol.PatchItem{item("openssl", protocol.PatchUpgrade)}}); err != nil {
+	if err := f.st.UpsertPatchReport(f.ctx, older, &protocol.PatchReportMsg{OS: "linux", Patches: []protocol.PatchItem{item("openssl", "openssl", protocol.PatchUpgrade)}}); err != nil {
 		t.Fatal(err)
 	}
 	var class string
@@ -184,11 +221,72 @@ func TestFeatureUpdateClassificationSticksIntegration(t *testing.T) {
 		t.Fatalf("a Linux package reported as a feature update: %q, %v; want other", class, err)
 	}
 
-	// An agent that tells them apart and still says "other" is right.
-	f.reportWindows(t, older, item("KB2267602", protocol.PatchUpgrade))
-	f.reportWindows(t, current, item("KB2267602", protocol.PatchOther))
-	if got := f.classification(t, "KB2267602"); got != models.PatchClassOther {
-		t.Fatalf("a wrong upgrade report was not corrected: %q, want other", got)
+	// An agent that tells them apart and still says "other" is right, and the
+	// device no longer has the wrong one.
+	f.reportWindows(t, current, item("KB2267602", "Security Intelligence Update", protocol.PatchUpgrade))
+	f.reportWindows(t, current, item("KB2267602", "Security Intelligence Update", protocol.PatchOther))
+	want("a wrong upgrade report", f.offered(t, current, "KB2267602"), "other:missing")
+}
+
+// KB5143579 was both the December 2026 security update and Windows 11, version
+// 26H2. A decision on one is not a decision on the other, and each is installed
+// in a request of its own.
+func TestFeatureUpdateSharingAKBIntegration(t *testing.T) {
+	f := newPatchApprovalFixture(t)
+	a1, a2 := f.agent(t, "w1", f.siteA), f.agent(t, "w2", f.siteA)
+	security := protocol.PatchItem{Identifier: "KB5143579", KB: "KB5143579", Title: "2026-12 Security Update (KB5143579)", Classification: protocol.PatchSecurity}
+	feature := protocol.PatchItem{Identifier: "KB5143579", KB: "KB5143579", Title: "Windows 11, version 26H2", Classification: protocol.PatchUpgrade}
+	f.reportWindows(t, a1, feature, security)
+	olderFeature := feature
+	olderFeature.Classification = protocol.PatchOther
+	f.reportWindowsAs(t, a2, false, security, olderFeature)
+	for _, a := range []string{a1, a2} {
+		if got := f.offered(t, a, "KB5143579"); got != "security:missing upgrade:missing" {
+			t.Fatalf("offered = %q", got)
+		}
+	}
+
+	// A policy approves the security update only, and only that is sent.
+	if n, err := f.st.AutoApproveForAgent(f.ctx, a1, &models.PatchPolicy{AutoApprove: []string{models.PatchClassSecurity}}); err != nil || n != 1 {
+		t.Fatalf("auto-approve = %d, %v; want 1", n, err)
+	}
+	patches, featureUpdates, err := f.st.ClaimApprovedPatches(f.ctx, a1, nil)
+	if err != nil || !slices.Equal(patches.Identifiers, []string{"KB5143579"}) || len(featureUpdates.Identifiers) != 0 {
+		t.Fatalf("claim = %v / %v, %v; want the security update alone", patches, featureUpdates, err)
+	}
+
+	// Declining the feature update leaves the security update as it is.
+	if _, err := f.st.SetApproval(f.ctx, f.rowID(t, "KB5143579", true), "", "", "decline", "manual", "tester"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.offered(t, a1, "KB5143579"); got != "security:installing upgrade:excluded" {
+		t.Fatalf("after declining the feature update: %q", got)
+	}
+	// The result is the security update's, not the feature update's.
+	if err := f.st.ApplyPatchResult(f.ctx, a1, &protocol.PatchResultMsg{RequestID: patches.RequestID,
+		Results: []protocol.PatchResultItem{{Identifier: "KB5143579", Success: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.offered(t, a1, "KB5143579"); got != "security:installed upgrade:excluded" {
+		t.Fatalf("after the result: %q", got)
+	}
+
+	// Approving both sends two requests, each with its own result.
+	for _, featureUpdate := range []bool{false, true} {
+		if _, err := f.st.SetApproval(f.ctx, f.rowID(t, "KB5143579", featureUpdate), "agent", a2, "approve", "manual", "tester"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	patches, featureUpdates, err = f.st.ClaimApprovedPatches(f.ctx, a2, nil)
+	if err != nil || len(patches.Identifiers) != 1 || len(featureUpdates.Identifiers) != 1 || patches.RequestID == featureUpdates.RequestID {
+		t.Fatalf("claim = %v / %v, %v; want one in each request", patches, featureUpdates, err)
+	}
+	if err := f.st.ApplyPatchResult(f.ctx, a2, &protocol.PatchResultMsg{RequestID: featureUpdates.RequestID,
+		Results: []protocol.PatchResultItem{{Identifier: "KB5143579", Error: "0x80070643"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.offered(t, a2, "KB5143579"); got != "security:installing upgrade:failed" {
+		t.Fatalf("after the feature update failed: %q", got)
 	}
 }
 
@@ -260,5 +358,33 @@ func TestAutomaticRebootWaitsForARunningInstallIntegration(t *testing.T) {
 	}
 	if _, err := f.st.ClaimAutomaticRebootRequest(f.ctx, a1); err != nil {
 		t.Fatalf("claim after an old install: %v", err)
+	}
+}
+
+// Naming a KB means the ordinary update while the
+// device needs it; a catalog id names one exactly.
+func TestNamingAKBDoesNotStartItsFeatureUpdateIntegration(t *testing.T) {
+	f := newPatchApprovalFixture(t)
+	a1 := f.agent(t, "w1", f.siteA)
+	f.reportWindows(t, a1,
+		protocol.PatchItem{Identifier: "KB5143579", KB: "KB5143579", Title: "2026-12 Security Update", Classification: protocol.PatchSecurity},
+		protocol.PatchItem{Identifier: "KB5143579", KB: "KB5143579", Title: "Windows 11, version 26H2", Classification: protocol.PatchUpgrade})
+	feature := f.rowID(t, "KB5143579", true)
+	for _, id := range []string{f.rowID(t, "KB5143579", false), feature} {
+		if _, err := f.st.SetApproval(f.ctx, id, "", "", "approve", "manual", "tester"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	patches, featureUpdates, err := f.st.ClaimApprovedPatches(f.ctx, a1, []string{"KB5143579"})
+	if err != nil || len(patches.Identifiers) != 1 || len(featureUpdates.Identifiers) != 0 {
+		t.Fatalf("claim by KB = %v / %v, %v; want the security update alone", patches, featureUpdates, err)
+	}
+	// Not even with the security update on its way.
+	if patches, featureUpdates, err = f.st.ClaimApprovedPatches(f.ctx, a1, []string{"KB5143579"}); err != nil || len(patches.Identifiers)+len(featureUpdates.Identifiers) != 0 {
+		t.Fatalf("second claim by KB = %v / %v, %v; want nothing", patches, featureUpdates, err)
+	}
+	patches, featureUpdates, err = f.st.ClaimApprovedPatches(f.ctx, a1, []string{feature})
+	if err != nil || len(patches.Identifiers) != 0 || !slices.Equal(featureUpdates.Identifiers, []string{"KB5143579"}) {
+		t.Fatalf("claim by id = %v / %v, %v; want the feature update, by its KB", patches, featureUpdates, err)
 	}
 }

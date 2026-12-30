@@ -512,7 +512,10 @@ must be recovered separately with the database backup.
 
 ### Patch tables
 
-`patches` is the fleet catalog keyed by `(os, identifier)`.
+`patches` is the fleet catalog keyed by `(os, identifier)`, with a row of its
+own for a Windows feature update (`classification = 'upgrade'`, migration 058):
+Microsoft publishes a new Windows version and a monthly update under one KB, and
+an approval, install or failure of one is not about the other.
 `agent_patches` tracks each device's missing/approved/installing/installed/failed/
 excluded state, with server times for the install claim (`install_claimed_at`)
 and its result (`install_result_at`) so an older scan cannot reopen them.

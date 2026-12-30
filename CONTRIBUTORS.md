@@ -20,3 +20,5 @@ e-mail address out: this file is public.
 - Ryan Grimes (GitHub: @ryantgrimes) — signed 2026-11-27
 
 - H4yuk (GitHub: @H4yuk) — signed 2026-12-14
+
+- Miautrix (GitHub: @comarcat) — signed 2026-12-20

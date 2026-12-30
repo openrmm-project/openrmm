@@ -153,7 +153,8 @@ func main() {
 		WithNotifier(notifier, cfg.NotificationConsoleURL()).
 		WithServerVersion(version).
 		WithRetention(cfg.AlertRetentionDays, cfg.CheckResultRetentionDays, cfg.NotificationRetentionDays).
-		WithAuditRetention(cfg.AuditRetentionDays)
+		WithAuditRetention(cfg.AuditRetentionDays).
+		WithDeviceHistoryRetention(cfg.DeviceHistoryRetentionDays)
 
 	srv := api.New(cfg, st, h, jobSvc, remoteMgr, relay, chat, sched, patchSvc)
 	sched.WithPresence(srv.Presence())
@@ -175,6 +176,7 @@ func main() {
 	// entitlement endpoint, when it names one (OpenRMM Cloud).
 	go srv.RunDeviceLimit(schedCtx)
 	go srv.RunSupportLink(schedCtx)
+	go srv.RunRemoteAccess(schedCtx)
 
 	httpServer := &http.Server{
 		Addr:         cfg.HTTPAddr,

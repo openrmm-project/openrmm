@@ -217,13 +217,10 @@ func (s *Server) reviewPolicy(w http.ResponseWriter, r *http.Request) {
 		if review.Assignments == nil {
 			review.Assignments = []models.PolicyAssignment{}
 		}
-		visible := review.Exclusions[:0]
-		for _, e := range review.Exclusions {
-			if s.agentAllowed(r, e.AgentID) {
-				visible = append(visible, e)
-			}
+		if review.Exclusions, err = s.visibleExclusions(r, review.Exclusions); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
 		}
-		review.Exclusions = visible
 		// A check or task the policy shares names the other policies and
 		// devices it is attached to: only those this principal may see.
 		for i := range review.Tasks {

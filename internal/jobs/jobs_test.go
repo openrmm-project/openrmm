@@ -86,14 +86,13 @@ func (f *fakeStore) GetJob(_ context.Context, id string) (*models.Job, error) {
 	return &cp, nil
 }
 
-func (f *fakeStore) SetJobStatus(_ context.Context, id, status string, approvedBy *string) error {
+func (f *fakeStore) MarkJobSent(_ context.Context, id string) error {
 	j, ok := f.jobs[id]
 	if !ok {
 		return errors.New("job not found")
 	}
-	j.Status = status
-	if approvedBy != nil {
-		j.ApprovedBy = approvedBy
+	if j.Status == models.JobPending || j.Status == models.JobSent {
+		j.Status = models.JobSent
 	}
 	return nil
 }
@@ -125,7 +124,7 @@ func (f *fakeStore) SetJobResult(_ context.Context, id, status string, exitCode 
 func (f *fakeStore) ListDispatchableJobs(_ context.Context, agentID string) ([]models.Job, error) {
 	var out []models.Job
 	for _, j := range f.jobs {
-		if j.AgentID == agentID && j.Status == models.JobPending {
+		if j.AgentID == agentID && j.Autonomy == models.AutonomyNone && (j.Status == models.JobPending || j.Status == models.JobSent) {
 			out = append(out, *j)
 		}
 	}
@@ -464,6 +463,36 @@ func TestOnResult(t *testing.T) {
 	got, _ = svc.store.GetJob(context.Background(), j.ID)
 	if got.Status != models.JobCompleted {
 		t.Errorf("status after duplicate = %q, want completed (idempotent)", got.Status)
+	}
+}
+
+// answeringSender is an agent that answers before Send returns: the result is
+// stored before dispatch records the job as sent.
+type answeringSender struct{ answer func() }
+
+func (s *answeringSender) Send(string, []byte) bool { s.answer(); return true }
+
+// A job that finished while it was being re-sent stays finished. Put back to
+// "sent", it would run a second time at the next reconnect.
+func TestDispatchDoesNotReopenAFinishedJob(t *testing.T) {
+	ctx := context.Background()
+	fs, sender := newFakeStore(), &answeringSender{answer: func() {}}
+	svc := New(fs, sender)
+	j, err := svc.Propose(ctx, "a1", "bash", "echo", "d", "admin", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fs.jobs[j.ID].Status != models.JobSent {
+		t.Fatalf("status after dispatch = %q, want sent", fs.jobs[j.ID].Status)
+	}
+	sender.answer = func() {
+		if err := svc.OnResult(ctx, "a1", protocol.JobResultMsg{JobID: j.ID, Success: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc.DispatchPending(ctx, "a1")
+	if got := fs.jobs[j.ID].Status; got != models.JobCompleted {
+		t.Fatalf("status after a result during re-dispatch = %q, want completed", got)
 	}
 }
 

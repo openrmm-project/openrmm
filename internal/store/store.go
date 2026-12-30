@@ -771,6 +771,16 @@ func (s *Store) SetJobStatus(ctx context.Context, id, status string, approvedBy 
 	return err
 }
 
+// MarkJobSent records that a job's frame was handed to the agent, unless the
+// job has finished meanwhile. The agent may answer before this write: an
+// unconditional one would put a completed job back to "sent", and the next
+// reconnect would run it a second time.
+func (s *Store) MarkJobSent(ctx context.Context, id string) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE jobs SET status='sent', updated_at=now() WHERE id=$1 AND status IN ('pending','sent')`, id)
+	return err
+}
+
 // TransitionJobStatus moves a job from one status to another only if it is
 // still in the first, reporting whether it did. A decision on a job — approve,
 // reject — is a check followed by a write, and two operators acting at once

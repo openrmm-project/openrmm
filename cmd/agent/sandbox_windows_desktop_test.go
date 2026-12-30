@@ -254,6 +254,32 @@ func TestSandboxDesktopIsNotMadeForAnAgentRunByAPerson(t *testing.T) {
 	}
 }
 
+// The agent is on the station of a run while it makes the desktop there. A
+// program it starts at that moment is on the agent's station all the same.
+func TestSandboxSetupDoesNotMoveOtherPrograms(t *testing.T) {
+	if !runningAsLocalSystem() {
+		t.Skip("covers the agent running as SYSTEM, as the service does")
+	}
+	d, _, _ := ownSandboxDesktop(t)
+	agentStationMu.Lock()
+	defer agentStationMu.Unlock()
+	if r, _, err := procSetProcessWindowStation.Call(d.station); r == 0 {
+		t.Fatal(err)
+	}
+	defer func() {
+		if r, _, err := procSetProcessWindowStation.Call(agentStation); r == 0 {
+			t.Errorf("the agent did not get back to its station: %v", err)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	code, stdout, stderr := runScriptSpec(ctx, scriptSpec{Shell: "powershell", Mode: protocol.ExecElevated, Script: windowStationScript})
+	own := sandboxStationName(sessionOf(t, windows.GetCurrentProcessToken()))
+	if code != 0 || !strings.Contains(stdout, "STATION="+own+"\r\n") {
+		t.Errorf("the elevated script is not on %s: code=%d stdout=%q stderr=%q", own, code, stdout, stderr)
+	}
+}
+
 const windowStationScript = `Add-Type -Namespace OpenRMM -Name Station -MemberDefinition @'
 [DllImport("user32.dll")] public static extern IntPtr GetProcessWindowStation();
 [DllImport("user32.dll")] public static extern IntPtr GetThreadDesktop(uint thread);

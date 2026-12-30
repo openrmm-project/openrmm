@@ -40,10 +40,17 @@ import (
 // read as such. Kept, it would be a vendor called "unknown" owning every
 // unsigned bundle in the fleet, and an application whose Windows installer
 // named no publisher would be a different row from its unsigned build on a Mac.
-const softwarePublisherExpr = `COALESCE(NULLIF(btrim(regexp_replace(regexp_replace(
-		COALESCE(sw->>'manufacturer', sw->>'publisher', sw->>'vendor', ''),
+var softwarePublisherExpr = softwarePublisherOf(softwareRawPublisherExpr)
+
+// softwareRawPublisherExpr is the publisher as the agent reported it.
+const softwareRawPublisherExpr = `COALESCE(sw->>'manufacturer', sw->>'publisher', sw->>'vendor', '')`
+
+// softwarePublisherOf normalizes the publisher held in the SQL expression raw.
+func softwarePublisherOf(raw string) string {
+	return `COALESCE(NULLIF(btrim(regexp_replace(regexp_replace(` + raw + `,
 		'^(Developer ID Application|Apple Development|Apple Distribution|3rd Party Mac Developer Application|Mac Developer): ', ''),
 		'\s+\([A-Z0-9]{10}\)$', '')), 'unknown'), '')`
+}
 
 const softwareNameExpr = `btrim(COALESCE(sw->>'name',''))`
 
@@ -105,21 +112,38 @@ func (s *Store) SoftwareCatalog(ctx context.Context, f ReportFilter) (SoftwareCa
 	var out SoftwareCatalogResult
 	where, args := f.where()
 
-	// Two groupings in one pass: per version, and per entry across versions.
-	// The second cannot be derived from the first, because a device with two
-	// versions of one application would be added twice.
+	// Two counts: per version, and per entry across versions. The second cannot
+	// be derived from the first, because a device with two versions of one
+	// application would be added twice.
+	//
+	// A fleet's inventories hold hundreds of thousands of entries, so three
+	// things here are about speed. The publisher's regular
+	// expressions run once per distinct publisher, of which there are a few
+	// hundred, not once per entry. Duplicates are removed first, so each count
+	// is a plain count(*) that PostgreSQL can hash, where count(DISTINCT) makes
+	// it sort every entry. And what is left to sort is compared as bytes
+	// (COLLATE "C"): the order means nothing here, buildSoftwareCatalog sets it.
 	q := `
-		WITH installs AS (
+		WITH entries AS MATERIALIZED (
 			SELECT a.id AS agent_id, a.os AS os,
-			       ` + softwareNameExpr + ` AS name,
-			       btrim(COALESCE(sw->>'version','')) AS version,
-			       ` + softwarePublisherExpr + ` AS publisher` +
+			       ` + softwareNameExpr + ` COLLATE "C" AS name,
+			       btrim(COALESCE(sw->>'version','')) COLLATE "C" AS version,
+			       ` + softwareRawPublisherExpr + ` COLLATE "C" AS raw` +
 		softwareInstallsFrom + where + `
+		), publishers AS MATERIALIZED (
+			SELECT raw, ` + softwarePublisherOf("raw") + ` AS publisher
+			FROM (SELECT DISTINCT raw FROM entries) AS distinct_raw
+		), installs AS MATERIALIZED (
+			SELECT DISTINCT agent_id, os, name, publisher, version
+			FROM entries JOIN publishers USING (raw)
+			WHERE name <> ''
 		)
-		SELECT os, name, publisher, COALESCE(version,''), GROUPING(version) = 1, count(DISTINCT agent_id)
-		FROM installs
-		WHERE name <> ''
-		GROUP BY GROUPING SETS ((os, name, publisher, version), (os, name, publisher))`
+		SELECT os, name, publisher, version, false, count(*)
+		FROM installs GROUP BY os, name, publisher, version
+		UNION ALL
+		SELECT os, name, publisher, '', true, count(*)
+		FROM (SELECT DISTINCT agent_id, os, name, publisher FROM installs) AS per_device
+		GROUP BY os, name, publisher`
 	rows, err := s.pool.Query(ctx, q, args...)
 	if err != nil {
 		return out, err

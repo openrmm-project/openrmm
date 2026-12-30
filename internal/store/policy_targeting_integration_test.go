@@ -153,10 +153,10 @@ func TestPolicyTargetingReachIntegration(t *testing.T) {
 		t.Fatalf("plus global · Linux: %v", got)
 	}
 	// An exception takes one device out, whichever assignment reaches it.
-	if err := f.st.AddExclusion(f.ctx, false, pol.ID, f.linSrv, "admin"); err != nil {
+	if err := f.st.AddExclusion(f.ctx, false, pol.ID, models.DeviceScope(f.linSrv), "admin"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.st.AddExclusion(f.ctx, false, pol.ID, f.linSrv, "admin"); err != nil {
+	if err := f.st.AddExclusion(f.ctx, false, pol.ID, models.DeviceScope(f.linSrv), "admin"); err != nil {
 		t.Fatal("excluding twice must not fail:", err)
 	}
 	if got := f.reached(t, pol.ID, check.ID); !slices.Equal(got, sorted(f.winSrv, f.lin)) {
@@ -169,7 +169,7 @@ func TestPolicyTargetingReachIntegration(t *testing.T) {
 	if got := f.reached(t, pol.ID, check.ID); !slices.Equal(got, sorted(f.winSrv, f.lin, f.otherClientServer)) {
 		t.Fatalf("plus global · servers: %v", got)
 	}
-	if removed, err := f.st.RemoveExclusion(f.ctx, false, pol.ID, f.linSrv); err != nil || !removed {
+	if removed, err := f.st.RemoveExclusion(f.ctx, false, pol.ID, models.DeviceScope(f.linSrv)); err != nil || !removed {
 		t.Fatalf("remove exclusion: %v %v", removed, err)
 	}
 	excl, err := f.st.ListExclusions(f.ctx, false, pol.ID)
@@ -230,7 +230,7 @@ func TestGoverningRuleTargetingPrecedenceIntegration(t *testing.T) {
 	if g[f.winWS].PolicyID != broad || g[f.mac].PolicyID != broad || g[f.lin].PolicyID != broad {
 		t.Fatalf("other devices keep the broad rule: %+v", g[f.winWS])
 	}
-	if err := f.st.AddExclusion(f.ctx, false, servers, f.winSrv, "admin"); err != nil {
+	if err := f.st.AddExclusion(f.ctx, false, servers, models.DeviceScope(f.winSrv), "admin"); err != nil {
 		t.Fatal(err)
 	}
 	if g = governing(); g[f.winSrv].PolicyID != broad {
@@ -267,7 +267,7 @@ func TestPatchPolicyTargetingAndRoleDetectionIntegration(t *testing.T) {
 	if !covers(f.winWS) || !covers(f.mac) || covers(f.winSrv) || covers(f.lin) {
 		t.Fatal("site · workstations covers the wrong devices")
 	}
-	if err := f.st.AddExclusion(f.ctx, true, pp.ID, f.mac, "admin"); err != nil {
+	if err := f.st.AddExclusion(f.ctx, true, pp.ID, models.DeviceScope(f.mac), "admin"); err != nil {
 		t.Fatal(err)
 	}
 	if covers(f.mac) {

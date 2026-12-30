@@ -31,6 +31,19 @@ server rule is never sent to the agent.
 | `reboot_pending` | a reboot has been pending for `after_days` days (0 – 90) | `after_days` | the device restarts |
 | `agent_outdated` | the agent is behind the server by at least `behind` (`major`, `minor` or `patch`) | `behind` | the agent updates |
 
+A `patch_failure` alert names the updates that failed: up to three in its
+message, which is also the text of its e-mail, and each one in its detail with
+the error the agent reported (up to 20 updates, each error cut to 300 bytes).
+Titles and errors come from the device, so they are kept to one line each,
+without control or invisible characters, and cut to a bounded length. A
+different set of failed updates counts as a new occurrence; the same ones seen
+again do not.
+
+Any alert about a device has an **Open device details** button in its detail
+(`devices.view`). It opens the device on the tab that shows what failed:
+Patches for a failed update and Jobs for a failed job, when the user may see
+that tab, and Inventory otherwise.
+
 Every server rule also carries:
 
 - `mode`: `alert`, or `ignore` — a rule that says **not** to alert, which is how a

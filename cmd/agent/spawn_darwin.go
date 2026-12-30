@@ -6,10 +6,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -122,29 +124,37 @@ func retireLegacyRemoteAgent(uid string) {
 // A LaunchAgent satisfies both: launchd starts it inside the user's session, as
 // that user, with an identity of its own.
 func launchSidecar(bin, relay, ticket string, extra ...string) error {
+	_, err := launchSidecarForUID(bin, "", relay, ticket, extra...)
+	return err
+}
+
+func launchSidecarForUID(bin, targetUID, relay, ticket string, extra ...string) (<-chan struct{}, error) {
 	if len(extra) >= 2 && extra[0] == "-session" {
 		srcPath := extra[1]
 		raw, err := os.ReadFile(srcPath)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		var sp e2e.SessionParams
 		if err := json.Unmarshal(raw, &sp); err != nil {
 			_ = os.Remove(srcPath)
-			return err
+			return nil, err
 		}
 		if os.Geteuid() != 0 || sp.FilesOnly {
-			return startDirect(bin, []string{"-session", srcPath})
+			return startDirectMonitored(bin, []string{"-session", srcPath})
 		}
 		_ = os.Remove(srcPath)
-		uid, err := consoleUID()
-		if err != nil {
-			return err
+		uid := targetUID
+		if uid == "" {
+			uid, err = consoleUID()
+			if err != nil {
+				return nil, err
+			}
 		}
 		if err := ensureRemoteAgent(uid); err != nil {
-			return err
+			return nil, err
 		}
-		return startSessionJobParams(uid, sessionJobDir(), sp)
+		return startSessionJobParamsMonitored(uid, sessionJobDir(), sp)
 	}
 
 	filesOnly := false
@@ -161,17 +171,27 @@ func launchSidecar(bin, relay, ticket string, extra ...string) error {
 		}
 	}
 	if os.Geteuid() != 0 || filesOnly {
-		return startDirect(bin, sidecarArgs(relay, ticket, extra))
+		return startDirectMonitored(bin, sidecarArgs(relay, ticket, extra))
 	}
 
-	uid, err := consoleUID()
-	if err != nil {
-		return err
+	uid := targetUID
+	if uid == "" {
+		var err error
+		uid, err = consoleUID()
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := ensureRemoteAgent(uid); err != nil {
-		return err
+		return nil, err
 	}
-	return startSessionJob(uid, sessionJobDir(), relay, ticket, filesOnly, noFiles, noChat)
+	return startSessionJobParamsMonitored(uid, sessionJobDir(), e2e.SessionParams{
+		Relay:     relay,
+		Ticket:    ticket,
+		FilesOnly: filesOnly,
+		NoFiles:   noFiles,
+		NoChat:    noChat,
+	})
 }
 
 // sessionJobPrefix names the LaunchAgent job of one desktop session.
@@ -190,50 +210,61 @@ func sessionJobDir() string {
 	return filepath.Join(agentStateDir(), "remote-sessions")
 }
 
-// startSessionJob starts one session's sidecar as a new LaunchAgent job in the
-// console user's session, leaving any other session running. Jobs of sessions
-// that have ended are removed first.
-func startSessionJob(uid, dir, relay, ticket string, filesOnly, noFiles, noChat bool) error {
-	return startSessionJobParams(uid, dir, e2e.SessionParams{
-		Relay:     relay,
-		Ticket:    ticket,
-		FilesOnly: filesOnly,
-		NoFiles:   noFiles,
-		NoChat:    noChat,
-	})
-}
-
-func startSessionJobParams(uid, dir string, sp e2e.SessionParams) error {
+// bootstrapSessionJob installs a separate LaunchAgent for this session.
+// Reap completed sessions first and leave the running ones alone.
+func bootstrapSessionJob(uid, dir string, sp e2e.SessionParams) (string, string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+		return "", "", err
 	}
 	_ = os.Chown(dir, 0, 0)
 	if err := os.Chmod(dir, 0o755); err != nil {
-		return err
+		return "", "", err
 	}
 	reapSessionJobs(uid, dir)
 
 	var id [8]byte
 	if _, err := rand.Read(id[:]); err != nil {
-		return err
+		return "", "", err
 	}
 	label := sessionJobPrefix + hex.EncodeToString(id[:])
 	params := filepath.Join(dir, label+".json")
 	plist := filepath.Join(dir, label+".plist")
 	if err := writeSessionParamsFile(params, uid, sp); err != nil {
-		return err
+		return "", "", err
 	}
 	if err := os.WriteFile(plist, []byte(sessionJobPlist(label, params)), 0o644); err != nil {
 		_ = os.Remove(params)
-		return err
+		return "", "", err
 	}
 	_ = os.Chown(plist, 0, 0)
 	if out, err := launchctl("bootstrap", "gui/"+uid, plist); err != nil {
 		_ = os.Remove(params)
 		_ = os.Remove(plist)
-		return fmt.Errorf("launchctl bootstrap %s: %w: %s", label, err, strings.TrimSpace(string(out)))
+		return "", "", fmt.Errorf("launchctl bootstrap %s: %w: %s", label, err, strings.TrimSpace(string(out)))
 	}
-	return nil
+	return label, params, nil
+}
+
+func startSessionJobParamsMonitored(uid, dir string, sp e2e.SessionParams) (<-chan struct{}, error) {
+	label, params, err := bootstrapSessionJob(uid, dir, sp)
+	if err != nil {
+		return nil, err
+	}
+	// The LaunchAgent runs as the console user and cannot unlink files inside
+	// root-owned 0755 sessionJobDir; unlink the one-time params file as root
+	// once startup has finished so ek_priv never lingers until a future session.
+	time.AfterFunc(2*time.Minute, func() { _ = os.Remove(params) })
+	exited := make(chan struct{})
+	go func(target string) {
+		defer close(exited)
+		if waitJobExit(func() bool {
+			out, err := launchctl("print", target)
+			return err == nil && strings.Contains(string(out), "state = running")
+		}, 30*time.Second, 65*time.Minute, time.Second) {
+			_ = os.Remove(params)
+		}
+	}("gui/" + uid + "/" + label)
+	return exited, nil
 }
 
 // sessionJobPlist starts the sidecar as soon as the job is bootstrapped, once:
@@ -265,8 +296,21 @@ func reapSessionJobs(uid, dir string) {
 	if err != nil {
 		return
 	}
+	cutoff := time.Now().Add(-15 * time.Minute)
 	for _, e := range entries {
 		name := e.Name()
+		if strings.HasPrefix(name, "consent-") && strings.HasSuffix(name, ".json") {
+			if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+				_ = os.Remove(filepath.Join(dir, name))
+			}
+			continue
+		}
+		if strings.HasPrefix(name, "approval-pending-") {
+			if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+				_ = os.Remove(filepath.Join(dir, name))
+			}
+			continue
+		}
 		if !strings.HasPrefix(name, sessionJobPrefix) || !strings.HasSuffix(name, ".plist") {
 			continue
 		}
@@ -286,21 +330,30 @@ func reapSessionJobs(uid, dir string) {
 
 // startDirect is the non-GUI path: no session, no user switch.
 func startDirect(bin string, args []string) error {
+	_, err := startDirectMonitored(bin, args)
+	return err
+}
+
+func startDirectMonitored(bin string, args []string) (<-chan struct{}, error) {
 	cmd := exec.Command(bin, args...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Start(); err != nil {
-		return err
+		return nil, err
 	}
 	// Start() only reports that the exec succeeded. Waiting briefly turns an
 	// immediate death into a launch failure the viewer can be told about,
 	// instead of a session reported as started that never streams anything.
-	exited := make(chan error, 1)
-	go func() { exited <- cmd.Wait() }()
+	exitedErr := make(chan error, 1)
+	exited := make(chan struct{})
+	go func() {
+		exitedErr <- cmd.Wait()
+		close(exited)
+	}()
 	select {
-	case err := <-exited:
-		return fmt.Errorf("sidecar exited immediately: %w", err)
+	case err := <-exitedErr:
+		return nil, fmt.Errorf("sidecar exited immediately: %w", err)
 	case <-time.After(1500 * time.Millisecond):
-		return nil
+		return exited, nil
 	}
 }
 
@@ -319,7 +372,7 @@ func consoleUID() (string, error) {
 // sessionFilePath is where the shared job (remoteAgentPlist) reads its
 // parameters. The installer still writes that job, and earlier agents started
 // every session through it; sessions now each get their own job and file
-// (startSessionJob). Ownership, not the path, keeps a parameter file private:
+// (bootstrapSessionJob). Ownership, not the path, keeps a parameter file private:
 // it is chowned to the session user and never readable by anyone else.
 func sessionFilePath() string {
 	return filepath.Join(agentStateDir(), "remote-session.json")
@@ -368,4 +421,112 @@ func writeSessionParamsFile(path, uid string, sp e2e.SessionParams) error {
 		return fmt.Errorf("session file ownership: %w", err)
 	}
 	return nil
+}
+
+func approvalLockDir(baseDir string) string {
+	if os.Geteuid() == 0 {
+		dir := sessionJobDir()
+		_ = os.MkdirAll(dir, 0o755)
+		_ = os.Chown(dir, 0, 0)
+		_ = os.Chmod(dir, 0o755)
+		return dir
+	}
+	dir := filepath.Join(baseDir, "approval-locks")
+	_ = os.MkdirAll(dir, 0o700)
+	return dir
+}
+
+func createApprovalPendingMarker(lockDir string) (func(), error) {
+	if lockDir == "" {
+		return nil, errors.New("no approval lock directory")
+	}
+	var id [8]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(lockDir, "approval-pending-"+hex.EncodeToString(id[:]))
+	mode := os.FileMode(0o600)
+	if os.Geteuid() == 0 {
+		mode = 0o644 // readable by console-user LaunchAgent sidecars, writable only by root
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return nil, err
+	}
+	_ = f.Close()
+	if os.Geteuid() == 0 {
+		_ = os.Chown(path, 0, 0)
+	}
+	return func() { _ = os.Remove(path) }, nil
+}
+
+// resolveApprovalIdentity resolves the console user and UID once so
+// createConsentResultFileForUID and launchSidecarForUID always target the exact
+// same macOS user without a fast-user-switching TOCTOU race.
+func resolveApprovalIdentity() (userName, uid string) {
+	if os.Geteuid() != 0 {
+		return currentLoggedInUser(), ""
+	}
+	id, err := consoleUID()
+	if err != nil {
+		return "", ""
+	}
+	u, err := user.LookupId(id)
+	if err != nil || u == nil {
+		return "", ""
+	}
+	return u.Username, id
+}
+
+// createConsentResultFile pre-creates an empty 0600 file owned by the console
+// user inside the root-owned 0755 sessionJobDir so the macOS LaunchAgent
+// sidecar can write its one-shot consent outcome and the root daemon can read
+// and remove it without ever writing inside the signed .app bundle.
+func createConsentResultFile(baseDir string) (string, func(), error) {
+	return createConsentResultFileForUID(baseDir, "")
+}
+
+func createConsentResultFileForUID(baseDir, targetUID string) (string, func(), error) {
+	dir := baseDir
+	uid := targetUID
+	if os.Geteuid() == 0 {
+		if uid == "" {
+			var err error
+			uid, err = consoleUID()
+			if err != nil {
+				return "", func() {}, err
+			}
+		}
+		dir = sessionJobDir()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", func() {}, err
+		}
+		_ = os.Chown(dir, 0, 0)
+		_ = os.Chmod(dir, 0o755)
+	}
+	var id [8]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", func() {}, err
+	}
+	path := filepath.Join(dir, "consent-"+hex.EncodeToString(id[:])+".json")
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", func() {}, err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", func() {}, err
+	}
+	if uid != "" {
+		n, err := strconv.Atoi(uid)
+		if err != nil {
+			_ = os.Remove(path)
+			return "", func() {}, err
+		}
+		if err := os.Chown(path, n, -1); err != nil {
+			_ = os.Remove(path)
+			return "", func() {}, err
+		}
+	}
+	return path, func() { _ = os.Remove(path) }, nil
 }

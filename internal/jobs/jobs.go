@@ -1146,7 +1146,8 @@ func (s *Service) OnResult(ctx context.Context, agentID string, res protocol.Job
 	if !res.Success {
 		status = models.JobFailed
 	}
-	stdout, stderr := s.redactJobOutput(ctx, res.JobID, res.Stdout, res.Stderr)
+	// Before redaction, which would not find a secret with NULs inside it.
+	stdout, stderr := s.redactJobOutput(ctx, res.JobID, protocol.WithoutNUL(res.Stdout), protocol.WithoutNUL(res.Stderr))
 	if err := s.store.SetJobResult(ctx, res.JobID, status, res.ExitCode, stdout, stderr); err != nil {
 		return err
 	}

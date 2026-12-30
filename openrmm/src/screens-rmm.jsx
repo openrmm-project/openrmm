@@ -148,6 +148,7 @@ function AlertsScreen({ navigate }) {
   const [cursors, setCursors] = useState(['']);
   const [selected, setSelected] = useState([]);
   const [detailID, setDetailID] = useState(null);
+  const [openDevice, setOpenDevice] = useState(null); // { id, tab }
   const [showSuppressions, setShowSuppressions] = useState(false);
   const cursor = cursors[cursors.length - 1];
   const params = { limit: 50, cursor, status: statusF === 'all' ? '' : statusF, severity: sevF === 'all' ? '' : sevF, source_type: sourceF === 'all' ? '' : sourceF, q: search.trim() };
@@ -290,14 +291,24 @@ function AlertsScreen({ navigate }) {
           <Button size="sm" variant="secondary" disabled={!alertsQ.data?.next_cursor} onClick={() => { setCursors((xs) => [...xs, alertsQ.data.next_cursor]); setSelected([]); }}>{t('audit.next')}</Button>
         </div>}
       </Card>
-      <AlertDetail navigate={navigate} alertID={detailID} onClose={() => setDetailID(null)} canManage={can('alerts.manage')} onAction={act} />
+      <AlertDetail navigate={navigate} alertID={detailID} onClose={() => setDetailID(null)} canManage={can('alerts.manage')} onAction={act}
+        onOpenDevice={(id, tab) => { setDetailID(null); setOpenDevice({ id, tab }); }} />
+      {openDevice && window.DevicePanel && <window.DevicePanel id={openDevice.id} initialTab={openDevice.tab} navigate={navigate} onClose={() => setOpenDevice(null)} />}
       <FormDialog open={!!dialog} onClose={() => setDialog(null)} {...(dialogProps || {})} />
       {showSuppressions && <AlertSuppressionsModal onClose={() => setShowSuppressions(false)} devMap={devMap} />}
     </Page>
   );
 }
 
-function AlertDetail({ alertID, onClose, canManage, onAction, navigate }) {
+// alertDeviceTab is the device panel tab that shows what an alert is about:
+// the device's updates for a failed update, its jobs for a failed job.
+function alertDeviceTab(a, can) {
+  if (a.condition_key === 'patch_failure' && can('patches.view')) return 'patches';
+  if ((a.condition_key || '').startsWith('job:') && can('jobs.view')) return 'jobs';
+  return 'inventory';
+}
+
+function AlertDetail({ alertID, onClose, canManage, onAction, navigate, onOpenDevice }) {
   const { can } = useAuth();
   const q = useQuery(['alert-detail', alertID], () => alertID ? api.getAlert(alertID) : Promise.resolve(null), { invalidateOn: ['alerts'], poll: alertID ? 5000 : 0 });
   const a = q.data?.alert;
@@ -313,7 +324,10 @@ function AlertDetail({ alertID, onClose, canManage, onAction, navigate }) {
         <Card className="p-4 space-y-3">
           <div className="text-[14px] text-ink font-medium">{a.message}</div>
           <div className="grid grid-cols-2 gap-3 text-[12px]"><div><span className="text-faint">{t('alerts.firstSeen')}</span><div className="text-muted mt-0.5">{fmtTime(a.first_seen_at)}</div></div><div><span className="text-faint">{t('alerts.lastSeen')}</span><div className="text-muted mt-0.5">{fmtTime(a.last_seen_at)}</div></div><div><span className="text-faint">{t('alerts.occurrences')}</span><div className="text-muted mt-0.5">{a.occurrence_count}</div></div><div><span className="text-faint">{t('alerts.col.source')}</span><div className="text-muted mt-0.5">{tEnum('alerts.source', a.source_type)}</div></div></div>
-          {a.rule_id && can('checks.view') && navigate && <Button size="sm" variant="ghost" icon="check" onClick={() => { onClose(); navigate('checks', { focus: a.rule_id }); }}>{t('rules.ruleLink')}</Button>}
+          {((a.agent_id && can('devices.view') && onOpenDevice) || (a.rule_id && can('checks.view') && navigate)) && <div className="flex flex-wrap gap-2">
+            {a.agent_id && can('devices.view') && onOpenDevice && <Button size="sm" variant="subtle" icon="devices" data-alert-open-device onClick={() => onOpenDevice(a.agent_id, alertDeviceTab(a, can))}>{t('site.openDevice')}</Button>}
+            {a.rule_id && can('checks.view') && navigate && <Button size="sm" variant="ghost" icon="check" onClick={() => { onClose(); navigate('checks', { focus: a.rule_id }); }}>{t('rules.ruleLink')}</Button>}
+          </div>}
           {(a.observed_value != null || a.threshold_value != null) && <div className="text-[12px] mono text-muted">{t('alerts.observed', { value: a.observed_value ?? '—', threshold: a.threshold_value ?? '—' })}</div>}
           {a.output && <pre className="rounded-lg border border-line bg-elevated/50 p-3 text-[11.5px] text-muted whitespace-pre-wrap break-words max-h-48 overflow-y-auto">{a.output}</pre>}
           {a.status === 'suppressed' && <div className="rounded-lg bg-runsoft border border-run/20 px-3 py-2 text-[12px] text-run">{t('alerts.suppressedUntil', { when: fmtTime(a.silenced_until) })}{a.silence_reason ? ` — ${a.silence_reason}` : ''}</div>}
@@ -333,30 +347,24 @@ function AlertSuppressionsModal({ onClose, devMap }) {
   const suppressionsQ = useQuery(['alert-suppressions'], () => api.listAlertSuppressions({ active: false }), { invalidateOn: ['alerts'] });
   const checksQ = useQuery(['suppression-checks'], () => api.listChecks(), { invalidateOn: ['checks'] });
   const policiesQ = useQuery(['suppression-policies'], () => api.listPolicies(), { invalidateOn: ['policies'] });
-  const clientsQ = useQuery(['suppression-clients'], () => api.listClients(), { invalidateOn: ['org'] });
-  const sitesQ = useQuery(['suppression-sites'], () => api.listSites(), { invalidateOn: ['org'] });
-  const groupsQ = useQuery(['suppression-groups'], () => api.listGroups(), { invalidateOn: ['groups'] });
+  const org = useScopeOrg(devMap);
   const asLocalInput = (date) => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   const [kind, setKind] = useState('maintenance');
-  const [scopeType, setScopeType] = useState('agent');
-  const [scopeID, setScopeID] = useState('');
+  const [scopeType, setScopeType] = useState('place'); // a place in the tree, a check or a policy
+  const [scopeID, setScopeID] = useState('');          // the place's key, or the id
   const [startsAt, setStartsAt] = useState('');
   const [endsAt, setEndsAt] = useState(asLocalInput(new Date(Date.now() + 60 * 60000)));
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const optionsByType = {
-    agent: Object.values(devMap).map((x) => ({ value: x.id, label: x.hostname, group: t('sup.group.agent') })),
     check: (checksQ.data?.checks || []).map((x) => ({ value: x.id, label: x.name, group: t('sup.group.check') })),
     policy: (policiesQ.data?.policies || []).map((x) => ({ value: x.id, label: x.name, group: t('sup.group.policy') })),
-    client: (clientsQ.data?.clients || []).map((x) => ({ value: x.id, label: x.name, group: t('sup.group.client') })),
-    site: (sitesQ.data?.sites || []).map((x) => ({ value: x.id, label: x.name, group: t('sup.group.site') })),
-    group: (groupsQ.data?.groups || []).map((x) => ({ value: x.id, label: x.name, group: t('sup.group.group') })),
   };
   const create = async () => {
     if (!scopeID || !endsAt) return;
     setBusy(true);
     try {
-      await api.createAlertSuppression({ kind, scope_type: scopeType, scope_id: scopeID, starts_at: startsAt ? new Date(startsAt).toISOString() : undefined, ends_at: new Date(endsAt).toISOString(), reason });
+      await api.createAlertSuppression({ kind, ...(scopeType === 'place' ? scopeOf(scopeID) : { scope_type: scopeType, scope_id: scopeID }), starts_at: startsAt ? new Date(startsAt).toISOString() : undefined, ends_at: new Date(endsAt).toISOString(), reason });
       toast.success(kind === 'maintenance' ? t('sup.maintenanceScheduled') : t('sup.silenceCreated'));
       setReason(''); setStartsAt(''); setEndsAt(asLocalInput(new Date(Date.now() + 60 * 60000)));
     } catch (e) { toast.error(t('sup.createFailed'), e.message); } finally { setBusy(false); }
@@ -370,14 +378,16 @@ function AlertSuppressionsModal({ onClose, devMap }) {
     <div className="px-5 py-4 border-b border-line flex items-center justify-between"><div><div className="text-[15px] font-semibold text-ink">{t('alerts.silences')}</div><div className="text-[11.5px] text-muted mt-0.5">{t('sup.subtitle')}</div></div><button onClick={onClose} className="text-faint hover:text-ink"><Icon name="close" size={18} /></button></div>
     <div className="p-5 max-h-[72vh] overflow-y-auto scroll-area space-y-5">
       <Card className="p-4 space-y-3">
-        <div className="grid sm:grid-cols-2 gap-3"><Field label={t('sup.type')}><Select value={kind} onChange={(e) => setKind(e.target.value)}><option value="maintenance">{t('sup.kind.maintenance')}</option><option value="silence">{t('sup.kind.silence')}</option></Select></Field><Field label={t('sup.scope')}><Select value={scopeType} onChange={(e) => { setScopeType(e.target.value); setScopeID(''); }}>{['agent', 'check', 'policy', 'group', 'site', 'client'].map((s) => <option key={s} value={s}>{t('sup.scope.' + s)}</option>)}</Select></Field></div>
-        <Field label={t('sup.target')}><Combobox value={scopeID} onChange={setScopeID} options={optionsByType[scopeType] || []} placeholder={t('sup.selectTarget')} /></Field>
+        <div className="grid sm:grid-cols-2 gap-3"><Field label={t('sup.type')}><Select value={kind} onChange={(e) => setKind(e.target.value)}><option value="maintenance">{t('sup.kind.maintenance')}</option><option value="silence">{t('sup.kind.silence')}</option></Select></Field><Field label={t('sup.scope')}><Select value={scopeType} onChange={(e) => { setScopeType(e.target.value); setScopeID(''); }}>{['place', 'check', 'policy'].map((s) => <option key={s} value={s}>{t('sup.scope.' + s)}</option>)}</Select></Field></div>
+        {scopeType === 'place'
+          ? <Field group label={t('sup.target')}><ScopeTree org={org} label={t('sup.target')} single selected={scopeID ? [scopeID] : []} onChange={([key]) => setScopeID(key)} /></Field>
+          : <Field label={t('sup.target')}><Combobox value={scopeID} onChange={setScopeID} options={optionsByType[scopeType]} placeholder={t('sup.selectTarget')} /></Field>}
         <div className="grid sm:grid-cols-2 gap-3"><Field label={t('sup.starts')} hint={t('sup.startsHint')}><Input type="datetime-local" value={startsAt} onChange={(e) => setStartsAt(e.target.value)} /></Field><Field label={t('sup.ends')}><Input type="datetime-local" value={endsAt} onChange={(e) => setEndsAt(e.target.value)} /></Field></div>
         <Field label={t('sup.reason')}><Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder={t('sup.reasonPlaceholder')} /></Field>
         <div className="flex justify-end"><Button variant="primary" loading={busy} disabled={!scopeID || !endsAt} onClick={create}>{t('action.create')}</Button></div>
       </Card>
       <div><div className="text-[12px] font-semibold text-muted mb-2">{t('sup.history')}</div><div className="space-y-2">
-        {rows.map((row) => { const active = !row.canceled_at && new Date(row.ends_at) > new Date(); return <div key={row.id} className="rounded-lg border border-line bg-card px-3 py-2.5 flex items-center gap-3"><StatusPill status={active ? 'running' : row.canceled_at ? 'rejected' : 'resolved'} label={active ? tEnum('sup.kind', row.kind) : row.canceled_at ? t('sup.canceledBadge') : t('sup.ended')} size="sm" /><div className="min-w-0 flex-1"><div className="text-[12.5px] text-ink">{tEnum('sup.scope', row.scope_type)} · <span className="mono">{row.scope_id.slice(0, 10)}</span></div><div className="text-[11px] text-muted truncate">{fmtTime(row.starts_at)} → {fmtTime(row.ends_at)}{row.reason ? ` · ${row.reason}` : ''}</div></div>{active && <Button size="sm" variant="ghost" onClick={() => cancel(row)}>{t('action.cancel')}</Button>}</div>; })}
+        {rows.map((row) => { const active = !row.canceled_at && new Date(row.ends_at) > new Date(); return <div key={row.id} className="rounded-lg border border-line bg-card px-3 py-2.5 flex items-center gap-3"><StatusPill status={active ? 'running' : row.canceled_at ? 'rejected' : 'resolved'} label={active ? tEnum('sup.kind', row.kind) : row.canceled_at ? t('sup.canceledBadge') : t('sup.ended')} size="sm" /><div className="min-w-0 flex-1"><div className="text-[12.5px] text-ink">{tEnum('sup.scope', row.scope_type)} · <ScopePlace org={org} type={row.scope_type} id={row.scope_id} name={optionsByType[row.scope_type]?.find((o) => o.value === row.scope_id)?.label} /></div><div className="text-[11px] text-muted truncate">{fmtTime(row.starts_at)} → {fmtTime(row.ends_at)}{row.reason ? ` · ${row.reason}` : ''}</div></div>{active && <Button size="sm" variant="ghost" onClick={() => cancel(row)}>{t('action.cancel')}</Button>}</div>; })}
         {!suppressionsQ.loading && rows.length === 0 && <div className="text-[12px] text-faint py-4 text-center">{t('sup.none')}</div>}
       </div></div>
     </div>
@@ -385,12 +395,15 @@ function AlertSuppressionsModal({ onClose, devMap }) {
 }
 
 /* ================================ CHECKS ================================== */
+const CHECKS_PAGE_SIZE_KEY = 'rmm-checks-page-size';
+
 function ChecksScreen({ route } = {}) {
   const { can } = useAuth();
   const toast = useToast();
   const checksQ = useQuery(['checks'], () => api.listChecks(), { invalidateOn: ['checks'], poll: 8000 });
   const devMap = useDeviceMap();
   const policiesQ = useQuery(['pols-c'], () => can('policies.view') ? api.listPolicies() : Promise.resolve({ policies: [] }), { invalidateOn: ['policies'] });
+  const [search, setSearch] = useState('');
   const [editing, setEditing] = useState(null); // check obj or 'new'
   const [detail, setDetail] = useState(null);
   const [confirmToggle, setConfirmToggle] = useState(null);
@@ -411,6 +424,20 @@ function ChecksScreen({ route } = {}) {
   const polMap = {}; (policiesQ.data?.policies || []).forEach((p) => polMap[p.id] = p);
   const summary = { passing: 0, warning: 0, failing: 0, unknown: 0 };
   checks.forEach((c) => { if (c.enabled && !checkType(c.type).server) { const x = c.summary || {}; summary.passing += x.passing || 0; summary.warning += x.warning || 0; summary.failing += x.failing || 0; summary.unknown += x.unknown || 0; } });
+  const needle = search.trim().toLowerCase();
+  const filtered = !needle ? checks : checks.filter((c) => {
+    const ct = checkType(c.type);
+    const agg = checkAggregateStatus(c);
+    const attNames = (c.attachments || []).map((a) => a.name || (a.agent_id ? devMap[a.agent_id]?.hostname : '') || (a.policy_id ? polMap[a.policy_id]?.name : '') || '');
+    const fields = [
+      c.name, c.type, ct.label, agg,
+      ct.server ? t('rules.server') : (typeof statusLabel === 'function' ? statusLabel(agg) : ''),
+      devMap[c.agent_id]?.hostname, polMap[c.policy_id]?.name, c.proposed_by, ...attNames,
+    ];
+    return fields.some((v) => String(v || '').toLowerCase().includes(needle));
+  });
+  const paging = useListPaging(CHECKS_PAGE_SIZE_KEY, needle);
+  const paged = pageList(filtered, paging.page, paging.pageSize);
   const toggle = async (c) => {
     try {
       // Where a check applies changes through its attachments, not this PUT.
@@ -432,8 +459,25 @@ function ChecksScreen({ route } = {}) {
         <div className="rounded-xl border border-ok/25 bg-oksoft px-3.5 py-3"><div className="text-[11px] text-muted">{t('status.passing')}</div><div className="text-[22px] font-semibold text-ok tabular">{summary.passing}</div></div>
         <div className="rounded-xl border border-warn/25 bg-warnsoft px-3.5 py-3"><div className="text-[11px] text-muted">{t('status.warning')}</div><div className="text-[22px] font-semibold text-warn tabular">{summary.warning}</div></div>
         <div className="rounded-xl border border-bad/25 bg-badsoft px-3.5 py-3"><div className="text-[11px] text-muted">{t('status.failing')}</div><div className="text-[22px] font-semibold text-bad tabular">{summary.failing}</div></div>
-        <div className="rounded-xl border border-line bg-elevated px-3.5 py-3"><div className="text-[11px] text-muted">{t('status.unknown')}</div><div className="text-[22px] font-semibold text-faint tabular">{summary.unknown}</div></div>
+        <div className="rounded-xl border border-line bg-raised px-3.5 py-3"><div className="text-[11px] text-muted">{t('status.unknown')}</div><div className="text-[22px] font-semibold text-faint tabular">{summary.unknown}</div></div>
       </div>
+
+      <Card className="mb-4">
+        <div className="flex flex-wrap items-center gap-2 p-2.5">
+          <div className="relative flex-1 min-w-[200px]">
+            <Icon name="search" size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+            <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('checks.search')} className="pl-9" />
+          </div>
+          {search && <Button variant="ghost" onClick={() => setSearch('')}>{t('action.clear')}</Button>}
+        </div>
+      </Card>
+
+      {checksQ.error && checks.length > 0 && (
+        <div role="alert" className="mb-4 rounded-xl border border-bad/30 bg-badsoft px-4 py-3 text-[12.5px] text-bad flex items-center justify-between gap-3">
+          <div><div className="font-medium">{t('dmon.loadFailed')}</div>{checksQ.error.message && <div className="text-[12px] opacity-90">{checksQ.error.message}</div>}</div>
+          <Button size="sm" variant="ghost" onClick={checksQ.refetch}>{t('action.retry')}</Button>
+        </div>
+      )}
 
       <Card className="overflow-hidden">
         <table className="w-full text-left">
@@ -443,7 +487,7 @@ function ChecksScreen({ route } = {}) {
             <th className="font-semibold px-3 py-2.5">{t('checks.col.interval')}</th><th className="font-semibold px-3 py-2.5">{t('checks.col.enabled')}</th><th className="font-semibold px-4 py-2.5 text-right">{t('checks.col.latest')}</th>
           </tr></thead>
           <tbody className="divide-y divide-line">
-            {checks.map((c) => {
+            {paged.items.map((c) => {
               const ct = checkType(c.type);
               return (
                 <tr key={c.id} onClick={() => setDetail(c)} className="cursor-pointer hover:bg-elevated/40 transition">
@@ -460,7 +504,10 @@ function ChecksScreen({ route } = {}) {
           </tbody>
         </table>
         {checksQ.loading && <div className="p-4 space-y-2">{Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-8 w-full" />)}</div>}
-        {!checksQ.loading && checks.length === 0 && <EmptyState icon="check" title={t('checks.none')} msg={t('checks.noneMsg')} />}
+        {!checksQ.loading && checksQ.error && checks.length === 0 && <EmptyState icon="alert" title={t('dmon.loadFailed')} msg={checksQ.error.message} action={<Button variant="secondary" icon="refresh" onClick={checksQ.refetch}>{t('action.retry')}</Button>} />}
+        {!checksQ.loading && !checksQ.error && checks.length === 0 && <EmptyState icon="check" title={t('checks.none')} msg={t('checks.noneMsg')} />}
+        {!checksQ.loading && checks.length > 0 && filtered.length === 0 && <EmptyState icon="search" title={t('ui.noMatches')} msg={t('checks.noMatch')} />}
+        {!checksQ.loading && filtered.length > 0 && <ListPager name="checks" pageSize={paging.pageSize} onPageSize={paging.onPageSize} info={paged} onPage={paging.setPage} />}
       </Card>
 
       <CheckDetail check={detail} onClose={() => setDetail(null)} devMap={devMap} canViewOverrides={!!defaultsQ.data?.can_manage} onEdit={(c) => { setDetail(null); setEditing(c); }} />
@@ -492,7 +539,7 @@ function CheckDetail({ check, onClose, devMap, onEdit, canViewOverrides }) {
   return (
     <Drawer open={!!check} onClose={onClose} width="max-w-[620px]">
       <div className="px-5 py-4 border-b border-line flex items-start gap-3">
-        <div className="h-10 w-10 rounded-xl bg-elevated border border-line flex items-center justify-center text-muted shrink-0"><Icon name={ct.icon} size={19} /></div>
+        <div className="h-10 w-10 rounded-xl bg-raised border border-line flex items-center justify-center text-muted shrink-0"><Icon name={ct.icon} size={19} /></div>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 min-w-0"><h2 className="text-[16px] font-semibold text-ink truncate">{check.name}</h2><span className="shrink-0"><StatusPill status={checkAggregateStatus(check)} size="sm" /></span></div>
           <div className="text-[12px] text-muted mt-0.5 truncate">{ct.label} · {dev?.hostname || t('checks.policyTarget')} · {ct.server ? t('rules.server') : t('checks.every', { interval: fmtInterval(check.interval_sec) })}</div>
@@ -607,7 +654,7 @@ function CheckEditor({ check, onClose, devMap, policies, defaultPolicyId }) {
 
   return (
     <>
-    <Modal open onClose={onClose} width="max-w-lg">
+    <Modal open onClose={onClose} width="max-w-2xl">
       <div className="px-5 py-4 border-b border-line flex items-center justify-between"><div className="text-[15px] font-semibold text-ink">{check ? t('checks.editTitle') : t('checks.new')}</div><button onClick={onClose} className="text-faint hover:text-ink"><Icon name="close" size={18} /></button></div>
       <fieldset disabled={overrideLocked} className="p-5 space-y-4 max-h-[70vh] overflow-y-auto scroll-area">
         <div className="grid grid-cols-2 gap-3">
@@ -615,7 +662,7 @@ function CheckEditor({ check, onClose, devMap, policies, defaultPolicyId }) {
           <Field label={t('checks.name')}><Input value={name} onChange={(e) => setName(e.target.value)} placeholder={ct.label} /></Field>
         </div>
         <PolicyAttachmentActions kind="check" item={check} policyId={defaultPolicyId} onDone={onClose} />
-        <Field label={t('checks.applyTo')}><AttachmentsField value={atts} onChange={setAtts} devMap={devMap} policies={policies} /></Field>
+        <Field group label={t('checks.applyTo')}><AttachmentsField value={atts} onChange={setAtts} devMap={devMap} policies={policies} /></Field>
         {ct.server && <ServerRuleFields type={type} value={ruleCfg} onChange={setRuleCfg} disabled={overrideLocked} />}
         {ct.server && canManageOverrides && (canOverride || (overrideTargetsLoaded && ruleCfg.override_parent)) &&
           <label className="flex items-start gap-2.5"><Toggle checked={!!ruleCfg.override_parent} onChange={(next) => setRuleCfg((prev) => ({ ...prev, override_parent: next }))} /><span className="text-[13px] text-ink">{t('rules.overrideParent')}</span></label>}
@@ -633,7 +680,7 @@ function CheckEditor({ check, onClose, devMap, policies, defaultPolicyId }) {
         )}
         {(ct.dir === 'state' || ct.dir === 'script') && <Field label={t('checks.intervalSec')} className="w-40"><Input type="number" value={interval} onChange={(e) => setInterval(e.target.value)} /></Field>}
         {!ct.server && <div className="rounded-xl border border-line bg-elevated/30 p-3 space-y-3"><div className="text-[12px] font-semibold text-ink">{t('checks.reliability')}</div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3"><Field label={t('checks.failuresToAlert')}><Input type="number" min="1" max="100" value={failureCount} onChange={(e) => setFailureCount(e.target.value)} /></Field><Field label={t('checks.successesToRecover')}><Input type="number" min="1" max="100" value={recoveryCount} onChange={(e) => setRecoveryCount(e.target.value)} /></Field><Field label={t('checks.timeout')}><Input type="number" min="5" value={timeout} onChange={(e) => setTimeoutSec(e.target.value)} /></Field><Field label={t('checks.timeouts')}><Select value={timeoutPolicy} onChange={(e) => setTimeoutPolicy(e.target.value)}><option value="count">{t('checks.timeoutCount')}</option><option value="ignore">{t('checks.timeoutIgnore')}</option></Select></Field><Field label={t('checks.cooldown')}><Input type="number" min="0" value={cooldown} onChange={(e) => setCooldown(e.target.value)} /></Field>{(ct.dir === 'low' || ct.dir === 'high') && <Field label={t('checks.hysteresis')}><Input type="number" min="0" max="100" step="0.1" value={hysteresis} onChange={(e) => setHysteresis(e.target.value)} /></Field>}</div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 items-end gap-3"><Field label={t('checks.failuresToAlert')}><Input type="number" min="1" max="100" value={failureCount} onChange={(e) => setFailureCount(e.target.value)} /></Field><Field label={t('checks.successesToRecover')}><Input type="number" min="1" max="100" value={recoveryCount} onChange={(e) => setRecoveryCount(e.target.value)} /></Field><Field label={t('checks.timeout')}><Input type="number" min="5" value={timeout} onChange={(e) => setTimeoutSec(e.target.value)} /></Field><Field label={t('checks.timeouts')}><Select value={timeoutPolicy} onChange={(e) => setTimeoutPolicy(e.target.value)}><option value="count">{t('checks.timeoutCount')}</option><option value="ignore">{t('checks.timeoutIgnore')}</option></Select></Field><Field label={t('checks.cooldown')}><Input type="number" min="0" value={cooldown} onChange={(e) => setCooldown(e.target.value)} /></Field>{(ct.dir === 'low' || ct.dir === 'high') && <Field label={t('checks.hysteresis')}><Input type="number" min="0" max="100" step="0.1" value={hysteresis} onChange={(e) => setHysteresis(e.target.value)} /></Field>}</div>
         </div>}
         <label className="flex items-center gap-2.5"><Toggle checked={enabled} onChange={(next) => { setEnabled(next); toast.info(next ? t('checks.willEnable') : t('checks.willDisable')); }} /><span className="text-[13px] text-ink">{t('checks.enabledLabel')}</span></label>
         <div className="flex items-start gap-2 rounded-lg border border-line bg-elevated/40 px-3 py-2 text-[11.5px] text-muted"><Icon name="info" size={14} className="mt-0.5 shrink-0 text-faint" />{ct.server ? t('rules.serverHelp') : type === 'linuxservice' ? t('check.service.linuxHint') : type === 'macservice' ? t('check.service.macHint') : ct.dir === 'low' ? t('checks.help.low') : ct.dir === 'high' ? t('checks.help.high') : type === 'ping' ? t('checks.help.ping') : ct.dir === 'state' ? t('checks.help.state') : t('checks.help.script')}</div>
@@ -677,23 +724,32 @@ async function syncAttachments(kind, id, before, after) {
 }
 
 // AttachmentsField edits where a check or task applies: each policy or device
-// is a removable chip, and the searchable picker adds more.
+// is a removable chip. Policies come from a searchable list, devices from the
+// tree of clients and sites. A client, site or department is not a target here:
+// a policy covers those, with the devices that join later.
 function AttachmentsField({ value, onChange, devMap, policies, disabled }) {
   const keys = new Set(value.map(attachmentKey));
-  const options = [
-    ...Object.values(devMap).filter((d) => !keys.has('dev:' + d.id)).map((d) => ({ value: 'dev:' + d.id, label: d.hostname, group: t('sup.group.agent') })),
-    ...policies.filter((p) => !keys.has('pol:' + p.id)).map((p) => ({ value: 'pol:' + p.id, label: t('checks.policySuffix', { name: p.name }), group: t('sup.group.policy') })),
-  ];
-  const add = (v) => { if (v) onChange([...value, v.startsWith('pol:') ? { policy_id: v.slice(4) } : { agent_id: v.slice(4) }]); };
+  const org = useScopeOrg(devMap);
+  const [picking, setPicking] = useState(false);
+  const options = policies.filter((p) => !keys.has('pol:' + p.id)).map((p) => ({ value: p.id, label: p.name }));
+  const devices = value.filter((a) => a.agent_id).map((a) => scopeKey('agent', a.agent_id));
+  const pickDevices = (chosen) => {
+    const now = new Set(chosen), before = new Set(devices);
+    onChange([...value.filter((a) => !a.agent_id || now.has(scopeKey('agent', a.agent_id))), ...chosen.filter((key) => !before.has(key)).map((key) => ({ agent_id: scopeOf(key).scope_id }))]);
+  };
   return (
     <div className="space-y-2" data-attachments="">
       {value.length > 0 && <div className="flex flex-wrap gap-1.5">{value.map((a) => { const label = attachmentLabel(a, devMap, policies); return (
-        <span key={attachmentKey(a)} className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-elevated px-2 py-1 text-[12px] text-ink">
+        <span key={attachmentKey(a)} className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-raised px-2 py-1 text-[12px] text-ink">
           <Icon name={a.policy_id ? 'policy' : 'devices'} size={12} className={a.policy_id ? 'text-brandhi' : 'text-faint'} />
-          <span className="truncate max-w-[200px]">{label}</span>
+          <span className="truncate max-w-[200px]" title={a.agent_id ? scopePath(org.index, scopeKey('agent', a.agent_id), label) : label}>{label}</span>
           {!disabled && <button type="button" aria-label={t('action.remove') + ': ' + label} onClick={() => onChange(value.filter((x) => attachmentKey(x) !== attachmentKey(a)))} className="text-faint hover:text-ink"><Icon name="close" size={12} /></button>}
         </span>); })}</div>}
-      {!disabled && <Combobox value="" onChange={add} placeholder={t('attach.add')} options={options} />}
+      {!disabled && <div className="flex flex-wrap items-center gap-2">
+        <Combobox value="" onChange={(id) => { if (id) onChange([...value, { policy_id: id }]); }} className="flex-1 min-w-[180px]" placeholder={t('attach.addPolicy')} options={options} />
+        <Button variant="secondary" icon={picking ? 'chevdown' : 'plus'} aria-expanded={picking} onClick={() => setPicking(!picking)}>{t('attach.addDevices')}</Button>
+      </div>}
+      {!disabled && picking && <ScopeTree org={org} label={t('attach.addDevices')} pickable={(node) => node.type === 'agent'} selected={devices} onChange={pickDevices} />}
       {value.length === 0 && <p className="text-[11.5px] text-faint">{t('attach.noneHint')}</p>}
       {value.length > 1 && <p className="text-[11.5px] text-muted flex items-center gap-1.5"><Icon name="info" size={13} className="text-faint" />{t('attach.sharedNote', { n: value.length })}</p>}
     </div>
@@ -713,7 +769,7 @@ function AppliesTo({ item, devMap, policies }) {
     <span className="flex items-center gap-1.5" title={atts.length > 1 ? all : undefined}>
       {first.policy_id ? <Icon name="policy" size={13} className="text-brandhi" /> : dev ? <OsIcon os={dev.os} size={13} /> : <Icon name="devices" size={13} className="text-faint" />}
       <span className={cx('truncate max-w-[180px]', first.policy_id && 'text-brandhi')}>{label}</span>
-      {atts.length > 1 && <span className="rounded-md border border-line bg-elevated px-1.5 text-[10.5px] text-muted">{t('attach.more', { n: atts.length - 1 })}</span>}
+      {atts.length > 1 && <span className="rounded-md border border-line bg-raised px-1.5 text-[10.5px] text-muted">{t('attach.more', { n: atts.length - 1 })}</span>}
     </span>
   );
 }
@@ -778,8 +834,9 @@ function editValue(v) {
 }
 
 // editDiff lists what a proposal changes between the object now and after:
-// the fields that differ, and the attachments, assignments and exclusions it
-// adds or removes.
+// the fields that differ, and the attachments, assignments and exceptions it
+// adds or removes. Exceptions arrive as device ids and as other scopes; the
+// diff holds them as one list of scopes.
 function editDiff(current, proposed) {
   const fields = [];
   const keys = new Set([...Object.keys(current?.fields || {}), ...Object.keys(proposed?.fields || {})]);
@@ -792,11 +849,12 @@ function editDiff(current, proposed) {
     return { added: (b || []).filter((x) => !was.has(key(x))), removed: (a || []).filter((x) => !now.has(key(x))) };
   };
   const asg = (x) => [x.scope_type, x.scope_id || '', x.os || '', x.role || ''].join('|');
+  const exceptions = (v) => [...(v?.exclusions || []).map((id) => ({ scope_type: 'agent', scope_id: id })), ...(v?.excluded_scopes || [])];
   return {
     fields,
     attachments: listDiff(current?.attachments, proposed?.attachments, (x) => x),
     assignments: listDiff(current?.assignments, proposed?.assignments, asg),
-    exclusions: listDiff(current?.exclusions, proposed?.exclusions, (x) => x),
+    exclusions: listDiff(exceptions(current), exceptions(proposed), asg),
   };
 }
 
@@ -811,14 +869,15 @@ function EditProposalReview({ id, onClose }) {
   const d = q.data;
   const p = d?.proposal;
   const names = d?.names || {};
-  const label = (key) => names[key] || key.slice(key.indexOf(':') + 1);
+  const org = useScopeOrg();
+  const label = (key) => scopePath(org.index, key, names[key]);
   const fieldValue = (key, v) => {
     if (key === 'trigger_check_ids' && Array.isArray(v)) {
       return v.length ? v.map((id) => (names['check:' + id] ? `${names['check:' + id]} (${id})` : id)).join('\n') : '—';
     }
     return editValue(v);
   };
-  const asgLabel = (a) => (a.scope_type === 'global' ? t('pol.scope.global') : t('sup.group.' + (a.scope_type === 'group' ? 'group' : a.scope_type)) + ': ' + label(a.scope_type + ':' + a.scope_id))
+  const asgLabel = (a) => (a.scope_type === 'global' ? t('pol.scope.global') : t('sup.scope.' + a.scope_type) + ': ' + label(a.scope_type + ':' + a.scope_id))
     + (a.os ? ' · ' + a.os : '') + (a.role ? ' · ' + a.role : '');
   const diff = d && !d.gone ? editDiff(d.current, d.proposed) : null;
   const canDecide = p && can(EDIT_MANAGE[p.kind]) && p.status === 'pending';
@@ -834,7 +893,7 @@ function EditProposalReview({ id, onClose }) {
   };
   const changeList = (title, items, render) => (items.length > 0 && (
     <div className="space-y-1"><div className="text-[11px] uppercase tracking-wide text-faint">{title}</div>
-      <div className="flex flex-wrap gap-1.5">{items.map((x, i) => <span key={i} className="rounded-md border border-line bg-elevated px-2 py-0.5 text-[12px] text-ink">{render(x)}</span>)}</div></div>));
+      <div className="flex flex-wrap gap-1.5">{items.map((x, i) => <span key={i} className="rounded-md border border-line bg-raised px-2 py-0.5 text-[12px] text-ink">{render(x)}</span>)}</div></div>));
   return (
     <Modal open onClose={onClose} width="max-w-3xl">
       <div className="px-5 py-4 border-b border-line flex items-center justify-between">
@@ -863,8 +922,8 @@ function EditProposalReview({ id, onClose }) {
           {changeList(t('edits.attachRemoved'), diff.attachments.removed, label)}
           {changeList(t('edits.assignAdded'), diff.assignments.added, asgLabel)}
           {changeList(t('edits.assignRemoved'), diff.assignments.removed, asgLabel)}
-          {changeList(t('edits.excluded'), diff.exclusions.added, (x) => label('agent:' + x))}
-          {changeList(t('edits.included'), diff.exclusions.removed, (x) => label('agent:' + x))}
+          {changeList(t('edits.excluded'), diff.exclusions.added, asgLabel)}
+          {changeList(t('edits.included'), diff.exclusions.removed, asgLabel)}
         </>}
       </div>
       <div className="px-5 py-3.5 border-t border-line flex items-center gap-2">
@@ -970,6 +1029,28 @@ function TargetChips({ os, role }) {
   );
 }
 
+// ScopeBadge says what a policy's assignment or exception names: a client, a
+// site, a department, a device or, for an assignment, every device.
+function ScopeBadge({ type }) {
+  const tone = type === 'agent' ? 'text-run bg-runsoft border-run/25' : type === 'group' ? 'text-ok bg-oksoft border-ok/25'
+    : type === 'site' ? 'text-warn bg-warnsoft border-warn/25' : 'text-brandhi bg-brandsoft border-brand/25';
+  return <span className={cx('inline-flex items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[10.5px] font-semibold uppercase shrink-0', tone)}>{tEnum('pol.scope', type)}</span>;
+}
+
+// ExceptionLabel is one thing a policy or patch policy leaves out: what it is,
+// its name with the client and site it is in, and how many devices are in it now,
+// once every list that says so has loaded.
+function ExceptionLabel({ exception: e, org }) {
+  const node = !org.loading && !org.error && org.index.nodes.get(scopeKey(e.scope_type, e.scope_id));
+  return (
+    <span className="flex-1 min-w-0 flex flex-wrap items-center gap-2 text-ink">
+      <ScopeBadge type={e.scope_type} />
+      <ScopePlace org={org} type={e.scope_type} id={e.scope_id} name={e.name} />
+      {node && e.scope_type !== 'agent' && org.index.devices > 0 && <span className="text-[11.5px] text-faint">{tn('bulk.devices', node.devices)}</span>}
+    </span>
+  );
+}
+
 // TaskReview shows what approving a task switches on: where and when it runs,
 // and the script itself, in full. A task that runs on check failure runs
 // where its checks fail: the review names those checks, where each applies
@@ -1040,6 +1121,7 @@ function TasksScreen() {
   // Names and definitions of the checks a task that runs on check failure is linked to.
   const checksQ = useQuery(['checks-t'], () => can('checks.view') ? api.listChecks() : Promise.resolve({ checks: [] }), { invalidateOn: ['checks'] });
   const checkNames = {}; const checksById = {}; (checksQ.data?.checks || []).forEach((c) => { checkNames[c.id] = c.name; checksById[c.id] = c; });
+  const [search, setSearch] = useState('');
   const [editing, setEditing] = useState(null);
   const [confirmToggleTask, setConfirmToggleTask] = useState(null);
   // An AI proposal is switched on through its review, never a bare toggle.
@@ -1048,6 +1130,20 @@ function TasksScreen() {
   const tasks = tasksQ.data?.tasks || [];
   const polMap = {}; (policiesQ.data?.policies || []).forEach((p) => polMap[p.id] = p);
   const scriptMap = {}; (scriptsQ.data?.scripts || []).forEach((s) => scriptMap[s.id] = s);
+  const needle = search.trim().toLowerCase();
+  const filtered = !needle ? tasks : tasks.filter((task) => {
+    const sc = scriptMap[task.script_id];
+    const attNames = (task.attachments || []).map((a) => a.name || (a.agent_id ? devMap[a.agent_id]?.hostname : '') || (a.policy_id ? polMap[a.policy_id]?.name : '') || '');
+    const fields = [
+      task.name, task.schedule_kind, task.shell, task.timezone, task.proposed_by,
+      taskSchedule(task, checkNames), sc?.name || t('tasks.inline'),
+      task.schedule_kind === 'on_check_failure' ? t('tasks.whereChecksFail') : '',
+      devMap[task.agent_id]?.hostname, polMap[task.policy_id]?.name, ...attNames,
+    ];
+    return fields.some((v) => String(v || '').toLowerCase().includes(needle));
+  });
+  const paging = useListPaging('rmm-tasks-page-size', needle);
+  const paged = pageList(filtered, paging.page, paging.pageSize);
 
   const toggle = async (task) => {
     // Task updates use PUT, so the server validates the entire schedule. Keep
@@ -1076,6 +1172,21 @@ function TasksScreen() {
         <PageHeader title={t('title.tasks')} subtitle={t('tasks.subtitle')}
         actions={can('tasks.manage') && <Button variant="primary" icon="plus" onClick={() => setEditing('new')}>{t('tasks.new')}</Button>} />
       <EditProposalsPanel kind="task" />
+      <Card className="mb-4">
+        <div className="flex flex-wrap items-center gap-2 p-2.5">
+          <div className="relative flex-1 min-w-[200px]">
+            <Icon name="search" size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+            <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t('tasks.search')} className="pl-9" />
+          </div>
+          {search && <Button variant="ghost" onClick={() => setSearch('')}>{t('action.clear')}</Button>}
+        </div>
+      </Card>
+      {tasksQ.error && tasks.length > 0 && (
+        <div role="alert" className="mb-4 rounded-xl border border-bad/30 bg-badsoft px-4 py-3 text-[12.5px] text-bad flex items-center justify-between gap-3">
+          <div><div className="font-medium">{t('dmon.loadFailed')}</div>{tasksQ.error.message && <div className="text-[12px] opacity-90">{tasksQ.error.message}</div>}</div>
+          <Button size="sm" variant="ghost" onClick={tasksQ.refetch}>{t('action.retry')}</Button>
+        </div>
+      )}
       <Card className="overflow-hidden">
         <table className="w-full text-left">
           <thead><tr className="text-[11px] uppercase tracking-wide text-faint border-b border-line">
@@ -1084,7 +1195,7 @@ function TasksScreen() {
             <th className="font-semibold px-3 py-2.5">{t('checks.col.enabled')}</th><th className="font-semibold px-4 py-2.5 text-right">{t('alerts.col.actions')}</th>
           </tr></thead>
           <tbody className="divide-y divide-line">
-            {tasks.map((task) => {
+            {paged.items.map((task) => {
               const sc = scriptMap[task.script_id];
               return (
                 <tr key={task.id} className="hover:bg-elevated/40 transition">
@@ -1099,7 +1210,10 @@ function TasksScreen() {
             })}
           </tbody>
         </table>
-        {!tasksQ.loading && tasks.length === 0 && <EmptyState icon="tasks" title={t('tasks.none')} msg={t('tasks.noneMsg')} />}
+        {!tasksQ.loading && tasksQ.error && tasks.length === 0 && <EmptyState icon="alert" title={t('dmon.loadFailed')} msg={tasksQ.error.message} action={<Button variant="secondary" icon="refresh" onClick={tasksQ.refetch}>{t('action.retry')}</Button>} />}
+        {!tasksQ.loading && !tasksQ.error && tasks.length === 0 && <EmptyState icon="tasks" title={t('tasks.none')} msg={t('tasks.noneMsg')} />}
+        {!tasksQ.loading && tasks.length > 0 && filtered.length === 0 && <EmptyState icon="search" title={t('ui.noMatches')} msg={t('tasks.noMatch')} />}
+        {!tasksQ.loading && filtered.length > 0 && <ListPager name="tasks" pageSize={paging.pageSize} onPageSize={paging.onPageSize} info={paged} onPage={paging.setPage} />}
       </Card>
       {editing && <TaskEditor task={editing === 'new' ? null : editing} onClose={() => setEditing(null)} devMap={devMap} policies={policiesQ.data?.policies || []} scripts={scriptsQ.data?.scripts || []} />}
       <ReviewModal open={!!reviewTask} onClose={() => setReviewTask(null)} busy={reviewBusy}
@@ -1217,13 +1331,13 @@ function TaskEditor({ task, onClose, devMap, policies, scripts, defaultPolicyId 
       <div className="p-5 space-y-4">
         <Field label={t('checks.name')}><Input value={name} onChange={(e) => setName(e.target.value)} placeholder={t('tasks.namePlaceholder')} /></Field>
         {!onFailure && <PolicyAttachmentActions kind="task" item={task} policyId={defaultPolicyId} onDone={onClose} />}
-        {!onFailure && <Field label={t('checks.applyTo')}><AttachmentsField value={atts} onChange={setAtts} devMap={devMap} policies={policies} /></Field>}
+        {!onFailure && <Field group label={t('checks.applyTo')}><AttachmentsField value={atts} onChange={setAtts} devMap={devMap} policies={policies} /></Field>}
         <Field label={t('tasks.col.script')}><Combobox value={scriptId} onChange={setScriptId} placeholder={t('tasks.chooseScript')}
           options={scripts.map((s) => ({ value: s.id, label: s.name }))} /></Field>
         {inline && <CodeBlock code={task.script} shell={task.shell} maxHeight={180} label={task.shell} />}
         <Field label={t('tasks.schedule')}>
           <div className="flex gap-1 p-0.5 bg-app rounded-lg border border-line2 w-fit mb-2">
-            {['interval', 'daily', 'weekly', 'on_check_failure'].filter((v) => v !== 'on_check_failure' || !defaultPolicyId || task?.schedule_kind === v).map((v) => [v, t('tasks.kind.' + v)]).map(([v, l]) => <button key={v} onClick={() => setKind(v)} className={cx('h-7 px-3 rounded-md text-[12px] font-medium transition', kind === v ? 'bg-elevated text-ink' : 'text-faint hover:text-muted')}>{l}</button>)}
+            {['interval', 'daily', 'weekly', 'on_check_failure'].filter((v) => v !== 'on_check_failure' || !defaultPolicyId || task?.schedule_kind === v).map((v) => [v, t('tasks.kind.' + v)]).map(([v, l]) => <button key={v} onClick={() => setKind(v)} className={cx('h-7 px-3 rounded-md text-[12px] font-medium transition', kind === v ? 'bg-raised text-ink shadow-sm' : 'text-faint hover:text-muted')}>{l}</button>)}
           </div>
           {kind === 'interval' && (
             <div className="flex items-center gap-2"><span className="text-[12.5px] text-muted">{t('tasks.everyLabel')}</span><Input type="number" value={Math.round(intervalSec / 60)} onChange={(e) => setIntervalSec(Number(e.target.value) * 60)} className="w-24" /><span className="text-[12.5px] text-muted">{t('tasks.minutes')}</span></div>
@@ -1287,6 +1401,8 @@ window.ReviewRow = ReviewRow;
 window.TaskReview = TaskReview;
 window.TargetSelects = TargetSelects;
 window.TargetChips = TargetChips;
+window.ScopeBadge = ScopeBadge;
+window.ExceptionLabel = ExceptionLabel;
 window.DEVICE_ROLES = DEVICE_ROLES;
 window.CheckReview = CheckReview;
 window.CHECK_TYPES = CHECK_TYPES;

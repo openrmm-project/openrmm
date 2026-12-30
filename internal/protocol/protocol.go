@@ -4,6 +4,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -20,6 +21,7 @@ const (
 	MsgJobResultAck                  = "job_result_ack"                   // server -> agent: job_result persisted, drop it from the outbox
 	MsgRemoteStart                   = "remote_start"                     // server -> agent: open a remote session
 	MsgRemoteStatus                  = "remote_status"                    // agent -> server: remote session state
+	MsgRemoteConsent                 = "remote_consent"                   // agent -> server: end-user remote approval outcome
 	MsgCredentialRotate              = "credential_rotate"                // server -> agent: persist a replacement control credential
 	MsgCredentialRotated             = "credential_rotated"               // agent -> server: replacement persisted; reconnect commits it
 	MsgCredentialRotationCancel      = "credential_rotation_cancel"       // server -> agent: restore the previous credential
@@ -47,6 +49,9 @@ const (
 	PatchModerate  = "moderate"
 	PatchOptional  = "optional"
 	PatchOther     = "other"
+	// PatchUpgrade is a Windows feature update: a new version of Windows rather
+	// than a fix for the installed one. It installs only on a person's approval.
+	PatchUpgrade = "upgrade"
 )
 
 // PatchScanMsg asks the agent to scan for missing OS patches and reply with a
@@ -95,6 +100,10 @@ type PatchReportMsg struct {
 	OS        string      `json:"os"`
 	Patches   []PatchItem `json:"patches"`
 	Error     string      `json:"error,omitempty"`
+	// ClassifiesUpgrades says this agent tells Windows feature updates apart, so
+	// its "other" is a finding. An agent that predates the field reports a
+	// feature update as "other" because it does not know better.
+	ClassifiesUpgrades bool `json:"classifies_upgrades,omitempty"`
 }
 
 // PatchInstallMsg tells the agent to install explicitly approved patch
@@ -102,6 +111,11 @@ type PatchReportMsg struct {
 type PatchInstallMsg struct {
 	RequestID   string   `json:"request_id"`
 	Identifiers []string `json:"identifiers"`
+	// FeatureUpdates marks a request that carries only Windows feature updates.
+	// They download several gigabytes and install for a long time before the
+	// restart that finishes them, so the agent allows them longer than other
+	// patches. An agent that predates the field applies its usual limit.
+	FeatureUpdates bool `json:"feature_updates,omitempty"`
 }
 
 // PatchResultItem is the per-patch install outcome.
@@ -130,8 +144,9 @@ type RebootMsg struct {
 // agent older than 0.11 sends no field at all, which leaves the stored value
 // alone.
 type HeartbeatMsg struct {
-	LoggedInUser *string       `json:"logged_in_user,omitempty"`
-	Reboot       *RebootStatus `json:"reboot,omitempty"`
+	LoggedInUser   *string       `json:"logged_in_user,omitempty"`
+	Reboot         *RebootStatus `json:"reboot,omitempty"`
+	ChatLogoSHA256 *string       `json:"chat_logo_sha256,omitempty"`
 }
 
 type Envelope struct {
@@ -162,6 +177,9 @@ type RegisterReq struct {
 	// could not read its identity key (DevicePublicKey is then empty). An older
 	// agent never sends it, which tells the two cases apart.
 	DeviceKeyStatus string `json:"device_key_status,omitempty"`
+	// ChatLogoSHA256 is the hex SHA-256 of the custom remote chat PNG logo the
+	// agent currently has cached on disk (empty when none is cached).
+	ChatLogoSHA256 string `json:"chat_logo_sha256,omitempty"`
 }
 
 // RegisterResp returns the durable identity the agent should persist locally.
@@ -217,6 +235,11 @@ type JobCancelMsg struct {
 	JobID string `json:"job_id"`
 }
 
+// WithoutNUL removes NUL characters from what a script or check printed. They
+// carry no text, and PostgreSQL refuses a value that has one: the result was
+// never stored, and the agent sent it again for good.
+func WithoutNUL(s string) string { return strings.ReplaceAll(s, "\x00", "") }
+
 // JobResultMsg is returned by the agent after running a job.
 type JobResultMsg struct {
 	JobID    string `json:"job_id"`
@@ -270,6 +293,31 @@ type RemoteStartMsg struct {
 	// GuestMode ("view" or "control") instructs the endpoint sidecar to enforce
 	// the guest allowlist and disable clipboard/file channels at the source.
 	GuestMode string `json:"guest_mode,omitempty"`
+	// RequireApproval gates desktop capture and input behind local end-user consent.
+	RequireApproval bool `json:"require_approval,omitempty"`
+	// ApprovalTimeoutSec bounds how long the consent prompt waits before auto-denying.
+	ApprovalTimeoutSec int `json:"approval_timeout_sec,omitempty"`
+	// RequesterName is the server-supplied technician username shown in the approval prompt.
+	RequesterName string `json:"requester_name,omitempty"`
+	// ChatTechName is the technician username shown in the endpoint chat window
+	// when remote.show_technician_name is enabled (empty = default "Technician").
+	ChatTechName string `json:"chat_tech_name,omitempty"`
+	// ChatCompanyName is the company name (remote.company_name) the endpoint's
+	// chat window and approval prompt show next to the logo (empty = none).
+	ChatCompanyName string `json:"chat_company_name,omitempty"`
+	// ChatLogoSHA256 identifies the custom normalized company PNG logo (empty = OpenRMM default).
+	ChatLogoSHA256 string `json:"chat_logo_sha256,omitempty"`
+	// ChatLogoPNG is the base64-encoded normalized PNG logo (<= 32 KiB), sent
+	// only when the agent has not yet reported caching ChatLogoSHA256.
+	ChatLogoPNG string `json:"chat_logo_png,omitempty"`
+}
+
+// RemoteConsentMsg reports the endpoint's end-user approval outcome over the
+// authenticated /ws/agent control channel.
+type RemoteConsentMsg struct {
+	SessionID    string `json:"session_id"`
+	Decision     string `json:"decision"`
+	EndpointUser string `json:"endpoint_user,omitempty"`
 }
 
 // Remote session kinds (RemoteStartMsg.Kind).

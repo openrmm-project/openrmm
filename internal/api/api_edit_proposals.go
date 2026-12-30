@@ -88,7 +88,7 @@ func (s *Server) editTargetVisible(r *http.Request, kind string, t *store.EditTa
 }
 
 // redactEditView keeps, for a restricted caller, only the attachments,
-// excluded devices and trigger checks it may see; an unrestricted one sees the
+// exceptions and trigger checks it may see; an unrestricted one sees the
 // view as it is.
 func (s *Server) redactEditView(r *http.Request, v *models.EditView) {
 	uid := s.scopeUserID(r)
@@ -114,6 +114,13 @@ func (s *Server) redactEditView(r *http.Request, v *models.EditView) {
 		}
 	}
 	v.Exclusions = excl
+	scopes := v.ExcludedScopes[:0:0]
+	for _, e := range v.ExcludedScopes {
+		if ok, err := s.store.ExceptionVisibleToUser(r.Context(), uid, e); err == nil && ok {
+			scopes = append(scopes, e)
+		}
+	}
+	v.ExcludedScopes = scopes
 	if ids := stringSliceField(v.Fields["trigger_check_ids"]); len(ids) > 0 {
 		fields := make(map[string]any, len(v.Fields))
 		for k, val := range v.Fields {
@@ -323,7 +330,11 @@ func (s *Server) editNames(r *http.Request, views ...models.EditView) map[string
 		for _, id := range v.Exclusions {
 			agent(id)
 		}
+		scopes := make([]models.ScopeRef, 0, len(v.Assignments)+len(v.ExcludedScopes))
 		for _, a := range v.Assignments {
+			scopes = append(scopes, models.ScopeRef{ScopeType: a.ScopeType, ScopeID: a.ScopeID})
+		}
+		for _, a := range append(scopes, v.ExcludedScopes...) {
 			if a.ScopeType == models.ScopeAgent {
 				agent(a.ScopeID)
 				continue
@@ -331,7 +342,7 @@ func (s *Server) editNames(r *http.Request, views ...models.EditView) map[string
 			if uid != "" || a.ScopeID == "" {
 				continue // scope names are an administrator's view; policies are global
 			}
-			add(a.ScopeType+":"+a.ScopeID, a.ScopeID, func() (string, error) { return s.store.ScopeName(ctx, a.ScopeType, a.ScopeID) })
+			add(a.String(), a.ScopeID, func() (string, error) { return s.store.ScopeName(ctx, a.ScopeType, a.ScopeID) })
 		}
 		if hasPermission(r, models.PermChecksView) {
 			for _, id := range stringSliceField(v.Fields["trigger_check_ids"]) {
@@ -722,15 +733,15 @@ func (s *Server) editSteps(p *models.EditProposal, t *store.EditTarget, c *model
 			}
 			steps = append(steps, editStep{name, delAsg, map[string]string{"aid": aid}, nil})
 		}
-		for _, agentID := range c.IncludeDevices {
-			steps = append(steps, editStep{"include " + agentID, delExcl, map[string]string{"id": id, "agentID": agentID}, nil})
+		for _, e := range c.Inclusions() {
+			steps = append(steps, editStep{"include " + e.String(), delExcl, map[string]string{"id": id, "scopeType": e.ScopeType, "scopeID": e.ScopeID}, nil})
 		}
 		for _, a := range c.AddAssignments {
 			steps = append(steps, editStep{"assign " + a.ScopeType + ":" + a.ScopeID, addAsg, map[string]string{"id": id},
 				assignmentTarget{ScopeType: a.ScopeType, ScopeID: a.ScopeID, OS: a.OS, Role: a.Role}})
 		}
-		for _, agentID := range c.ExcludeDevices {
-			steps = append(steps, editStep{"exclude " + agentID, addExcl, map[string]string{"id": id}, map[string]string{"agent_id": agentID}})
+		for _, e := range c.Exclusions() {
+			steps = append(steps, editStep{"exclude " + e.String(), addExcl, map[string]string{"id": id}, e})
 		}
 	}
 	return steps

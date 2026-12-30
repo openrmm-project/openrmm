@@ -483,7 +483,7 @@ func TestUnverifiedReportsPreserveVersionsMetadataAndInstallResults(t *testing.T
 	if _, err = f.st.SetApproval(f.ctx, p.PatchID, "agent", f.agent, "approve", "manual", "operator"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.st.ClaimApprovedPatches(f.ctx, f.agent, nil); err != nil {
+	if _, _, err = f.st.ClaimApprovedPatches(f.ctx, f.agent, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.report(t, "", protocol.PatchScanLegacy, "", stale)
@@ -520,7 +520,7 @@ func TestScanStartedBeforeInstallCannotReopenOrEraseClaim(t *testing.T) {
 				t.Fatal(err)
 			}
 			pending := f.reserve(t, true)
-			if _, err := f.st.ClaimApprovedPatches(f.ctx, f.agent, nil); err != nil {
+			if _, _, err := f.st.ClaimApprovedPatches(f.ctx, f.agent, nil); err != nil {
 				t.Fatal(err)
 			}
 			if omitted {
@@ -568,7 +568,7 @@ func TestScanCannotEraseMoreRecentInstallFailure(t *testing.T) {
 			if _, err := f.st.SetApproval(f.ctx, p.PatchID, "agent", f.agent, "approve", "manual", "operator"); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := f.st.ClaimApprovedPatches(f.ctx, f.agent, nil); err != nil {
+			if _, _, err := f.st.ClaimApprovedPatches(f.ctx, f.agent, nil); err != nil {
 				t.Fatal(err)
 			}
 			pending := f.reserve(t, true)

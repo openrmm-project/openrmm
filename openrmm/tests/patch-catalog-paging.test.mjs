@@ -16,7 +16,7 @@ const patch = (i, extra = {}) => ({ id: 'p-' + i, title: 'Update ' + String(i).p
 const catalog = (n, extra) => Array.from({ length: n }, (_, i) => patch(i + 1, typeof extra === 'function' ? extra(i + 1) : extra));
 
 function harness({ patches = [], stored = null } = {}) {
-  const states = [], calls = []; let cursor = 0;
+  const states = []; let cursor = 0;
   const data = { patches };
   const storage = new Map(stored == null ? [] : [['rmm-patch-catalog-page-size', stored]]);
   const sandbox = {
@@ -25,7 +25,7 @@ function harness({ patches = [], stored = null } = {}) {
     useAuth: () => ({ can: () => true, user: { id: 'user-1' } }),
     useToast: () => ({ success() {}, error() {}, info() {} }),
     useQuery: () => ({ data, loading: false }),
-    api: { async approvePatch(id, body) { calls.push([id, body.decision]); } },
+    api: {},
     localStorage: { getItem: (k) => (storage.has(k) ? storage.get(k) : null), setItem: (k, v) => storage.set(k, v) },
     t: (key, values) => key + (values ? JSON.stringify(values) : ''), tn: (key) => key, tEnum: (key, value) => key + '.' + value,
     cx: (...args) => args.filter(Boolean).join(' '), timeAgo: (v) => 'ago:' + v, Date,
@@ -35,6 +35,8 @@ function harness({ patches = [], stored = null } = {}) {
   vm.createContext(sandbox);
   vm.runInContext(osFamilySource + '\nwindow.osFamily = osFamily;', sandbox);
   vm.runInContext(transformSync(source.slice(0, source.indexOf('function PoliciesTab(')), { loader: 'jsx' }).code, sandbox);
+  // The dialog has tests of its own (patch-decision-scope).
+  vm.runInContext("PatchDecisionModal = 'PatchDecisionModal'", sandbox);
   let tree;
   const render = () => { cursor = 0; tree = sandbox.CatalogTab(); return tree; };
   const find = (node, predicate, results = []) => { if (!node || typeof node !== 'object') return results; if (predicate(node)) results.push(node); (node.children || []).flat(Infinity).forEach((child) => find(child, predicate, results)); return results; };
@@ -47,7 +49,7 @@ function harness({ patches = [], stored = null } = {}) {
   const osSelect = () => find(tree, (n) => n.type === 'Select' && n.props['data-filter'] === 'os')[0];
   const listButton = (key) => find(tree, (n) => n.type === 'button' && n.children.flat(Infinity).includes('patches.list.' + key))[0];
   const search = () => find(tree, (n) => n.type === 'Input')[0];
-  return { data, calls, storage, render, shown, pager, pagerText, nav, select, osSelect, listButton, search, find: (p) => find(tree, p), text: (n) => text(n) };
+  return { data, storage, render, shown, pager, pagerText, nav, select, osSelect, listButton, search, find: (p) => find(tree, p), text: (n) => text(n) };
 }
 
 test('a large catalog is drawn a page at a time', () => {
@@ -124,8 +126,8 @@ test('each list and each search starts at its first page and pages its own rows'
   ui.render();
   ui.search().props.onChange({ target: { value: 'Update 00' } });
   ui.render();
-  assert.match(ui.pagerText(), /"page":1,"pages":1/);
-  assert.match(ui.pagerText(), /"total":33/);
+  assert.equal(ui.shown().length, 33);
+  assert.equal(ui.pager(), undefined, 'pager hidden when filtered down to <= 50 rows');
   assert.ok(ui.shown().every((id) => Number(id.slice(2)) < 100 && Number(id.slice(2)) % 3 === 0));
 });
 
@@ -145,7 +147,7 @@ test('a list that shrinks under the open page falls back to its last page', () =
   assert.equal(ui.shown()[0], 'p-1', 'Previous goes back from the page shown, not the one that vanished');
 });
 
-test("actions on a later page act on that page's own rows", async () => {
+test("actions on a later page act on that page's own rows", () => {
   const ui = harness({ patches: catalog(150) });
   ui.render();
   ui.nav('rep.nextPage').props.onClick();
@@ -156,20 +158,30 @@ test("actions on a later page act on that page's own rows", async () => {
   const walk = (n) => { if (!n || typeof n !== 'object') return; if (n.type === 'Button' && n.props.variant === 'success') buttons.push(n); (n.children || []).flat(Infinity).forEach(walk); };
   walk(row);
   assert.equal(buttons.length, 1);
-  await buttons[0].props.onClick();
-  assert.deepEqual(ui.calls, [['p-120', 'approve']]);
+  buttons[0].props.onClick();
+  ui.render();
+  const dialog = ui.find((n) => n.type === 'PatchDecisionModal')[0];
+  assert.deepEqual([dialog.props.patch.id, dialog.props.decision], ['p-120', 'approve']);
 });
 
-test('an empty or one-page catalog has no pager surprises', () => {
+test('an empty or up-to-50 catalog hides the pager; 51+ shows it', () => {
   const none = harness({ patches: [] });
   none.render();
   assert.equal(none.pager(), undefined, 'no pager under the empty state');
   const few = harness({ patches: catalog(3) });
   few.render();
   assert.equal(few.shown().length, 3);
-  assert.match(few.pagerText(), /"range":"1–3","total":3/);
-  assert.equal(few.nav('rep.prevPage').props.disabled, true);
-  assert.equal(few.nav('rep.nextPage').props.disabled, true);
+  assert.equal(few.pager(), undefined, 'no pager for 3 items');
+  const atMin = harness({ patches: catalog(50) });
+  atMin.render();
+  assert.equal(atMin.shown().length, 50);
+  assert.equal(atMin.pager(), undefined, 'no pager at minimum page size (50)');
+  const overMin = harness({ patches: catalog(51) });
+  overMin.render();
+  assert.equal(overMin.shown().length, 51);
+  assert.match(overMin.pagerText(), /"range":"1–51","total":51/);
+  assert.equal(overMin.nav('rep.prevPage').props.disabled, true);
+  assert.equal(overMin.nav('rep.nextPage').props.disabled, true);
 });
 
 test('the operating-system filter narrows the rows and the list counts, and starts at page 1', () => {
@@ -192,7 +204,7 @@ test('the operating-system filter narrows the rows and the list counts, and star
   assert.equal(ui.osSelect().props.value, 'Windows');
   assert.equal(ui.shown().length, 30);
   assert.ok(ui.shown().every((id) => Number(id.slice(2)) > 1000 && Number(id.slice(2)) < 2000));
-  assert.match(ui.pagerText(), /"page":1,"pages":1/, 'a new system starts at the first page');
+  assert.equal(ui.pager(), undefined, 'pager hidden when Windows filter has <= 50 rows');
   assert.match(ui.text(ui.listButton('all')), /\b30\b/, 'the list counts follow the chosen system');
   assert.match(ui.text(ui.listButton('approved')), /\b15\b/);
 

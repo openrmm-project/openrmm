@@ -12,9 +12,11 @@ import (
 )
 
 const (
-	maxInventoryBytes      = 8 << 20 // same ceiling as the agent WebSocket frame
-	maxInventoryDepth      = 32
-	maxInventoryJSONTokens = 50000 // keys, values, and opening/closing containers
+	maxInventoryBytes = 8 << 20 // same ceiling as the agent WebSocket frame
+	maxInventoryDepth = 32
+	// Keys, values, and opening/closing containers. Sized for the agent's
+	// 5,000 software entries of 14 tokens each, with room for the rest.
+	maxInventoryJSONTokens = 100000
 )
 
 const (

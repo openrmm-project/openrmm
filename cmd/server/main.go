@@ -154,6 +154,7 @@ func main() {
 		WithServerVersion(version).
 		WithRetention(cfg.AlertRetentionDays, cfg.CheckResultRetentionDays, cfg.NotificationRetentionDays).
 		WithAuditRetention(cfg.AuditRetentionDays).
+		WithSoftwareChangeRetention(cfg.SoftwareHistoryDays).
 		WithDeviceHistoryRetention(cfg.DeviceHistoryRetentionDays)
 
 	srv := api.New(cfg, st, h, jobSvc, remoteMgr, relay, chat, sched, patchSvc)

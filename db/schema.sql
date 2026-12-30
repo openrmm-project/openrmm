@@ -1864,3 +1864,29 @@ DROP TRIGGER IF EXISTS trg_prune_policy_exclusions_client ON clients;
 CREATE TRIGGER trg_prune_policy_exclusions_client
     AFTER DELETE ON clients
     FOR EACH ROW EXECUTE FUNCTION prune_policy_exclusions('client');
+
+-- Migration 058: software change log, written by diffing inventory snapshots.
+CREATE TABLE IF NOT EXISTS software_changes (
+    id           UUID PRIMARY KEY,
+    agent_id     UUID NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    name         TEXT NOT NULL,
+    version      TEXT NOT NULL DEFAULT '',
+    manufacturer TEXT NOT NULL DEFAULT '',
+    -- 'machine', or 'user:<SID>' for one Windows user's install.
+    scope        TEXT NOT NULL DEFAULT '',
+    change       TEXT NOT NULL,
+    observed_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT software_changes_change_valid CHECK (change IN ('added', 'removed'))
+);
+-- A device's history, newest first.
+CREATE INDEX IF NOT EXISTS idx_software_changes_agent ON software_changes (agent_id, observed_at DESC);
+-- "When did this app appear across the fleet", and retention by age.
+CREATE INDEX IF NOT EXISTS idx_software_changes_name ON software_changes (lower(name), observed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_software_changes_observed ON software_changes (observed_at);
+
+-- The last complete software list of a device whose current snapshot has an
+-- incomplete one, so that a failed or partial collection neither loses the
+-- changes made meanwhile nor reads as everything being removed. NULL otherwise,
+-- which is nearly always: the snapshot itself then holds the list the next one
+-- is compared with, and nothing is stored twice.
+ALTER TABLE inventory ADD COLUMN IF NOT EXISTS software_last_complete JSONB;

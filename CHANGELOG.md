@@ -6,6 +6,37 @@ tag.
 
 ## [Unreleased]
 
+### Added
+
+- **Fuller software inventory and a software change log.** Groundwork for
+  vulnerability response: knowing exactly what software each device has and
+  when it changed.
+  - Windows agents also list software installed for one user (each loaded
+    profile's uninstall key, kept while the user is signed out) and Store/MSIX
+    apps, and no longer collapse installs that share a display name, so an old
+    copy beside a new one stays visible.
+  - Linux agents report what distribution advisories are matched on: the source
+    package and its version (dpkg), the epoch, release, source RPM and
+    architecture (rpm), and the distribution's identity from `/etc/os-release`.
+    Packages removed with their configuration left behind are no longer listed.
+    An rpm package's version now reads `epoch:version-release`.
+  - Each entry carries `scope` (`machine` or `user:<SID>`), and `preinstalled`
+    when it came with the operating system (Windows' provisioned Store apps,
+    macOS's system applications); the device view hides those until asked, and a
+    search still finds them. Agents report up to 5,000 entries (was 600, cut
+    silently), with `software_total`, `software_truncated` and
+    `software_partial`. The server accepts snapshots of up to 100,000 JSON
+    tokens (was 50,000) to fit them, so update the server before the agents: an
+    older server refuses the inventory of a device with several thousand
+    packages.
+  - `software_changes` (migration 058) records when each version appeared on or
+    left a device, compared between complete lists only;
+    `GET /api/devices/{id}/software-changes` lists them and
+    `RMM_SOFTWARE_CHANGE_RETENTION_DAYS` (default 400) bounds them.
+  - The software report and its CSV gain `scope` and `preinstalled` columns
+    (last). AI and MCP `get_inventory` shows at most 600 software entries,
+    as before.
+
 ## [0.15.1] - 2026-12-26
 
 ### Fixed

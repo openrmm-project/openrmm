@@ -564,7 +564,44 @@ func getInventory(ctx context.Context, tc ToolContext, args json.RawMessage) (an
 	if err != nil {
 		return nil, err
 	}
+	inv.Data = inventoryForModel(inv.Data)
 	return inv, nil
+}
+
+// maxModelSoftware is how many software entries get_inventory shows the
+// model. Agents report up to 5,000; a Linux server's full package list would
+// fill the conversation, and inventory_report answers "is X installed" by
+// counting in the database instead.
+const maxModelSoftware = 600
+
+// inventoryForModel trims the software list for the model to maxModelSoftware
+// entries, with a note of what was left out.
+func inventoryForModel(data json.RawMessage) json.RawMessage {
+	var snapshot map[string]json.RawMessage
+	if json.Unmarshal(data, &snapshot) != nil {
+		return data
+	}
+	var software []json.RawMessage
+	if raw, ok := snapshot["software"]; !ok || json.Unmarshal(raw, &software) != nil || software == nil {
+		return data
+	}
+	omitted := len(software) - maxModelSoftware
+	if omitted <= 0 {
+		return data
+	}
+	software = software[:maxModelSoftware]
+	snapshot["software_omitted"], _ = json.Marshal(omitted)
+	snapshot["software_note"], _ = json.Marshal("The software list is cut short here. To ask whether something is installed, use inventory_report with report_type \"software\" and match.")
+	trimmed, err := json.Marshal(software)
+	if err != nil {
+		return data
+	}
+	snapshot["software"] = trimmed
+	out, err := json.Marshal(snapshot)
+	if err != nil {
+		return data
+	}
+	return out
 }
 
 func listPatches(ctx context.Context, tc ToolContext, args json.RawMessage) (any, error) {

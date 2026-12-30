@@ -182,7 +182,18 @@ Units of work targeted at an agent.
 | secret_redactions | text | ciphertext of the secret values actually sent, used only to mask the result; never returned by the API |
 
 ### `inventory`
-Latest snapshot per agent (`agent_id` PK, `data` jsonb, `collected_at`).
+Latest snapshot per agent (`agent_id` PK, `data` jsonb, `collected_at`), and
+`software_last_complete` (migration 058): the last complete software list, set
+only while the current snapshot holds an incomplete one. Otherwise the snapshot
+itself is what the next list is compared with to write `software_changes`, and
+nothing is stored twice.
+
+### `software_changes`
+When a software version appeared on or left a device (migration 058,
+[15](15-reports.md#software-change-log)): `agent_id` (cascade delete), `name`,
+`version`, `manufacturer`, `scope` (`machine` or `user:<SID>`), `change`
+(`added` or `removed`) and `observed_at`. Pruned after
+`RMM_SOFTWARE_CHANGE_RETENTION_DAYS` (default 400; 0 keeps all).
 
 ### `remote_sessions`
 Brokered remote-access sessions (id, agent_id, provider, status, token,
@@ -600,7 +611,7 @@ policies 1───* policy_assignments   (scope: client | site | agent)
 policies 1───* checks / tasks        (or owned directly by an agent)
 agents 1───* jobs 0..1───* tasks     (jobs.task_id, for scheduled runs)
 agents 1───1 inventory
-agents 1───* check_results / alerts / remote_sessions
+agents 1───* check_results / alerts / remote_sessions / software_changes
 checks 1───* check_results
 roles 1───* role_permissions
 users 1───* sessions / user_scopes / user_recovery_codes

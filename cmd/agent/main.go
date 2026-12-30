@@ -1743,6 +1743,11 @@ func collectInventory() json.RawMessage {
 	data["hardware"] = collectHardware()
 	data["network_interfaces"] = collectNetwork()
 	addSoftware(data, collectSoftware())
+	if runtime.GOOS == "linux" {
+		if rel := osRelease(os.ReadFile); rel != nil {
+			data["os_release"] = rel
+		}
+	}
 	raw, err := json.Marshal(data)
 	if err != nil {
 		log.Printf("inventory: snapshot encoding failed: %T", err)

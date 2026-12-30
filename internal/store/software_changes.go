@@ -89,28 +89,57 @@ func diffSoftware(prev, next []softwareEntry) (added, removed []softwareEntry) {
 	return added, removed
 }
 
+// softwareBeforeSnapshot locks the device's inventory row and returns what
+// recordSoftwareChanges needs of it before the snapshot is replaced: the
+// software part of the current snapshot, and the list set aside if there is
+// one. The row is created first when there is none, so that two first
+// snapshots arriving together are compared one after the other as well.
+func softwareBeforeSnapshot(ctx context.Context, tx pgx.Tx, agentID string) (current, setAside []byte, err error) {
+	if _, err = tx.Exec(ctx, `INSERT INTO inventory (agent_id, data) VALUES ($1, '{}') ON CONFLICT (agent_id) DO NOTHING`, agentID); err != nil {
+		return nil, nil, err
+	}
+	err = tx.QueryRow(ctx, `
+		SELECT jsonb_build_object('software', data->'software', 'software_total', data->'software_total',
+		           'software_truncated', COALESCE(data->'software_truncated', 'false'),
+		           'software_partial', COALESCE(data->'software_partial', 'false')),
+		       software_last_complete
+		FROM inventory WHERE agent_id=$1 FOR UPDATE`, agentID).Scan(&current, &setAside)
+	return current, setAside, err
+}
+
 // recordSoftwareChanges compares a new snapshot's software with the device's
 // last complete list, inside the transaction that stores the snapshot, and
-// writes what changed. An incomplete snapshot is not compared and leaves the
-// last complete list as it was; the first complete list writes no changes.
-func recordSoftwareChanges(ctx context.Context, tx pgx.Tx, agentID string, nextData []byte) error {
+// writes what changed. current and setAside come from softwareBeforeSnapshot.
+//
+// The last complete list is normally the snapshot being replaced, so nothing
+// is stored twice. Only when an incomplete snapshot replaces a complete one is
+// the complete list set aside in software_last_complete, until the next
+// complete snapshot has been compared with it. The first complete list writes
+// no changes.
+func recordSoftwareChanges(ctx context.Context, tx pgx.Tx, agentID string, current, setAside, nextData []byte) error {
+	var prev []softwareEntry
+	known := setAside != nil && json.Unmarshal(setAside, &prev) == nil
+	if !known {
+		prev, known = completeSoftwareList(current)
+	}
 	next, ok := completeSoftwareList(nextData)
 	if !ok {
-		return nil
-	}
-	var prevRaw []byte
-	if err := tx.QueryRow(ctx, `SELECT software_last_complete FROM inventory WHERE agent_id=$1`, agentID).Scan(&prevRaw); err != nil {
+		if !known || setAside != nil {
+			return nil
+		}
+		compact, err := json.Marshal(prev)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE inventory SET software_last_complete=$2 WHERE agent_id=$1`, agentID, compact)
 		return err
 	}
-	compact, err := json.Marshal(next)
-	if err != nil {
-		return err
+	if setAside != nil {
+		if _, err := tx.Exec(ctx, `UPDATE inventory SET software_last_complete=NULL WHERE agent_id=$1`, agentID); err != nil {
+			return err
+		}
 	}
-	if _, err := tx.Exec(ctx, `UPDATE inventory SET software_last_complete=$2 WHERE agent_id=$1`, agentID, compact); err != nil {
-		return err
-	}
-	var prev []softwareEntry
-	if prevRaw == nil || json.Unmarshal(prevRaw, &prev) != nil {
+	if !known {
 		return nil // nothing to compare with yet: this list is the starting point
 	}
 	added, removed := diffSoftware(prev, next)
@@ -130,7 +159,7 @@ func recordSoftwareChanges(ctx context.Context, tx pgx.Tx, agentID string, nextD
 	}
 	add(removed, "removed")
 	add(added, "added")
-	_, err = tx.Exec(ctx, `
+	_, err := tx.Exec(ctx, `
 		INSERT INTO software_changes (id, agent_id, name, version, manufacturer, scope, change)
 		SELECT id::uuid, $1, name, version, manufacturer, scope, change
 		FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])

@@ -633,7 +633,7 @@ func querySystem(ctx context.Context) (any, error) {
 // ---- software ----
 
 func querySoftware(ctx context.Context, req protocol.DeviceQueryRequest) (any, error) {
-	var all []map[string]string
+	var all []softwareEntry
 	switch runtime.GOOS {
 	case "windows":
 		all = softwareWindows(ctx)
@@ -642,9 +642,9 @@ func querySoftware(ctx context.Context, req protocol.DeviceQueryRequest) (any, e
 	case "darwin":
 		all = softwareDarwin(ctx)
 	}
-	out := []map[string]string{}
+	out := []softwareEntry{}
 	for _, sw := range all {
-		if matchesName(req.Params["name"], sw["name"]) {
+		if matchesName(req.Params["name"], sw.Name) {
 			out = append(out, sw)
 		}
 	}

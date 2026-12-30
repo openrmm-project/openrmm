@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,17 +15,77 @@ const (
 	sidBob   = "S-1-12-1-1234567890-1234567890-1234567890-1234567890"
 )
 
-func TestParseTabbedSoftwareIncludesManufacturerAndHandle(t *testing.T) {
-	rows := parseTabbed([]byte("alpha\t1.2.3\tExample Corp\nbeta\t4.5.6\n"), handleDpkg)
-	if len(rows) != 2 {
-		t.Fatalf("rows = %d, want 2", len(rows))
+// What dpkg-query prints for dpkgFormat, from a Debian container, plus a package
+// removed with its configuration left behind, one dpkg only knows of, and one on
+// hold. libssl3 is why the source package matters: advisories name openssl.
+func TestParseDpkg(t *testing.T) {
+	rows := parseDpkg([]byte("ii \tlibssl3\t3.0.15-1~deb12u1\topenssl\t3.0.15-1~deb12u1\tDebian OpenSSL Team <pkg-openssl-devel@alioth-lists.debian.net>\n" +
+		"ii \tbsdutils\t1:2.38.1-5+deb12u3\tutil-linux\t2.38.1-5+deb12u3\tutil-linux packagers <util-linux@packages.debian.org>\n" +
+		"rc \told-kernel\t6.1.0-10\tlinux\t6.1.38-1\tDebian Kernel Team\n" +
+		"un \tnever-installed\t\t\t\t\n" +
+		"hi \theld\t1.0\theld\t1.0\n\n"))
+	want := []softwareEntry{
+		{Name: "libssl3", Version: "3.0.15-1~deb12u1", Manufacturer: "Debian OpenSSL Team <pkg-openssl-devel@alioth-lists.debian.net>", Scope: "machine", SourcePackage: "openssl", SourceVersion: "3.0.15-1~deb12u1", key: "dpkg:libssl3"},
+		{Name: "bsdutils", Version: "1:2.38.1-5+deb12u3", Manufacturer: "util-linux packagers <util-linux@packages.debian.org>", Scope: "machine", SourcePackage: "util-linux", SourceVersion: "2.38.1-5+deb12u3", key: "dpkg:bsdutils"},
+		{Name: "held", Version: "1.0", Scope: "machine", SourcePackage: "held", SourceVersion: "1.0", key: "dpkg:held"},
 	}
-	want := map[string]string{"name": "alpha", "version": "1.2.3", "manufacturer": "Example Corp", "scope": "machine", "handle": "dpkg:alpha"}
-	if !reflect.DeepEqual(rows[0], want) {
-		t.Errorf("row = %v, want %v", rows[0], want)
+	if !reflect.DeepEqual(rows, want) {
+		t.Fatalf("rows = %+v\nwant %+v", rows, want)
 	}
-	if got := rows[1]["manufacturer"]; got != "" {
-		t.Errorf("missing manufacturer = %q, want empty", got)
+}
+
+// What rpm prints for rpmFormat: the epoch and release are part of the version
+// a fix is compared with, and a public key has no source RPM.
+func TestParseRpm(t *testing.T) {
+	rows := parseRpm([]byte("openssl-libs\t1:3.2.2-6.el9_5\topenssl-3.2.2-6.el9_5.src.rpm\tx86_64\tRocky Enterprise Software Foundation\n" +
+		"openssl-libs\t1:3.2.2-6.el9_5\topenssl-3.2.2-6.el9_5.src.rpm\ti686\tRocky Enterprise Software Foundation\n" +
+		"gpg-pubkey\t0:350d275d-6279464b\t(none)\t(none)\t(none)\n"))
+	want := []softwareEntry{
+		{Name: "openssl-libs", Version: "1:3.2.2-6.el9_5", Manufacturer: "Rocky Enterprise Software Foundation", Scope: "machine", SourceRPM: "openssl-3.2.2-6.el9_5.src.rpm", Arch: "x86_64", key: "rpm:openssl-libs.x86_64"},
+		{Name: "openssl-libs", Version: "1:3.2.2-6.el9_5", Manufacturer: "Rocky Enterprise Software Foundation", Scope: "machine", SourceRPM: "openssl-3.2.2-6.el9_5.src.rpm", Arch: "i686", key: "rpm:openssl-libs.i686"},
+		{Name: "gpg-pubkey", Version: "0:350d275d-6279464b", Scope: "machine", key: "rpm:gpg-pubkey."},
+	}
+	if !reflect.DeepEqual(rows, want) {
+		t.Fatalf("rows = %+v\nwant %+v", rows, want)
+	}
+	if got := sortSoftware(rows); len(got) != 3 {
+		t.Fatalf("sorted = %+v; the 32-bit copy is an install of its own", got)
+	}
+}
+
+func TestOSRelease(t *testing.T) {
+	const debian = "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"12\"\nVERSION_CODENAME=bookworm\nID=debian\nHOME_URL=\"https://www.debian.org/\"\n"
+	want := map[string]string{"id": "debian", "version_id": "12", "version_codename": "bookworm", "pretty_name": "Debian GNU/Linux 12 (bookworm)"}
+	for _, path := range []string{"/etc/os-release", "/usr/lib/os-release"} {
+		got := osRelease(func(p string) ([]byte, error) {
+			if p == path {
+				return []byte(debian), nil
+			}
+			return nil, os.ErrNotExist
+		})
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %v, want %v", path, got, want)
+		}
+	}
+	if got := osRelease(func(string) ([]byte, error) { return nil, os.ErrNotExist }); got != nil {
+		t.Errorf("no file: %v, want nothing reported", got)
+	}
+}
+
+// The key is how the agent tells installs apart. Nothing off the device needs a
+// registry path or a package id, so it must never leave in a snapshot or in the
+// answer to a device query, which is the same type.
+func TestSoftwareEntryReportsNoKey(t *testing.T) {
+	raw, err := json.Marshal(newSoftware("7-Zip", "23.01", "Igor Pavlov", "machine", `reg:HKEY_LOCAL_MACHINE\x`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(raw), `{"name":"7-Zip","version":"23.01","manufacturer":"Igor Pavlov","scope":"machine"}`; got != want {
+		t.Fatalf("entry = %s, want %s", got, want)
+	}
+	raw, _ = json.Marshal(softwareEntry{Name: "Calculator", Preinstalled: true})
+	if !strings.Contains(string(raw), `"preinstalled":"true"`) {
+		t.Fatalf("entry = %s; preinstalled is the text the server and console compare with", raw)
 	}
 }
 
@@ -33,22 +94,22 @@ func TestParseDarwinSoftwareIncludesSigningIdentityAndPath(t *testing.T) {
 	if len(rows) != 4 {
 		t.Fatalf("rows = %d, want 4", len(rows))
 	}
-	for i, want := range []string{"", "", "true", ""} {
-		if got := rows[i][preinstalledKey]; got != want {
-			t.Errorf("%s: preinstalled = %q, want %q (only the system volume's apps)", rows[i]["name"], got, want)
+	for i, want := range []bool{false, false, true, false} {
+		if got := rows[i].Preinstalled; got != want {
+			t.Errorf("%s: preinstalled = %v, want %v (only the system volume's apps)", rows[i].Name, got, want)
 		}
 	}
-	if got := rows[0]["manufacturer"]; !strings.Contains(got, "Example Corp") {
+	if got := rows[0].Manufacturer; !strings.Contains(got, "Example Corp") {
 		t.Errorf("manufacturer = %q, want signing identity", got)
 	}
-	if got := rows[0]["handle"]; got != "app:/Applications/Example App.app" {
-		t.Errorf("handle = %q", got)
+	if got := rows[0].key; got != "app:/Applications/Example App.app" {
+		t.Errorf("key = %q", got)
 	}
-	if got := rows[1]["manufacturer"]; got != "apple" {
+	if got := rows[1].Manufacturer; got != "apple" {
 		t.Errorf("fallback manufacturer = %q, want apple", got)
 	}
-	if got := rows[1]["handle"]; got != "" {
-		t.Errorf("no path must give no handle, got %q", got)
+	if got := rows[1].key; got != "" {
+		t.Errorf("no path must give no key, got %q", got)
 	}
 }
 
@@ -74,7 +135,7 @@ func TestParseWindowsSoftwareScan(t *testing.T) {
 	if len(scan.Items) != 3 {
 		t.Fatalf("items = %v; an entry without a name or with a non-user scope must be dropped", scan.Items)
 	}
-	if scan.Items[1]["scope"] != "user:"+sidAlice || !strings.HasPrefix(scan.Items[1]["handle"], "reg:HKEY_USERS") {
+	if scan.Items[1].Scope != "user:"+sidAlice || !strings.HasPrefix(scan.Items[1].key, "reg:HKEY_USERS") {
 		t.Errorf("per-user item = %v", scan.Items[1])
 	}
 }
@@ -105,20 +166,20 @@ func TestParseWindowsSoftwareScanAcceptsOneItemAndNoUsers(t *testing.T) {
 // Sort-Object DisplayName -Unique used to keep one entry per display name, so
 // an old copy beside a new one disappeared. Only exact repeats may go.
 func TestSortSoftwareKeepsSameNamedInstalls(t *testing.T) {
-	sw := sortSoftware([]map[string]string{
-		softwareItem("Reader", "24.1", "Adobe", "user:"+sidAlice, "reg:HKEY_USERS\\a\\Reader"),
-		softwareItem("Reader", "24.1", "Adobe", "machine", "reg:HKLM\\64\\Reader"),
-		softwareItem("Reader", "19.0", "Adobe", "machine", "reg:HKLM\\32\\Reader"),
-		softwareItem("Reader", "19.0", "Adobe", "machine", "reg:HKLM\\32\\Reader"),
-		softwareItem("Reader", "19.0", "Adobe", "machine", "reg:HKLM\\64\\Reader19"),
-		softwareItem("alpha", "1", "", "machine", ""),
-		softwareItem("alpha", "1", "", "machine", ""),
-		softwareItem("Teams", "25.1", "Microsoft", "user:"+sidAlice, "appx:MSTeams_25.1"),
-		softwareItem("Teams", "25.1", "Microsoft", "user:"+sidBob, "appx:MSTeams_25.1"),
+	sw := sortSoftware([]softwareEntry{
+		newSoftware("Reader", "24.1", "Adobe", "user:"+sidAlice, "reg:HKEY_USERS\\a\\Reader"),
+		newSoftware("Reader", "24.1", "Adobe", "machine", "reg:HKLM\\64\\Reader"),
+		newSoftware("Reader", "19.0", "Adobe", "machine", "reg:HKLM\\32\\Reader"),
+		newSoftware("Reader", "19.0", "Adobe", "machine", "reg:HKLM\\32\\Reader"),
+		newSoftware("Reader", "19.0", "Adobe", "machine", "reg:HKLM\\64\\Reader19"),
+		newSoftware("alpha", "1", "", "machine", ""),
+		newSoftware("alpha", "1", "", "machine", ""),
+		newSoftware("Teams", "25.1", "Microsoft", "user:"+sidAlice, "appx:MSTeams_25.1"),
+		newSoftware("Teams", "25.1", "Microsoft", "user:"+sidBob, "appx:MSTeams_25.1"),
 	})
 	var got []string
 	for _, s := range sw {
-		got = append(got, s["name"]+" "+s["version"]+" "+s["scope"])
+		got = append(got, s.Name+" "+s.Version+" "+s.Scope)
 	}
 	want := []string{"alpha 1 machine", "Reader 19.0 machine", "Reader 19.0 machine", "Reader 24.1 machine", "Reader 24.1 user:" + sidAlice,
 		"Teams 25.1 user:" + sidBob, "Teams 25.1 user:" + sidAlice} // scopes sort as text
@@ -140,13 +201,10 @@ func TestParseWindowsSoftwareScanMarksProvisionedStoreApps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"true", "", "", ""}
+	want := []bool{true, false, false, false}
 	for i, it := range scan.Items {
-		if it[preinstalledKey] != want[i] {
-			t.Errorf("%s: preinstalled = %q, want %q", it["name"], it[preinstalledKey], want[i])
-		}
-		if _, ok := it[preinstalledKey]; ok && want[i] == "" {
-			t.Errorf("%s: an unmarked entry must not carry the key", it["name"])
+		if it.Preinstalled != want[i] {
+			t.Errorf("%s: preinstalled = %v, want %v", it.Name, it.Preinstalled, want[i])
 		}
 	}
 }
@@ -161,14 +219,14 @@ func TestWindowsSoftwareScriptReadsProvisionedApps(t *testing.T) {
 
 func TestWindowsSoftwareScriptKeepsDuplicates(t *testing.T) {
 	if strings.Contains(windowsSoftwarePS, "-Unique") {
-		t.Fatal("windowsSoftwarePS collapses entries; dedupe happens in sortSoftware, by handle")
+		t.Fatal("windowsSoftwarePS collapses entries; dedupe happens in sortSoftware, by key")
 	}
 }
 
 func TestCapSoftware(t *testing.T) {
-	var sw []map[string]string
+	var sw []softwareEntry
 	for i := 0; i < maxSoftware+5; i++ {
-		sw = append(sw, softwareItem(fmt.Sprintf("pkg%05d", i), "1", "", "machine", ""))
+		sw = append(sw, newSoftware(fmt.Sprintf("pkg%05d", i), "1", "", "machine", ""))
 	}
 	if got := capSoftware(sw); len(got) != maxSoftware {
 		t.Fatalf("len = %d, want %d", len(got), maxSoftware)
@@ -183,17 +241,17 @@ func TestMergeUserSoftwareKeepsSignedOutUsers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bobApp := softwareItem("Slack", "4.41", "Slack", "user:"+sidBob, "reg:HKEY_USERS\\"+sidBob+"\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\slack")
+	bobApp := newSoftware("Slack", "4.41", "Slack", "user:"+sidBob, "reg:HKEY_USERS\\"+sidBob+"\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\slack")
 	gone := "S-1-5-21-9-9-9-1005"
 	cache := userSoftwareCache{
 		sidBob: {bobApp},
-		gone:   {softwareItem("Old", "1", "", "user:"+gone, "reg:HKEY_USERS\\"+gone+"\\x")},
+		gone:   {newSoftware("Old", "1", "", "user:"+gone, "reg:HKEY_USERS\\"+gone+"\\x")},
 	}
 	items, next := mergeUserSoftware(scan, cache)
 
 	names := map[string]bool{}
 	for _, it := range items {
-		names[it["name"]+"|"+it["scope"]] = true
+		names[it.Name+"|"+it.Scope] = true
 	}
 	if !names["Slack|user:"+sidBob] {
 		t.Error("a signed-out user's apps must still be reported")
@@ -204,11 +262,21 @@ func TestMergeUserSoftwareKeepsSignedOutUsers(t *testing.T) {
 	if _, ok := next[gone]; ok {
 		t.Error("a deleted profile must leave the cache")
 	}
-	if len(next[sidAlice]) != 1 || next[sidAlice][0]["name"] != "Zoom Workplace" {
+	if len(next[sidAlice]) != 1 || next[sidAlice][0].Name != "Zoom Workplace" {
 		t.Errorf("the signed-in user's list must be refreshed: %v", next[sidAlice])
 	}
 	if len(next[sidBob]) != 1 {
 		t.Errorf("Bob's cache = %v; Store apps are read for every user and must not be cached", next[sidBob])
+	}
+
+	// Signing out must not change the list: two installs with one name and
+	// version stay two when they are read back from the cache.
+	twins := []softwareEntry{newSoftware("Tool", "1", "", "user:"+sidBob, "reg:a"), newSoftware("Tool", "1", "", "user:"+sidBob, "reg:b")}
+	path := filepath.Join(t.TempDir(), "cache")
+	saveUserSoftwareCache(path, userSoftwareCache{sidBob: twins})
+	signedOut, _ := mergeUserSoftware(&windowsSoftwareScan{Profiles: []string{sidBob}}, loadUserSoftwareCache(path))
+	if got := sortSoftware(signedOut); len(got) != 2 {
+		t.Errorf("after sign-out = %v, want both installs", got)
 	}
 
 	// Without a profile list the scan could not tell who was deleted: keep all.
@@ -221,7 +289,7 @@ func TestMergeUserSoftwareKeepsSignedOutUsers(t *testing.T) {
 
 func TestUserSoftwareCacheRoundTripRefusesForeignEntries(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agent-state.json.user-software")
-	app := softwareItem("Slack", "4.41", "Slack", "user:"+sidBob, "reg:HKEY_USERS\\x")
+	app := newSoftware("Slack", "4.41", "Slack", "user:"+sidBob, "reg:HKEY_USERS\\x")
 	saveUserSoftwareCache(path, userSoftwareCache{sidBob: {app}})
 	if got := loadUserSoftwareCache(path); !reflect.DeepEqual(got, userSoftwareCache{sidBob: {app}}) {
 		t.Fatalf("round trip = %v", got)
@@ -229,13 +297,13 @@ func TestUserSoftwareCacheRoundTripRefusesForeignEntries(t *testing.T) {
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm()&0o077 != 0 {
 		t.Fatalf("cache must be private to the agent: %v %v", info, err)
 	}
-	tampered := `{"` + sidBob + `":[{"name":"Slack","scope":"user:` + sidAlice + `","handle":"reg:k"},{"name":"X","scope":"user:` + sidBob + `","handle":"appx:x"}],"S-1-5-18":[{"name":"Y","scope":"user:S-1-5-18","handle":"reg:k"}]}`
+	tampered := `{"` + sidBob + `":[{"name":"Slack","scope":"user:` + sidAlice + `","key":"reg:k"},{"name":"X","scope":"user:` + sidBob + `","key":"appx:x"}],"S-1-5-18":[{"name":"Y","scope":"user:S-1-5-18","key":"reg:k"}]}`
 	if err := os.WriteFile(path, []byte(tampered), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got := loadUserSoftwareCache(path)
 	if len(got) != 1 || len(got[sidBob]) != 0 {
-		t.Fatalf("entries for another user, a non-registry handle or a service account must be dropped: %v", got)
+		t.Fatalf("entries for another user, a non-registry key or a service account must be dropped: %v", got)
 	}
 	if loadUserSoftwareCache("") != nil || loadUserSoftwareCache(filepath.Join(t.TempDir(), "none")) != nil {
 		t.Fatal("no path or no file means no cache")
@@ -243,12 +311,12 @@ func TestUserSoftwareCacheRoundTripRefusesForeignEntries(t *testing.T) {
 }
 
 func TestAddSoftwareMarksIncompleteLists(t *testing.T) {
-	one := []map[string]string{softwareItem("a", "1", "", "machine", "dpkg:a")}
+	one := []softwareEntry{newSoftware("a", "1", "", "machine", "dpkg:a")}
 	for name, tc := range map[string]struct {
 		in   softwareInventory
 		want map[string]any
 	}{
-		"failed":    {softwareInventory{}, map[string]any{"software": []map[string]string(nil)}},
+		"failed":    {softwareInventory{}, map[string]any{"software": []softwareEntry(nil)}},
 		"complete":  {softwareInventory{Items: one, Total: 1}, map[string]any{"software": one, "software_total": 1, "software_truncated": false}},
 		"truncated": {softwareInventory{Items: one, Total: 5}, map[string]any{"software": one, "software_total": 5, "software_truncated": true}},
 		"partial":   {softwareInventory{Items: one, Total: 1, Partial: true}, map[string]any{"software": one, "software_total": 1, "software_truncated": false, "software_partial": true}},

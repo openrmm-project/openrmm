@@ -1884,9 +1884,9 @@ CREATE INDEX IF NOT EXISTS idx_software_changes_agent ON software_changes (agent
 CREATE INDEX IF NOT EXISTS idx_software_changes_name ON software_changes (lower(name), observed_at DESC);
 CREATE INDEX IF NOT EXISTS idx_software_changes_observed ON software_changes (observed_at);
 
--- The last complete software list each device reported, which the next one is
--- compared with. Kept apart from the snapshot so that a failed or partial
--- collection in between neither loses the changes made meanwhile nor reads as
--- everything being removed. NULL until a new enough agent reports a complete
--- list; that first list is the starting point.
+-- The last complete software list of a device whose current snapshot has an
+-- incomplete one, so that a failed or partial collection neither loses the
+-- changes made meanwhile nor reads as everything being removed. NULL otherwise,
+-- which is nearly always: the snapshot itself then holds the list the next one
+-- is compared with, and nothing is stored twice.
 ALTER TABLE inventory ADD COLUMN IF NOT EXISTS software_last_complete JSONB;

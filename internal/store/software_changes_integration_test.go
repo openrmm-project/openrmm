@@ -13,7 +13,7 @@ func TestSoftwareChangeLogIntegration(t *testing.T) {
 	agent := f.agent(t, "pc-1", f.siteA)
 	other := f.agent(t, "pc-2", f.siteB)
 	item := func(name, version, scope string) map[string]any {
-		return map[string]any{"name": name, "version": version, "manufacturer": "Vendor", "scope": scope, "handle": "reg:" + name}
+		return map[string]any{"name": name, "version": version, "manufacturer": "Vendor", "scope": scope}
 	}
 	// snapshot sends an inventory the way a current agent does; extra sets or
 	// removes the completeness fields.
@@ -63,6 +63,15 @@ func TestSoftwareChangeLogIntegration(t *testing.T) {
 			t.Fatalf("%s: changes = %q, want %q", step, got, want)
 		}
 	}
+	// setAside is whether the device's last complete list is stored beside its
+	// snapshot. It must be only while the snapshot itself has an incomplete one.
+	setAside := func(step string, want bool) {
+		t.Helper()
+		var got bool
+		if err := f.st.pool.QueryRow(f.ctx, `SELECT software_last_complete IS NOT NULL FROM inventory WHERE agent_id=$1`, agent).Scan(&got); err != nil || got != want {
+			t.Fatalf("%s: list stored apart = %v, want %v (%v)", step, got, want, err)
+		}
+	}
 	chrome120, chrome121 := item("Chrome", "120", "machine"), item("Chrome", "121", "machine")
 	zip := item("7-Zip", "23.01", "machine")
 	zoom := item("Zoom", "6.2", "user:S-1-5-21-1-2-3-1001")
@@ -76,12 +85,14 @@ func TestSoftwareChangeLogIntegration(t *testing.T) {
 	snapshot(agent, nil, chrome121, zip, zoom)
 	expect("upgrade and per-user install",
 		"added Chrome 121 machine", "added Zoom 6.2 user:S-1-5-21-1-2-3-1001", "removed Chrome 120 machine")
+	setAside("complete snapshots", false)
 
 	raw := []byte(`{"hostname":"pc","software":null}`)
 	if err := f.st.UpsertInventory(f.ctx, agent, raw); err != nil {
 		t.Fatal(err)
 	}
 	expect("failed collection")
+	setAside("failed collection", true)
 	snapshot(agent, map[string]any{"software_partial": true}, zip)
 	expect("a partial list must not read as removals")
 	snapshot(agent, map[string]any{"software_total": 4000, "software_truncated": true}, zip)
@@ -91,6 +102,7 @@ func TestSoftwareChangeLogIntegration(t *testing.T) {
 	// compared with the last complete one, so it is not lost.
 	snapshot(agent, nil, chrome121, zip, zoom, vlc)
 	expect("change made during incomplete snapshots", "added VLC 3.0.21 machine")
+	setAside("complete again", false)
 
 	// Two copies of one version are two entries; one going away is a change.
 	reader := item("Reader", "19.0", "machine")

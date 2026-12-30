@@ -804,20 +804,21 @@ func (s *Store) UpsertInventory(ctx context.Context, agentID string, data []byte
 		return err
 	}
 	// Replace the snapshot and record what software changed in one
-	// transaction. The upsert locks the row, so two snapshots arriving together
+	// transaction. The row is locked first, so two snapshots arriving together
 	// are compared one after the other, never both with the same predecessor.
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx,
-		`INSERT INTO inventory (agent_id, data, collected_at) VALUES ($1,$2,now())
-		 ON CONFLICT (agent_id) DO UPDATE SET data=EXCLUDED.data, collected_at=now()`,
-		agentID, data); err != nil {
+	current, setAside, err := softwareBeforeSnapshot(ctx, tx, agentID)
+	if err != nil {
 		return err
 	}
-	if err := recordSoftwareChanges(ctx, tx, agentID, data); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE inventory SET data=$2, collected_at=now() WHERE agent_id=$1`, agentID, data); err != nil {
+		return err
+	}
+	if err := recordSoftwareChanges(ctx, tx, agentID, current, setAside, data); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {

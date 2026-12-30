@@ -569,31 +569,29 @@ func getInventory(ctx context.Context, tc ToolContext, args json.RawMessage) (an
 }
 
 // maxModelSoftware is how many software entries get_inventory shows the
-// model. Agents report up to 3,000; a Linux server's full package list would
+// model. Agents report up to 5,000; a Linux server's full package list would
 // fill the conversation, and inventory_report answers "is X installed" by
 // counting in the database instead.
 const maxModelSoftware = 600
 
-// inventoryForModel trims the software list for the model: no removal
-// handles (registry paths and package ids it has no use for), at most
-// maxModelSoftware entries, and a note of what was left out.
+// inventoryForModel trims the software list for the model to maxModelSoftware
+// entries, with a note of what was left out.
 func inventoryForModel(data json.RawMessage) json.RawMessage {
 	var snapshot map[string]json.RawMessage
 	if json.Unmarshal(data, &snapshot) != nil {
 		return data
 	}
-	var software []map[string]any
+	var software []json.RawMessage
 	if raw, ok := snapshot["software"]; !ok || json.Unmarshal(raw, &software) != nil || software == nil {
 		return data
 	}
-	for _, item := range software {
-		delete(item, "handle")
+	omitted := len(software) - maxModelSoftware
+	if omitted <= 0 {
+		return data
 	}
-	if omitted := len(software) - maxModelSoftware; omitted > 0 {
-		software = software[:maxModelSoftware]
-		snapshot["software_omitted"], _ = json.Marshal(omitted)
-		snapshot["software_note"], _ = json.Marshal("The software list is cut short here. To ask whether something is installed, use inventory_report with report_type \"software\" and match.")
-	}
+	software = software[:maxModelSoftware]
+	snapshot["software_omitted"], _ = json.Marshal(omitted)
+	snapshot["software_note"], _ = json.Marshal("The software list is cut short here. To ask whether something is installed, use inventory_report with report_type \"software\" and match.")
 	trimmed, err := json.Marshal(software)
 	if err != nil {
 		return data

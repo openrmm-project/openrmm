@@ -3,23 +3,28 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 )
 
-// maxSoftware bounds the software entries in one inventory snapshot. Each entry
-// is five fields, 12 JSON tokens (14 when marked preinstalled), so a full list
-// is at most 42,000 of the 50,000 the server accepts (store.maxInventoryJSONTokens), leaving the rest for hardware,
-// disks and network interfaces; the server refuses a whole snapshot over the
-// limit. When a device has more, the snapshot says so with software_truncated
-// instead of dropping them silently.
-const maxSoftware = 3000
+// maxSoftware bounds the software entries in one inventory snapshot. Package
+// managers set it: a Linux server often has 1,500 packages or more. An entry is
+// at most six fields, 14 JSON tokens, so a full list is 70,000 of the 100,000
+// the server accepts (store.maxInventoryJSONTokens), leaving the rest for
+// hardware, disks and network interfaces; the server refuses a whole snapshot
+// over the limit. When a device has more, the snapshot says so with
+// software_truncated instead of dropping them silently.
+const maxSoftware = 5000
 
 // Software scopes. A Windows app can be installed for the whole machine or for
 // one user, identified by that user's SID.
@@ -28,24 +33,42 @@ const (
 	scopeUserPrefix = "user:"
 )
 
-// Removal handles say how the agent could find an item again: the uninstall
-// key it read (Windows), the Store package (Windows), the package name (Linux)
-// or the application bundle (macOS). Nothing acts on them yet; a later version
-// may remove software by handle, and only after re-reading it on the device.
+// Entry keys tell two installs with one name apart while the agent builds the
+// list: the uninstall key it read or the Store package (Windows), the package
+// (Linux), the application bundle (macOS). They stay on the device.
 const (
-	handleRegistry = "reg:"
-	handleAppx     = "appx:"
-	handleDpkg     = "dpkg:"
-	handleRpm      = "rpm:"
-	handleMacApp   = "app:"
+	keyRegistry = "reg:"
+	keyAppx     = "appx:"
+	keyDpkg     = "dpkg:"
+	keyRpm      = "rpm:"
+	keyMacApp   = "app:"
 )
 
-// preinstalledKey marks an entry that came with the operating system: a Store
-// app Windows provisions for every user (Calculator, Photos, the image and
-// video extensions) or an application on macOS's read-only system volume. Such
-// entries can still need updates, so they are reported, but a console can set
-// them apart from the software someone chose to install. Absent means no.
-const preinstalledKey = "preinstalled"
+// softwareEntry is one software entry of the inventory.
+type softwareEntry struct {
+	Name         string `json:"name"`
+	Version      string `json:"version"`
+	Manufacturer string `json:"manufacturer"`
+	Scope        string `json:"scope"`
+
+	// Preinstalled marks an entry that came with the operating system: a Store
+	// app Windows provisions for every user (Calculator, Photos, the image and
+	// video extensions) or an application on macOS's read-only system volume.
+	// Such entries can still need updates, so they are reported, but a console
+	// can set them apart from the software someone chose to install.
+	Preinstalled bool `json:"preinstalled,omitempty,string"`
+
+	// Linux distributions publish their security advisories by source package,
+	// which often has another name than the installed one (libssl3 is built from
+	// openssl). dpkg names the source package and its version; rpm names the
+	// source RPM file, and the architecture beside it.
+	SourcePackage string `json:"source_package,omitempty"`
+	SourceVersion string `json:"source_version,omitempty"`
+	SourceRPM     string `json:"source_rpm,omitempty"`
+	Arch          string `json:"arch,omitempty"`
+
+	key string // see keyRegistry; never reported
+}
 
 // macSystemApps is where macOS keeps the applications it ships with.
 const macSystemApps = "/System/"
@@ -55,15 +78,15 @@ const macSystemApps = "/System/"
 // startup; empty disables the cache (tests, and the live device query).
 var userSoftwareCachePath string
 
-func softwareItem(name, version, manufacturer, scope, handle string) map[string]string {
-	return map[string]string{"name": name, "version": version, "manufacturer": manufacturer, "scope": scope, "handle": handle}
+func newSoftware(name, version, manufacturer, scope, key string) softwareEntry {
+	return softwareEntry{Name: name, Version: version, Manufacturer: manufacturer, Scope: scope, key: key}
 }
 
 // softwareInventory is the inventory's software section.
 type softwareInventory struct {
-	Items   []map[string]string // capped at maxSoftware; nil when collection failed
-	Total   int                 // entries before the cap
-	Partial bool                // a source failed, so the list may be missing apps
+	Items   []softwareEntry // capped at maxSoftware; nil when collection failed
+	Total   int             // entries before the cap
+	Partial bool            // a source failed, so the list may be missing apps
 }
 
 // collectSoftware returns installed software for the inventory. A nil list
@@ -72,7 +95,7 @@ type softwareInventory struct {
 func collectSoftware() softwareInventory {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	var sw []map[string]string
+	var sw []softwareEntry
 	partial := false
 	switch runtime.GOOS {
 	case "windows":
@@ -106,7 +129,7 @@ func addSoftware(data map[string]any, sw softwareInventory) {
 
 // capSoftware keeps the first maxSoftware entries. Callers sort first, so the
 // entries kept do not depend on the order the OS happened to list them in.
-func capSoftware(sw []map[string]string) []map[string]string {
+func capSoftware(sw []softwareEntry) []softwareEntry {
 	if len(sw) > maxSoftware {
 		return sw[:maxSoftware]
 	}
@@ -114,17 +137,17 @@ func capSoftware(sw []map[string]string) []map[string]string {
 }
 
 // sortSoftware orders machine-wide entries first, then by name, version and
-// scope, and drops exact repeats of the same handle, scope and version. Two
+// scope, and drops exact repeats of the same key, scope and version. Two
 // installs with the same display name (32- and 64-bit, or an old copy beside a
-// new one) have different handles, so both stay visible; one Store package
+// new one) have different keys, so both stay visible; one Store package
 // installed for two users is two entries.
-func sortSoftware(sw []map[string]string) []map[string]string {
+func sortSoftware(sw []softwareEntry) []softwareEntry {
 	seen := make(map[string]bool, len(sw))
 	out := sw[:0]
 	for _, s := range sw {
-		key := s["handle"] + "\x00" + s["scope"] + "\x00" + s["version"]
-		if s["handle"] == "" {
-			key = "\x00" + s["name"] + "\x00" + s["scope"] + "\x00" + s["version"]
+		key := s.key + "\x00" + s.Scope + "\x00" + s.Version
+		if s.key == "" {
+			key = "\x00" + s.Name + "\x00" + s.Scope + "\x00" + s.Version
 		}
 		if seen[key] {
 			continue
@@ -134,16 +157,16 @@ func sortSoftware(sw []map[string]string) []map[string]string {
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
-		if am, bm := a["scope"] == scopeMachine, b["scope"] == scopeMachine; am != bm {
+		if am, bm := a.Scope == scopeMachine, b.Scope == scopeMachine; am != bm {
 			return am
 		}
-		if an, bn := strings.ToLower(a["name"]), strings.ToLower(b["name"]); an != bn {
+		if an, bn := strings.ToLower(a.Name), strings.ToLower(b.Name); an != bn {
 			return an < bn
 		}
-		if a["version"] != b["version"] {
-			return a["version"] < b["version"]
+		if a.Version != b.Version {
+			return a.Version < b.Version
 		}
-		return a["scope"] < b["scope"]
+		return a.Scope < b.Scope
 	})
 	return out
 }
@@ -206,7 +229,7 @@ if (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue) {
 
 // windowsSoftwareScan is what windowsSoftwarePS found.
 type windowsSoftwareScan struct {
-	Items    []map[string]string
+	Items    []softwareEntry
 	Loaded   []string // users whose registry was loaded, so whose per-user keys were read
 	Profiles []string // every user profile on the machine
 	Partial  bool     // a source failed, so some installed apps may be missing
@@ -245,15 +268,13 @@ func parseWindowsSoftwareScan(out []byte) (*windowsSoftwareScan, error) {
 			return nil, err
 		}
 	}
-	scan := &windowsSoftwareScan{Items: []map[string]string{}, Partial: raw.Partial}
+	scan := &windowsSoftwareScan{Items: []softwareEntry{}, Partial: raw.Partial}
 	for _, e := range entries {
 		if strings.TrimSpace(e.N) == "" || !validWindowsScope(e.S) {
 			continue
 		}
-		item := softwareItem(e.N, e.V, e.P, e.S, e.H)
-		if e.B && strings.HasPrefix(e.H, handleAppx) {
-			item[preinstalledKey] = "true"
-		}
+		item := newSoftware(e.N, e.V, e.P, e.S, e.H)
+		item.Preinstalled = e.B && strings.HasPrefix(e.H, keyAppx)
 		scan.Items = append(scan.Items, item)
 	}
 	for _, sid := range raw.Loaded {
@@ -298,7 +319,7 @@ func (s *jsonStrings) UnmarshalJSON(b []byte) error {
 }
 
 // softwareWindows is the live list, for the device query: no cached users.
-func softwareWindows(ctx context.Context) []map[string]string {
+func softwareWindows(ctx context.Context) []softwareEntry {
 	scan, err := scanWindowsSoftware(ctx)
 	if err != nil {
 		return nil
@@ -312,7 +333,7 @@ func softwareWindows(ctx context.Context) []map[string]string {
 // they sign in. The agent keeps each user's list from the last time it was
 // read, and reports it while the user is signed out, until the profile itself
 // is deleted.
-func collectWindowsSoftware(ctx context.Context, cachePath string) ([]map[string]string, bool) {
+func collectWindowsSoftware(ctx context.Context, cachePath string) ([]softwareEntry, bool) {
 	scan, err := scanWindowsSoftware(ctx)
 	if err != nil {
 		log.Printf("inventory: software scan failed: %v", err)
@@ -328,23 +349,23 @@ func collectWindowsSoftware(ctx context.Context, cachePath string) ([]map[string
 
 // userSoftwareCache maps a user SID to the per-user registry entries read the
 // last time that user's registry was loaded.
-type userSoftwareCache map[string][]map[string]string
+type userSoftwareCache map[string][]softwareEntry
 
 // mergeUserSoftware adds the cached per-user registry entries of users whose
 // registry is not loaded now, and returns the cache to keep: refreshed for the
 // users read now, without users whose profile is gone. Store apps are read for
 // all users whether or not they are signed in, so they are never cached.
-func mergeUserSoftware(scan *windowsSoftwareScan, cache userSoftwareCache) ([]map[string]string, userSoftwareCache) {
+func mergeUserSoftware(scan *windowsSoftwareScan, cache userSoftwareCache) ([]softwareEntry, userSoftwareCache) {
 	next := userSoftwareCache{}
 	loaded := map[string]bool{}
 	for _, sid := range scan.Loaded {
 		loaded[sid] = true
-		next[sid] = []map[string]string{}
+		next[sid] = []softwareEntry{}
 	}
-	items := append([]map[string]string{}, scan.Items...)
+	items := append([]softwareEntry{}, scan.Items...)
 	for _, it := range scan.Items {
-		sid, ok := strings.CutPrefix(it["scope"], scopeUserPrefix)
-		if ok && loaded[sid] && strings.HasPrefix(it["handle"], handleRegistry) {
+		sid, ok := strings.CutPrefix(it.Scope, scopeUserPrefix)
+		if ok && loaded[sid] && strings.HasPrefix(it.key, keyRegistry) {
 			next[sid] = append(next[sid], it)
 		}
 	}
@@ -367,6 +388,14 @@ func mergeUserSoftware(scan *windowsSoftwareScan, cache userSoftwareCache) ([]ma
 	return items, next
 }
 
+// cachedSoftware is a cache entry on disk. The key is kept so that an entry read
+// from the cache is told apart from its namesakes exactly as it was when the
+// user was signed in; otherwise signing out would read as a change.
+type cachedSoftware struct {
+	softwareEntry
+	Key string `json:"key"`
+}
+
 func loadUserSoftwareCache(path string) userSoftwareCache {
 	if path == "" {
 		return nil
@@ -375,20 +404,20 @@ func loadUserSoftwareCache(path string) userSoftwareCache {
 	if err != nil {
 		return nil
 	}
-	var c userSoftwareCache
-	if json.Unmarshal(b, &c) != nil {
+	var stored map[string][]cachedSoftware
+	if json.Unmarshal(b, &stored) != nil {
 		return nil
 	}
+	c := userSoftwareCache{}
 	// The file is the agent's own, but check what it reports all the same.
-	for sid, items := range c {
+	for sid, items := range stored {
 		if !windowsUserSID.MatchString(sid) {
-			delete(c, sid)
 			continue
 		}
-		kept := items[:0]
+		kept := []softwareEntry{}
 		for _, it := range items {
-			if it["scope"] == scopeUserPrefix+sid && strings.HasPrefix(it["handle"], handleRegistry) && it["name"] != "" {
-				kept = append(kept, softwareItem(it["name"], it["version"], it["manufacturer"], it["scope"], it["handle"]))
+			if it.Scope == scopeUserPrefix+sid && strings.HasPrefix(it.Key, keyRegistry) && it.Name != "" {
+				kept = append(kept, newSoftware(it.Name, it.Version, it.Manufacturer, it.Scope, it.Key))
 			}
 		}
 		c[sid] = kept
@@ -397,7 +426,14 @@ func loadUserSoftwareCache(path string) userSoftwareCache {
 }
 
 func saveUserSoftwareCache(path string, c userSoftwareCache) {
-	b, err := json.Marshal(c)
+	stored := make(map[string][]cachedSoftware, len(c))
+	for sid, items := range c {
+		stored[sid] = []cachedSoftware{}
+		for _, it := range items {
+			stored[sid] = append(stored[sid], cachedSoftware{softwareEntry: it, Key: it.key})
+		}
+	}
+	b, err := json.Marshal(stored)
 	if err != nil {
 		return
 	}
@@ -413,51 +449,119 @@ func saveUserSoftwareCache(path string, c userSoftwareCache) {
 }
 
 func userCachesEqual(a, b userSoftwareCache) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	ja, _ := json.Marshal(a)
-	jb, _ := json.Marshal(b)
-	return string(ja) == string(jb)
+	return maps.EqualFunc(a, b, slices.Equal[[]softwareEntry])
 }
 
 // ---- Linux ----
 
-func softwareLinux(ctx context.Context) []map[string]string {
-	if out, err := exec.CommandContext(ctx, "dpkg-query", "-W", "-f=${Package}\t${Version}\t${Maintainer}\n").Output(); err == nil {
-		return sortSoftware(parseTabbed(out, handleDpkg))
+// dpkgFormat and rpmFormat print one package a line, tab-separated. The source
+// package fields are what distribution advisories are matched on.
+const (
+	dpkgFormat = "${db:Status-Abbrev}\t${Package}\t${Version}\t${source:Package}\t${source:Version}\t${Maintainer}\n"
+	rpmFormat  = "%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{SOURCERPM}\t%{ARCH}\t%{VENDOR}\n"
+)
+
+func softwareLinux(ctx context.Context) []softwareEntry {
+	if out, err := exec.CommandContext(ctx, "dpkg-query", "-W", "-f="+dpkgFormat).Output(); err == nil {
+		return sortSoftware(parseDpkg(out))
 	}
-	if out, err := exec.CommandContext(ctx, "rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}\t%{VENDOR}\n").Output(); err == nil {
-		return sortSoftware(parseTabbed(out, handleRpm))
+	if out, err := exec.CommandContext(ctx, "rpm", "-qa", "--qf", rpmFormat).Output(); err == nil {
+		return sortSoftware(parseRpm(out))
 	}
 	return nil
 }
 
-// parseTabbed reads name, version and maintainer/vendor per line. handleKind
-// is the package manager the names belong to (dpkg: or rpm:).
-func parseTabbed(out []byte, handleKind string) []map[string]string {
-	sw := []map[string]string{}
-	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
+// parseDpkg reads what dpkgFormat prints. The second status letter is the
+// package's state: dpkg also lists packages that were removed with their
+// configuration left behind ("rc"), or that it only knows of ("un"), and those
+// are not installed.
+func parseDpkg(out []byte) []softwareEntry {
+	sw := []softwareEntry{}
+	for _, f := range tabbedLines(out, 6) {
+		if len(f[0]) > 1 && (f[0][1] == 'c' || f[0][1] == 'n') {
 			continue
 		}
-		parts := strings.SplitN(line, "\t", 3)
-		version, manufacturer := "", ""
-		if len(parts) > 1 {
-			version = parts[1]
+		e := newSoftware(f[1], f[2], f[5], scopeMachine, keyDpkg+f[1])
+		e.SourcePackage, e.SourceVersion = f[3], f[4]
+		if e.Name != "" {
+			sw = append(sw, e)
 		}
-		if len(parts) > 2 {
-			manufacturer = parts[2]
-		}
-		sw = append(sw, softwareItem(parts[0], version, manufacturer, scopeMachine, handleKind+parts[0]))
 	}
 	return sw
 }
 
+// parseRpm reads what rpmFormat prints. rpm writes "(none)" for a tag a package
+// does not have; the public keys it lists as packages have no source RPM.
+func parseRpm(out []byte) []softwareEntry {
+	sw := []softwareEntry{}
+	for _, f := range tabbedLines(out, 5) {
+		for i := range f {
+			if f[i] == "(none)" {
+				f[i] = ""
+			}
+		}
+		e := newSoftware(f[0], f[1], f[4], scopeMachine, keyRpm+f[0]+"."+f[3])
+		e.SourceRPM, e.Arch = f[2], f[3]
+		if e.Name != "" {
+			sw = append(sw, e)
+		}
+	}
+	return sw
+}
+
+// tabbedLines splits each line of out into exactly n trimmed fields; the last
+// one takes whatever tabs are left.
+func tabbedLines(out []byte, n int) [][]string {
+	var rows [][]string
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		f := strings.SplitN(line, "\t", n)
+		for len(f) < n {
+			f = append(f, "")
+		}
+		for i := range f {
+			f[i] = strings.TrimSpace(f[i])
+		}
+		rows = append(rows, f)
+	}
+	return rows
+}
+
+// osRelease reads the distribution's own identity from os-release: which
+// release of which distribution decides the advisories that apply, and the
+// platform and version alone do not name it (a derivative reports its own).
+func osRelease(readFile func(string) ([]byte, error)) map[string]string {
+	b, err := readFile("/etc/os-release")
+	if errors.Is(err, fs.ErrNotExist) {
+		b, err = readFile("/usr/lib/os-release")
+	}
+	if err != nil {
+		return nil
+	}
+	out := map[string]string{}
+	for _, line := range strings.Split(string(b), "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "ID", "VERSION_ID", "VERSION_CODENAME", "PRETTY_NAME":
+			if v = strings.Trim(strings.TrimSpace(v), `"'`); v != "" {
+				out[strings.ToLower(k)] = v
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // ---- macOS ----
 
-func softwareDarwin(ctx context.Context) []map[string]string {
+func softwareDarwin(ctx context.Context) []softwareEntry {
 	out, err := exec.CommandContext(ctx, "system_profiler", "-json", "SPApplicationsDataType").Output()
 	if err != nil {
 		return nil
@@ -466,9 +570,9 @@ func softwareDarwin(ctx context.Context) []map[string]string {
 }
 
 // parseDarwinSoftware reads the applications system_profiler finds. These are
-// application bundles, not Homebrew packages, so the handle is the bundle's
-// path.
-func parseDarwinSoftware(out []byte) []map[string]string {
+// application bundles, not Homebrew packages, so the bundle's path tells
+// them apart.
+func parseDarwinSoftware(out []byte) []softwareEntry {
 	var doc struct {
 		Apps []struct {
 			Name         string `json:"_name"`
@@ -481,7 +585,7 @@ func parseDarwinSoftware(out []byte) []map[string]string {
 	if json.Unmarshal(out, &doc) != nil {
 		return nil
 	}
-	sw := []map[string]string{}
+	sw := []softwareEntry{}
 	for _, a := range doc.Apps {
 		if a.Name == "" {
 			continue
@@ -493,14 +597,12 @@ func parseDarwinSoftware(out []byte) []map[string]string {
 				break
 			}
 		}
-		handle := ""
+		key := ""
 		if a.Path != "" {
-			handle = handleMacApp + a.Path
+			key = keyMacApp + a.Path
 		}
-		item := softwareItem(a.Name, a.Version, manufacturer, scopeMachine, handle)
-		if strings.HasPrefix(a.Path, macSystemApps) {
-			item[preinstalledKey] = "true"
-		}
+		item := newSoftware(a.Name, a.Version, manufacturer, scopeMachine, key)
+		item.Preinstalled = strings.HasPrefix(a.Path, macSystemApps)
 		sw = append(sw, item)
 	}
 	return sw

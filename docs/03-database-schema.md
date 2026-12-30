@@ -183,11 +183,13 @@ Units of work targeted at an agent.
 
 ### `inventory`
 Latest snapshot per agent (`agent_id` PK, `data` jsonb, `collected_at`), and
-`software_last_complete` (migration 052): the last complete software list, which
-the next one is compared with to write `software_changes`.
+`software_last_complete` (migration 058): the last complete software list, set
+only while the current snapshot holds an incomplete one. Otherwise the snapshot
+itself is what the next list is compared with to write `software_changes`, and
+nothing is stored twice.
 
 ### `software_changes`
-When a software version appeared on or left a device (migration 052,
+When a software version appeared on or left a device (migration 058,
 [15](15-reports.md#software-change-log)): `agent_id` (cascade delete), `name`,
 `version`, `manufacturer`, `scope` (`machine` or `user:<SID>`), `change`
 (`added` or `removed`) and `observed_at`. Pruned after

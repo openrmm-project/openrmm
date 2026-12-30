@@ -17,9 +17,9 @@ Each agent upserts one `inventory` row (`agent_id` PK, `data JSONB`,
 JSONB carries `cpu_model`, `cpu_cores`, `mem_total_bytes`, `platform`,
 `platform_version`, `kernel_version`, `disks[]` (storage volumes only, each
 `{mount, fstype, total_bytes, used_percent}`), `network_interfaces[]`,
-`software[]` (each `{name, version, manufacturer, scope, handle}` and
-`preinstalled` when it came with the OS, collected
-per-OS; see [05](05-agent-protocol.md#software-in-the-snapshot)) and a nested
+`software[]` (each `{name, version, manufacturer, scope}`, with
+`preinstalled` when it came with the OS and the source package on Linux,
+collected per-OS; see [05](05-agent-protocol.md#software-in-the-snapshot)) and a nested
 `hardware{}` object (`manufacturer`, `system_model`, `serial_number`, `bios`,
 `motherboard{}`, `storage_devices[]`, `gpus[]`). The hardware report flattens
 that object — joining GPU and storage-device names into single cells (`gpu` /
@@ -148,7 +148,7 @@ should use the JSON APIs when exact source text is required.
 ## Software change log
 
 The server compares each complete software list a device reports with the last
-complete one and writes what changed to `software_changes` (migration 052): one
+complete one and writes what changed to `software_changes` (migration 058): one
 `added` or `removed` row per name, version and scope. A version upgrade is a
 `removed` row for the old version and an `added` row for the new one, observed
 together. This answers "when did this appear" and "when was it fixed" without

@@ -99,24 +99,25 @@ logged. The last valid snapshot remains available if a later write fails.
 Embedded NUL characters in text values are removed before JSONB storage, also
 for older agents; literal backslash sequences and numeric precision are kept.
 Before allocating the normalized snapshot, the server enforces an 8 MiB input
-limit, a maximum nesting depth of 32, and at most 50,000 JSON tokens (including
+limit, a maximum nesting depth of 32, and at most 100,000 JSON tokens (including
 keys, values and container delimiters). These bounds accommodate the reference
-agent's maximum of 3,000 software entries (36,000 tokens) and reject excessive
+agent's maximum of 5,000 software entries (70,000 tokens) and reject excessive
 structure before building a large object graph. A rejected snapshot does not
 replace prior data.
 
 ### Software in the snapshot
 
-Each `software[]` entry is `{name, version, manufacturer, scope, handle}`.
-Agents before this release send only the first three; the server accepts both.
+Each `software[]` entry is `{name, version, manufacturer, scope}`, plus the
+fields below where they apply. Older agents send only the first three; the
+server accepts both.
 
 - `scope`: `machine`, or `user:<SID>` for software installed for one Windows
   user. The same app installed for two users is two entries.
-- `handle`: where the agent read the entry, prefixed by its kind: `reg:` and the
-  uninstall registry key (Windows), `appx:` and the Store package's full name
-  (Windows), `dpkg:` or `rpm:` and the package name (Linux), `app:` and the
-  application bundle's path (macOS). Nothing acts on handles yet; they let a
-  later version find an entry again on the device.
+- `source_package`, `source_version` (dpkg): the source package an installed
+  package was built from, and its version. Debian and Ubuntu publish advisories
+  by source package, which often has another name: `libssl3` is built from
+  `openssl`.
+- `source_rpm`, `arch` (rpm): the source RPM's file name, and the architecture.
 - `preinstalled`: `"true"` for software that came with the operating system,
   absent otherwise. On Windows that is a Store app Windows provisions for every
   user (Calculator, Photos, the image and video extensions), read from
@@ -136,7 +137,14 @@ reporting them while the user is signed out, until their profile is deleted.
 Entries are no longer collapsed by display name: two installs with one name
 (32- and 64-bit, or an old copy beside a new one) are both reported.
 
-The list is sorted (machine-wide first, then by name) and capped at 3,000
+On Linux, `version` is the full package version that a distribution's fixed
+version is compared with: dpkg's own, and `epoch:version-release` for rpm.
+Packages that dpkg still lists but that are not installed (removed with their
+configuration left behind) are skipped. The snapshot also carries `os_release`,
+the `id`, `version_id`, `version_codename` and `pretty_name` of
+`/etc/os-release`, each when the file has it.
+
+The list is sorted (machine-wide first, then by name) and capped at 5,000
 entries. Beside it the agent sends:
 
 | Field | Meaning |

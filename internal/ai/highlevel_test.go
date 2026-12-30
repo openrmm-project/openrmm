@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/p1ngu/rmm/internal/autonomy"
 	"github.com/p1ngu/rmm/internal/models"
 )
 
@@ -52,12 +53,12 @@ func TestPkgCmd(t *testing.T) {
 		shell   string
 		substr  string
 	}{
-		{"windows", true, models.ShellPowerShell, "winget install"},
-		{"windows", false, models.ShellPowerShell, "winget uninstall"},
+		{"windows", true, models.ShellPowerShell, "& $w install --id Acme.Pkg --exact"},
+		{"windows", false, models.ShellPowerShell, "& $w uninstall --id Acme.Pkg --exact"},
 		{"linux", true, models.ShellBash, "apt-get install"},
 		{"linux", false, models.ShellBash, "apt-get remove"},
-		{"darwin", true, models.ShellBash, "brew install"},
-		{"darwin", false, models.ShellBash, "brew uninstall"},
+		{"darwin", true, models.ShellBash, "\nbrew install Acme.Pkg"},
+		{"darwin", false, models.ShellBash, "\nbrew uninstall Acme.Pkg"},
 	}
 	for _, c := range cases {
 		shell, script, err := pkgCmd(c.os, "Acme.Pkg", c.install)
@@ -73,6 +74,30 @@ func TestPkgCmd(t *testing.T) {
 	}
 	if _, _, err := pkgCmd("plan9", "x", true); err == nil {
 		t.Error("pkgCmd(unsupported) should error")
+	}
+}
+
+// Jobs run as SYSTEM (Windows) or root (Mac), so the scripts must
+// find winget and run brew as its owner instead of calling them bare. They must
+// also stay on the release deny list, so they always need a person.
+func TestPkgCmdFindsToolsAndStaysDenied(t *testing.T) {
+	for _, os := range []string{"windows", "darwin"} {
+		for _, install := range []bool{true, false} {
+			_, script, err := pkgCmd(os, "Acme.Pkg", install)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if os == "windows" && (!strings.Contains(script, "Find-Winget") || !strings.Contains(script, "exit $LASTEXITCODE")) {
+				t.Errorf("windows script does not locate winget: %q", script)
+			}
+			if os == "darwin" && !strings.Contains(script, "sudo -u \"$owner\"") {
+				t.Errorf("darwin script does not run brew as its owner: %q", script)
+			}
+			cats := strings.Join(autonomy.DeniedCategories(script), ",")
+			if !strings.Contains(cats, "install or uninstall") {
+				t.Errorf("pkgCmd(%s,%v) is no longer denied for release: %q", os, install, cats)
+			}
+		}
 	}
 }
 

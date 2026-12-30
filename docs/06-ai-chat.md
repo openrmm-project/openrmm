@@ -239,7 +239,7 @@ device's OS (Windows/Linux/macOS):
 
 | Tool | Action |
 |------|--------|
-| `install_software` / `uninstall_software` | winget / apt / brew per OS |
+| `install_software` / `uninstall_software` | winget / apt / brew per OS. Jobs run as SYSTEM or root, so the script finds `winget.exe` itself and runs Homebrew as the account that owns it |
 | `restart_service` | Restart-Service / systemctl |
 | `install_printer` | Add-Printer (TCP/IP port) / lpadmin |
 | `flush_dns` | ipconfig / resolvectl / dscacheutil |

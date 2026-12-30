@@ -6,6 +6,14 @@ tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The AI's install and uninstall proposals work on Windows and on a Mac.** The
+  scripts called `winget` and `brew` by name, but jobs run as SYSTEM, which does
+  not have `winget` on its path, and as root, which Homebrew refuses. The script
+  now finds `winget.exe` and runs Homebrew as the account that owns it. A person
+  still approves every one of these jobs.
+
 ## [0.15.1] - 2026-12-26
 
 ### Fixed

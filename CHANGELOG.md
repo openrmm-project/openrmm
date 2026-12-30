@@ -6,6 +6,12 @@ tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **"View rule" on an alert opens the check that raised it.** It opened the
+  Checks page without the check: the page read the check's ID from the wrong
+  place in the route.
+
 ## [0.15.1] - 2026-12-26
 
 ### Fixed

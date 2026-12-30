@@ -62,7 +62,9 @@ func (c ServerRuleConfig) Alerts() bool { return c.Mode == RuleModeAlert }
 // Limits of the server rules' settings.
 const (
 	ConnectivityMinMinutes = 3
-	ConnectivityMaxMinutes = 7 * 24 * 60
+	// 90 days, like RebootPendingMaxDays: a laptop can be away for weeks before
+	// its silence means anything.
+	ConnectivityMaxMinutes = 90 * 24 * 60
 	RebootPendingMaxDays   = 90
 )
 

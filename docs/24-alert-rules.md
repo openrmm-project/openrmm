@@ -25,7 +25,7 @@ server rule is never sent to the agent.
 
 | Type | Raises when | Settings (`config`) | Resolves when |
 |---|---|---|---|
-| `connectivity` | no heartbeat for `after_min` minutes (3 – 10 080) | `after_min` | the device reconnects |
+| `connectivity` | no heartbeat for `after_min` minutes (3 – 129 600, 90 days) | `after_min` | the device reconnects |
 | `job_failure` | the latest run of a scheduled task (`scope: tasks`) or of any job (`scope: all`) failed | `scope` | a later run of the same task or script succeeds |
 | `patch_failure` | an update failed to install on the device | — | no failed update is left (installed, retried or excluded) |
 | `reboot_pending` | a reboot has been pending for `after_days` days (0 – 90) | `after_days` | the device restarts |

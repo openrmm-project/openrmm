@@ -678,19 +678,22 @@ ALTER TABLE agents ADD COLUMN IF NOT EXISTS reboot_pending  BOOLEAN NOT NULL DEF
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS last_patch_scan TIMESTAMPTZ;
 
 -- Catalog of distinct patches seen across the fleet, deduped per (os, identifier).
+-- A Windows feature update can have the KB of a monthly update, so the two are
+-- separate rows (migration 58).
 CREATE TABLE IF NOT EXISTS patches (
     id              UUID PRIMARY KEY,
     os              TEXT NOT NULL,
     identifier      TEXT NOT NULL,                  -- KB id / package name / advisory id
     title           TEXT NOT NULL DEFAULT '',
-    classification  TEXT NOT NULL DEFAULT 'other',  -- security|critical|important|moderate|optional|other
+    classification  TEXT NOT NULL DEFAULT 'other',  -- security|critical|important|moderate|optional|upgrade|other
     kb              TEXT NOT NULL DEFAULT '',
     cves            TEXT[] NOT NULL DEFAULT '{}',
     reboot_required BOOLEAN NOT NULL DEFAULT FALSE,
     first_seen      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    last_seen       TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (os, identifier)
+    last_seen       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE UNIQUE INDEX IF NOT EXISTS patches_os_identifier_upgrade_key
+    ON patches (os, identifier, (classification = 'upgrade'));
 
 -- Per-device missing/available patch state.
 CREATE TABLE IF NOT EXISTS agent_patches (

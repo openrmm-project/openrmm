@@ -6,6 +6,16 @@ tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Approving a monthly Windows update no longer approves a new version of
+  Windows, or the other way round.** Microsoft can publish both under one KB
+  (KB5143579 was the December 2026 security update and Windows 11, version 26H2),
+  and the catalog had one entry for each KB. A feature update now has an entry,
+  approvals and results of its own. Migration 058 separates the existing ones. An
+  approval given while the entry read as the monthly update stays with that
+  update, and the feature update waits for its own.
+
 ## [0.15.1] - 2026-12-26
 
 ### Fixed

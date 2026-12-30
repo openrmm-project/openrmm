@@ -200,11 +200,14 @@ func (s *Store) UpsertPatchReport(ctx context.Context, agentID string, rep *prot
                                     WHEN patches.classification='upgrade' AND EXCLUDED.classification='other' AND NOT $10 THEN 'upgrade'
                                     ELSE EXCLUDED.classification END,
                 kb=CASE WHEN $9 OR patches.kb='' THEN EXCLUDED.kb ELSE patches.kb END,
-                cves=CASE WHEN $9 OR cardinality(patches.cves)=0 THEN EXCLUDED.cves ELSE patches.cves END,
+                -- The catalog row is shared by every device that misses the
+                -- patch. Older agents report no CVEs, so an empty list never
+                -- wipes what a newer agent reported, even from a full scan.
+                cves=CASE WHEN cardinality(EXCLUDED.cves) > 0 AND ($9 OR cardinality(patches.cves)=0) THEN EXCLUDED.cves ELSE patches.cves END,
                 reboot_required=CASE WHEN $9 THEN EXCLUDED.reboot_required ELSE patches.reboot_required OR EXCLUDED.reboot_required END,
                 last_seen=now()
 			RETURNING id`,
-			newID(), rep.OS, p.Identifier, p.Title, class, p.KB, emptyToArr(p.CVEs), p.RebootRequired, authoritative, rep.ClassifiesUpgrades).Scan(&patchID)
+			newID(), rep.OS, p.Identifier, p.Title, class, p.KB, emptyToArr(protocol.NormalizeCVEs(p.CVEs)), p.RebootRequired, authoritative, rep.ClassifiesUpgrades).Scan(&patchID)
 		if err != nil {
 			return err
 		}

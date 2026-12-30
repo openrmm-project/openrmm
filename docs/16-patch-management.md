@@ -181,8 +181,13 @@ the password of a user who owns the volume (its `--user` and `--stdinpass`
 options). The agent has no such password, so that install fails and the update
 shows as failed: install it on the Mac, or through an MDM. The agent tries the other approved updates independently within the time limit.
 
-Metadata quality differs by OS: CVEs and classification are as complete as
-what each update mechanism reports.
+Metadata quality differs by OS. CVE ids are collected on Windows (each update's
+`CveIDs` from Windows Update) and on the dnf family (`dnf updateinfo list
+--with-cve`, attached to every advisory for the same package). apt and
+`softwareupdate` report none, so Debian, Ubuntu and macOS patches carry no CVEs.
+The server keeps only well-formed ids (`CVE-YYYY-N…`, at most 500 per patch), and
+because the catalog row is shared by every device missing the patch, a report
+without CVEs (an older agent's) leaves the ones already recorded in place.
 
 On Windows the classification comes from the update's categories, matched by
 their Windows Update category IDs: a category's name is in the endpoint's

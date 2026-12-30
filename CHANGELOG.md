@@ -6,6 +6,13 @@ tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A Mac's disk space check counts what macOS can clear by itself.** macOS keeps
+  files it removes when space is needed, and Finder counts them as available. The
+  check did not, and alerted on Macs with plenty of room. No agent update is
+  needed. Other volumes and other systems are checked as before.
+
 ## [0.15.1] - 2026-12-26
 
 ### Fixed

@@ -68,7 +68,7 @@ A **check** is attached to any number of policies and devices (see
 
 | Type | Measures | Threshold semantics |
 |------|----------|---------------------|
-| `diskspace` | free %, on `config.path` | alert when **below** warn/err |
+| `diskspace` | free %, on `config.path` (on a Mac's startup disk, what macOS can clear by itself counts as free) | alert when **below** warn/err |
 | `memory` | free % | alert when **below** warn/err |
 | `cpuload` | CPU usage % | alert when **above** warn/err |
 | `ping` | host reachable (`config.host`) | fail when unreachable |

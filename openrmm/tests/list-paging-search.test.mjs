@@ -430,6 +430,28 @@ test('ChecksScreen pages large check lists, searches by name/type/target/status 
   assert.equal(env.storage.get('rmm-checks-page-size'), '50');
 });
 
+test('ChecksScreen opens the check an alert points to, once', () => {
+  let checks = [];
+  const env = makeEnv({ extra: { useQuery: (key) => ({ data: key[0] === 'checks' ? { checks } : { can_manage: true, policies: [] }, loading: false }), api: {} } });
+  env.run(
+    slice(rmmSrc, 'const CHECK_TYPES', 'const SERVER_RULE_TYPES')
+    + slice(rmmSrc, 'function checkType(', 'function taskSchedule(')
+    + slice(rmmSrc, 'function checkAggregateStatus(', '/* ================================ ALERTS')
+    + slice(rmmSrc, 'function awaitingReview(', 'function ProposalBadge(')
+    + slice(rmmSrc, 'const CHECKS_PAGE_SIZE_KEY', 'function CheckDetail('),
+  );
+  // The route as the shell passes it on: what navigate() was given is in params.
+  const route = { name: 'checks', params: { focus: 'chk-150' } };
+  const draw = () => { env.renderWith(() => env.sandbox.ChecksScreen({ route })); return env.walk(env.renderWith(() => env.sandbox.ChecksScreen({ route })), (n) => (n.type?.name || n.type) === 'CheckDetail')[0].props; };
+  assert.equal(draw().check, null, 'nothing before the list is there');
+  checks = Array.from({ length: 160 }, (_, i) => ({ id: 'chk-' + i, name: 'Check ' + i, type: 'diskspace', enabled: true, interval_sec: 300 }));
+  assert.equal(draw().check?.id, 'chk-150', 'also one from another page of the list');
+  draw().onClose();
+  checks = [...checks];
+  assert.equal(draw().check, null, 'closed, the next poll does not open it again');
+  assert.match(rmmSrc, /navigate\('checks', \{ focus: a\.rule_id \}\)/);
+});
+
 test('TasksScreen pages scheduled tasks and searches by name, target, schedule, linked check and script', () => {
   const tasks = Array.from({ length: 180 }, (_, i) => ({
     id: 'task-' + (i + 1),

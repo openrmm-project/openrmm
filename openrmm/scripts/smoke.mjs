@@ -201,6 +201,8 @@ const alertDevicePatches = [
   ...patchFindings,
   { patch_id: 'patch-kb-failed', identifier: 'KB5034441', title: '2024-01 Security Update', kb: 'KB5034441', classification: 'security', status: 'failed', error: 'Installer exited with 0x80070643' },
 ];
+const checkAlert = { id: 'alert-check-e2e', agent_id: 'dev-1', agent_hostname: 'SMOKE-PC', rule_id: 'sample-rule-57', source_type: 'check', source_id: 'sample-rule-57', condition_key: 'check',
+  severity: 'error', status: 'new', message: 'Monitor 57 is failing', occurrence_count: 1, first_seen_at: new Date().toISOString(), last_seen_at: new Date().toISOString(), created_at: new Date().toISOString() };
 const patchFailureAlert = {
   id: 'alert-patch-e2e', agent_id: 'dev-1', source_type: 'rule', source_id: 'dev-1', condition_key: 'patch_failure',
   severity: 'warning', status: 'new', occurrence_count: 1, version: 1,
@@ -493,7 +495,8 @@ const server = createServer(async (req, res) => {
         return json(res, 200, { status: 'canceled' });
       }
       if (alertDeviceScenario) {
-        if (pathname === '/api/alerts') return json(res, 200, { alerts: [patchFailureAlert] });
+        if (pathname === '/api/alerts') return json(res, 200, { alerts: [patchFailureAlert, checkAlert] });
+        if (pathname === '/api/alerts/alert-check-e2e' && req.method === 'GET') return json(res, 200, { alert: checkAlert, events: [] });
         if (pathname === '/api/alerts/alert-patch-e2e' && req.method === 'GET') return json(res, 200, { alert: patchFailureAlert, events: [] });
         if (pathname === '/api/devices/dev-1/patches' && req.method === 'GET') return json(res, 200, { patches: alertDevicePatches });
       }
@@ -1394,6 +1397,15 @@ async function alertOpenDeviceBrowserFlow() {
   if (document.querySelector('[data-alert-open-device]')) throw new Error('The alert drawer stayed open under the device panel');
   if (!document.body.textContent.includes('OpenSSL security update')) throw new Error('Patches tab lost the other findings');
   document.documentElement.dataset.alertOpenDeviceE2e = 'passed'; return true;
+}
+
+async function alertOpenCheckBrowserFlow() {
+  const wait = async (fn, what) => { for (let i = 0; i < 150; i++) { const value = fn(); if (value) return value; await new Promise((r) => setTimeout(r, 50)); } throw new Error('Alert to check E2E timed out: ' + what); };
+  (await wait(() => [...document.querySelectorAll('aside button, nav button')].find((el) => el.textContent.trim().startsWith('Alerts')), 'the menu')).click();
+  (await wait(() => [...document.querySelectorAll('tbody tr')].find((tr) => tr.textContent.includes('Monitor 57 is failing')), 'the alert')).click();
+  (await wait(() => [...document.querySelectorAll('.fixed button')].find((el) => el.textContent.trim() === 'View rule'), 'the link to the check')).click();
+  await wait(() => [...document.querySelectorAll('.fixed h2')].find((el) => el.textContent === 'Monitor 57'), 'the check to open');
+  document.documentElement.dataset.alertOpenCheckE2e = 'passed'; return true;
 }
 
 async function patchScanFreshnessBrowserFlow() {
@@ -2721,6 +2733,7 @@ try {
     try {
       const alertDeviceFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: alertOpenDeviceBrowserFlow });
       assertBrowser(alertDeviceFlow, /data-alert-open-device-e2e="passed"/);
+      assertBrowser(await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: alertOpenCheckBrowserFlow }), /data-alert-open-check-e2e="passed"/);
     } finally {
       alertDeviceScenario = false;
     }

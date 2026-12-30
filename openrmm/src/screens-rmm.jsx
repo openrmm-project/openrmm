@@ -414,11 +414,13 @@ function ChecksScreen({ route } = {}) {
   const [focusOpened, setFocusOpened] = useState('');
   const defaultsQ = useQuery(['alert-defaults'], () => api.getAlertDefaults());
 
+  // Opened from an alert: show its check, once.
+  const focus = route?.params?.focus;
   useEffect(() => {
-    if (!route?.focus || focusOpened === route.focus) return;
-    const row = (checksQ.data?.checks || []).find((item) => item.id === route.focus);
-    if (row) { setDetail(row); setFocusOpened(route.focus); }
-  }, [route?.focus, checksQ.data, focusOpened]);
+    if (!focus || focusOpened === focus) return;
+    const row = (checksQ.data?.checks || []).find((item) => item.id === focus);
+    if (row) { setDetail(row); setFocusOpened(focus); }
+  }, [focus, checksQ.data, focusOpened]);
 
   const checks = checksQ.data?.checks || [];
   const polMap = {}; (policiesQ.data?.policies || []).forEach((p) => polMap[p.id] = p);

@@ -38,7 +38,7 @@ func TestProposedTaskArgsTimeoutValidation(t *testing.T) {
 	// Arguments arrive as JSON from AI Chat and MCP clients; decode them as the
 	// tools do.
 	decode := func(timeout string) (proposedTaskArgs, error) {
-		raw := `{"name":"Nightly backup","shell":"bash","script":"restic backup /","schedule_kind":"daily","run_at_minute":120,"timezone":"UTC"` + timeout + `}`
+		raw := `{"name":"Nightly backup","script_id":"00000000-0000-4000-8000-0000000000aa","schedule_kind":"daily","run_at_minute":120,"timezone":"UTC"` + timeout + `}`
 		var in proposedTaskArgs
 		err := json.Unmarshal([]byte(raw), &in)
 		return in, err
@@ -119,7 +119,7 @@ func TestModelRedactionKeepsAgentNotes(t *testing.T) {
 
 func TestValidateEditedTaskTimeout(t *testing.T) {
 	baseObj := map[string]any{
-		"name": "Nightly backup", "shell": "bash", "script": "backup.sh",
+		"name": "Nightly backup", "script_id": "00000000-0000-4000-8000-0000000000aa",
 		"schedule_kind": "interval", "interval_sec": 3600, "timezone": "UTC", "timeout_sec": 600, "enabled": true,
 	}
 

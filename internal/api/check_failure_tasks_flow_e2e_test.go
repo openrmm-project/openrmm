@@ -108,7 +108,7 @@ func TestCheckFailureTaskEndToEnd(t *testing.T) {
 	_, pub, err := e2e.GenerateKeyPair()
 	must(err)
 	send(protocol.MsgRegister, protocol.RegisterReq{EnrollToken: enrollTok, Hostname: "spooler-host", OS: "linux", Arch: "amd64",
-		Version: models.MinAgentVersionCheckVars, DevicePublicKey: pub})
+		Version: models.MinAgentVersionExecutionMode, DevicePublicKey: pub})
 	go func() {
 		for {
 			_, raw, err := conn.ReadMessage()
@@ -167,9 +167,13 @@ func TestCheckFailureTaskEndToEnd(t *testing.T) {
 		}
 	}
 	// ---- A person links a task to a check on the device ----
+	// Both run library scripts: the check the one that looks at the service, the
+	// task the one that restarts it.
+	probe := call(http.MethodPost, "/api/scripts", map[string]any{"name": "Is cups active " + uuid.NewString()[:8], "shell": "bash", "body": "systemctl is-active cups"}, http.StatusCreated)["id"].(string)
+	restart := call(http.MethodPost, "/api/scripts", map[string]any{"name": "Restart cups " + uuid.NewString()[:8], "shell": "bash", "body": "systemctl restart cups"}, http.StatusCreated)["id"].(string)
 	checkID := call(http.MethodPost, "/api/checks", map[string]any{
 		"agent_id": agentID, "type": models.CheckScript, "name": "Spooler running",
-		"config":       map[string]any{"shell": "bash", "script": "systemctl is-active cups"},
+		"config":       map[string]any{"script_id": probe},
 		"interval_sec": 60, "timeout_sec": 30, "failure_count": 1, "recovery_count": 1,
 	}, http.StatusCreated)["id"].(string)
 	result := func(exit float64, output string) {
@@ -177,7 +181,7 @@ func TestCheckFailureTaskEndToEnd(t *testing.T) {
 		send(protocol.MsgCheckResult, protocol.CheckResultMsg{CheckID: checkID, Value: &exit, Output: output})
 	}
 	task := call(http.MethodPost, "/api/tasks", map[string]any{
-		"name": "Restart Spooler", "shell": "bash", "script": "systemctl restart cups",
+		"name": "Restart Spooler", "script_id": restart,
 		"schedule_kind": models.ScheduleCheckFailure, "trigger_check_ids": []string{checkID}, "timeout_sec": 120,
 	}, http.StatusCreated)
 	taskID := task["id"].(string)

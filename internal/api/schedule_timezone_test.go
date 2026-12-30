@@ -32,12 +32,16 @@ func TestScheduleTimezonesThroughTheAPIIntegration(t *testing.T) {
 		}
 		return task
 	}
+	script, err := f.store.CreateScript(ctx, &models.Script{Name: "tz", Shell: "bash", Body: "true"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	taskJSON := func(tz string) string {
 		zone := ""
 		if tz != "-" {
 			zone = fmt.Sprintf(`,"timezone":%q`, tz)
 		}
-		return fmt.Sprintf(`{"agent_id":%q,"name":"tz","shell":"bash","script":"true","schedule_kind":"daily","run_at_minute":700,"enabled":true%s}`, agent.ID, zone)
+		return fmt.Sprintf(`{"agent_id":%q,"name":"tz","script_id":%q,"schedule_kind":"daily","run_at_minute":700,"enabled":true%s}`, agent.ID, script.ID, zone)
 	}
 
 	rec := f.do(http.MethodPost, "/api/tasks", taskJSON("America/New_York"))

@@ -1988,6 +1988,7 @@ async function deleteConfirmationsBrowserFlow() {
   const ask = async () => { button('Delete', editor).click(); return wait(() => dialog('Delete script?'), 'the question'); };
   const first = await ask();
   if (!first.textContent.includes('This removes Bulk installer from the library.')) throw new Error('The question does not name the script');
+  if (!first.textContent.includes('A script that tasks or checks still use cannot be deleted.')) throw new Error('The question does not say that a script in use stays');
   button('Cancel', first).click();
   await wait(() => !dialog('Delete script?'), 'Cancel to close the question');
   await ask();

@@ -48,10 +48,12 @@ func TestPolicyActivationThroughTheAPIE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	warn, fail := 20.0, 10.0
+	// The task runs a library script, which a person has already approved.
+	clean := f.libraryScript()
 	proposal, err := f.store.CreatePolicyProposal(ctx, &store.PolicyProposal{
 		Name: "AI workstations", ProposedBy: "mcp:claude",
 		Assignments: []models.PolicyAssignment{{ScopeType: models.ScopeClient, ScopeID: client.ID}, {ScopeType: models.ScopeClient, ScopeID: other.ID}},
-		Tasks:       []models.Task{{Name: "Clean", Shell: "sh", Script: "true", ScheduleKind: models.ScheduleInterval, IntervalSec: 3600}},
+		Tasks:       []models.Task{{Name: "Clean", ScriptID: &clean, ScheduleKind: models.ScheduleInterval, IntervalSec: 3600}},
 		Checks: []models.Check{{Name: "Memory", Type: models.CheckMemory, Config: json.RawMessage(`{}`), WarnThreshold: &warn, ErrThreshold: &fail,
 			IntervalSec: 300, TimeoutSec: 30, FailureCount: 2, RecoveryCount: 2}},
 	})
@@ -105,7 +107,7 @@ func TestPolicyActivationThroughTheAPIE2E(t *testing.T) {
 	}
 	restore()
 	// Able to read everything but not to approve the AI task and check inside.
-	restore = f.asUser(t, "", []string{models.PermPoliciesView, models.PermPoliciesManage, models.PermTasksView, models.PermChecksView}, nil)
+	restore = f.asUser(t, "", []string{models.PermPoliciesView, models.PermPoliciesManage, models.PermTasksView, models.PermChecksView, models.PermScriptsView}, nil)
 	if rec := f.do(http.MethodPost, base+"/activate", body); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "tasks.manage") {
 		t.Fatalf("activation without tasks/checks manage = %d %s", rec.Code, rec.Body.String())
 	}
@@ -160,18 +162,26 @@ func TestTaskAndCheckProposalApprovalIsAuditedE2E(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	task, err := f.store.CreateTask(ctx, &models.Task{Attachments: models.OnAgent(&agent.ID), Name: "Proposed task", Shell: "sh", Script: "true",
+	lib := f.libraryScript()
+	task, err := f.store.CreateTask(ctx, &models.Task{Attachments: models.OnAgent(&agent.ID), Name: "Proposed task", ScriptID: &lib,
 		ScheduleKind: models.ScheduleInterval, IntervalSec: 3600, ProposedBy: "mcp:claude"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	enable, _ := json.Marshal(map[string]any{"name": task.Name, "shell": task.Shell, "script": task.Script, "schedule_kind": task.ScheduleKind,
+	enable, _ := json.Marshal(map[string]any{"name": task.Name, "script_id": lib, "schedule_kind": task.ScheduleKind,
 		"interval_sec": task.IntervalSec, "enabled": true})
 	if rec := f.do(http.MethodPut, "/api/tasks/"+task.ID, string(enable)); rec.Code != http.StatusOK {
 		t.Fatalf("approve task: %d %s", rec.Code, rec.Body.String())
 	}
-	if e := f.audit("task.approve"); e == nil || e.Target != task.ID || !strings.Contains(string(e.Detail), "Proposed task") {
-		t.Fatalf("task approval audit: %+v", e)
+	// The approval records what the task runs and the tier it runs in.
+	var approved struct {
+		Name          string `json:"name"`
+		ScriptID      string `json:"script_id"`
+		ExecutionMode string `json:"execution_mode"`
+	}
+	if e := f.audit("task.approve"); e == nil || e.Target != task.ID || json.Unmarshal(e.Detail, &approved) != nil ||
+		approved.Name != "Proposed task" || approved.ScriptID != lib || approved.ExecutionMode != models.ExecSandboxed {
+		t.Fatalf("task approval audit: %+v %+v", e, approved)
 	}
 	warn, fail := 20.0, 10.0
 	check, err := f.store.CreateCheck(ctx, &models.Check{Attachments: models.OnAgent(&agent.ID), Name: "Proposed check", Type: models.CheckMemory,
@@ -286,7 +296,7 @@ func TestCheckAndTaskProvenanceIsTheServersE2E(t *testing.T) {
 	if rec.Code != http.StatusCreated || json.Unmarshal(rec.Body.Bytes(), &check) != nil || check.ProposedBy != "" || check.ApprovedBy != "" {
 		t.Fatalf("check provenance: %d %s", rec.Code, rec.Body.String())
 	}
-	taskBody, _ := json.Marshal(map[string]any{"agent_id": agent.ID, "name": "Mine", "shell": "sh", "script": "true",
+	taskBody, _ := json.Marshal(map[string]any{"agent_id": agent.ID, "name": "Mine", "script_id": f.libraryScript(),
 		"schedule_kind": "interval", "interval_sec": 3600, "enabled": false, "proposed_by": "mcp:forged", "approved_by": "forged"})
 	rec = f.do(http.MethodPost, "/api/tasks", string(taskBody))
 	var task models.Task

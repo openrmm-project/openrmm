@@ -52,9 +52,9 @@ valid name. Names differing only by letter case cannot coexist, because Windows
 environment names are case-insensitive. The prefixes `RMM_`, `OPENRMM_` and
 process-control names such as `PATH` are reserved regardless of case, and so are
 names an interpreter or loader reads, because a value there decides what runs:
-`PSModulePath`, `PSExecutionPolicyPreference`, `PS2`–`PS4`, `SHELLOPTS`,
-`TMPDIR`, Windows locations such as `ProgramFiles` and `APPDATA`, and every name
-starting with `COR_`, `CORECLR_`, `COMPLUS_`, `DOTNET_`, `APPDOMAIN_MANAGER_`,
+`PSModulePath`, `PSModuleAnalysisCachePath`, `PSExecutionPolicyPreference`,
+`PS2`–`PS4`, `SHELLOPTS`, `TMPDIR`, `SystemTemp`, Windows locations such as
+`ProgramFiles` and `APPDATA`, and every name starting with `COR_`, `CORECLR_`, `COMPLUS_`, `DOTNET_`, `APPDOMAIN_MANAGER_`,
 `LD_`, `DYLD_`, `PYTHON`, `PERL5`, `RUBY`, `NODE_`, `GLIBC_`, `SSL_CERT_` or
 `GIT_CONFIG`. On top of that list, the agent refuses a variable whose name, in
 any case, the device's own environment already defines: the job fails before

@@ -587,6 +587,11 @@ const api = {
   // Release a library script for the AI to run without approval, or withdraw
   // it (docs/23-ai-autonomy.md). The server applies its own rules either way.
   setScriptAIRelease(id, release, contentHash) { return POST('/api/scripts/' + id + '/ai-release', { release: !!release, ...(release ? { content_hash: contentHash } : {}) }); },
+  // Offline Ed25519 script signatures (RFC #349 Phase 3).
+  getScriptSigningPayload(id) { return GET('/api/scripts/' + encodeURIComponent(id) + '/signing-payload'); },
+  setScriptVisibility(id, hidden) { return PUT('/api/scripts/' + encodeURIComponent(id) + '/visibility', { hidden_from_scoped: !!hidden }); },
+  setScriptSignature(id, signature, contentHash) { return PUT('/api/scripts/' + encodeURIComponent(id) + '/signature', { signature, content_hash: contentHash }); },
+  clearScriptSignature(id) { return DELETE('/api/scripts/' + encodeURIComponent(id) + '/signature'); },
   // A library script with declared parameters, run by a person: the values go
   // with the script id and are checked against the declaration. direct asks to
   // skip approval, which the server grants only when the instance allows it and
@@ -602,7 +607,8 @@ const api = {
   updateScriptVariable(id, body) { return PUT('/api/script-variables/' + encodeURIComponent(id), body); },
   deleteScriptVariable(id) { return DELETE('/api/script-variables/' + encodeURIComponent(id)); },
   approveScriptVariable(id) { return POST('/api/script-variables/' + encodeURIComponent(id) + '/approve', {}); },
-  approveScript(id) { return POST('/api/scripts/' + encodeURIComponent(id) + '/approve', {}); },
+  // Bound to the content the person read: one edited since is a 409.
+  approveScript(id, contentHash) { return POST('/api/scripts/' + encodeURIComponent(id) + '/approve', { content_hash: contentHash }); },
   setScriptVariableValue(id, body) { return PUT('/api/script-variables/' + encodeURIComponent(id) + '/values', body); },
   clearScriptVariableValue(id, scopeType, scopeId) { return DELETE('/api/script-variables/' + encodeURIComponent(id) + '/values' + qs({ scope_type: scopeType, scope_id: scopeId })); },
   listScriptCategories() { return GET('/api/script-categories'); },
@@ -614,6 +620,7 @@ const api = {
     return POST('/api/jobs', {
       agent_id: agentId, shell: body.shell, script: body.script,
       description: body.description || ('Run script: ' + (body.name || 'manual')),
+      ...(body.execution_mode ? { execution_mode: body.execution_mode } : {}),
       ...(body.timeout_sec != null ? { timeout_sec: body.timeout_sec } : {}),
     });
   },

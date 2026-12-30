@@ -27,7 +27,7 @@ function harness({ perms = null, data = {} } = {}) {
     t: (key, vars) => (vars ? key + ' ' + JSON.stringify(vars) : key),
     timeAgo: (v) => 'ago(' + v + ')',
     api: new Proxy({}, { get: (_, name) => async (...args) => { calls.push([name, ...args]); return {}; } }),
-    ...Object.fromEntries(['Modal', 'Button', 'Icon', 'CodeBlock'].map((k) => [k, k])),
+    ...Object.fromEntries(['Modal', 'Button', 'Icon', 'CodeBlock', 'ExecutionModeBadge', 'ExecutionModeNotice'].map((k) => [k, k])),
   };
   sandbox.window = { dataBus: { emit: (e) => emitted.push(e) } };
   vm.createContext(sandbox);
@@ -124,4 +124,57 @@ test('each screen lists the edits waiting for its kind of object, and nothing wh
   assert.match(rmm2, /<window\.EditProposalsPanel kind="script" \/>/);
   assert.match(rmm2, /<window\.EditProposalsPanel kind="policy" \/>/);
   assert.match(patches, /<window\.EditProposalsPanel kind="patch_policy" \/>/);
+});
+
+test('an edit that chooses another script names it, says how it runs and shows its code', () => {
+  const swap = (over = {}) => detail({
+    proposal: { ...detail().proposal, kind: 'task' },
+    current: { fields: { name: 'nightly', script_id: 'sc-1' } }, proposed: { fields: { name: 'nightly', script_id: 'sc-2' } }, names: {},
+    scripts: { 'sc-1': { name: 'Clean temp', shell: 'bash', execution_mode: 'elevated', body: 'rm -rf /tmp/x' }, 'sc-2': { name: 'List temp', shell: 'bash', execution_mode: 'sandboxed', body: 'ls /tmp' } },
+    ...over,
+  });
+  let ui = harness({ data: { 'edit-proposal:ep-1': swap() } });
+  let tree = ui.render('EditProposalReview', { id: 'ep-1', onClose() {} });
+  const blocks = ui.find(tree, (n) => n.type === 'CodeBlock').map((n) => n.props.code);
+  assert.deepEqual(blocks, ['Clean temp · execmode.elevated (sc-1)', 'List temp · execmode.sandboxed (sc-2)', 'ls /tmp']);
+  assert.equal(ui.find(tree, (n) => n.type === 'ExecutionModeBadge')[0].props.mode, 'sandboxed');
+
+  // Without scripts.view the server leaves the code out, and the review says so.
+  const noCode = swap(); delete noCode.scripts['sc-2'].body;
+  ui = harness({ data: { 'edit-proposal:ep-1': noCode } });
+  tree = ui.render('EditProposalReview', { id: 'ep-1', onClose() {} });
+  assert.match(JSON.stringify(tree), /edits\.scriptNoCode/);
+
+  // A check names its script inside its config; one that stays the same is not shown again.
+  const cfg = (id, network) => ({ fields: { config: { script_id: id, ...(network ? { network } : {}) } } });
+  ui = harness({ data: { 'edit-proposal:ep-1': swap({ current: cfg('sc-2'), proposed: cfg('sc-2', 'none') }) } });
+  tree = ui.render('EditProposalReview', { id: 'ep-1', onClose() {} });
+  assert.equal(ui.find(tree, (n) => n.props?.['data-edit-script'] !== undefined).length, 0);
+  assert.match(ui.find(tree, (n) => n.type === 'CodeBlock')[1].props.code, /^List temp · execmode\.sandboxed \(sc-2\)\n/);
+});
+
+test('an edit to something that runs with full rights says so and shows its code, whatever the edit changes', () => {
+  const elevated = (over = {}) => detail({
+    proposal: { ...detail().proposal, kind: 'task' }, execution_mode: 'elevated', names: {},
+    current: { fields: { name: 'nightly', interval_sec: 300, script_id: 'sc-1' } }, proposed: { fields: { name: 'nightly', interval_sec: 600, script_id: 'sc-1' } },
+    scripts: { 'sc-1': { name: 'Clean temp', shell: 'bash', execution_mode: 'elevated', body: 'rm -rf /tmp/x' } },
+    ...over,
+  });
+  const show = (d) => { const ui = harness({ data: { 'edit-proposal:ep-1': d } }); const tree = ui.render('EditProposalReview', { id: 'ep-1', onClose() {} }); return (pred) => ui.find(tree, pred); };
+  let find = show(elevated());
+  assert.equal(find((n) => n.type === 'ExecutionModeNotice').length, 1);
+  assert.equal(find((n) => n.props?.['data-edit-script'] !== undefined).length, 1);
+  assert.ok(find((n) => n.type === 'CodeBlock').some((n) => n.props.code === 'rm -rf /tmp/x'));
+
+  // A script the reviewer may not see is left out by the server; the notice stays.
+  find = show(elevated({ scripts: {} }));
+  assert.equal(find((n) => n.type === 'ExecutionModeNotice').length, 1);
+  assert.equal(find((n) => n.props?.['data-edit-script'] !== undefined).length, 0);
+
+  // Sandboxed, gone, or something that runs no script: nothing to warn about.
+  for (const d of [elevated({ execution_mode: 'sandboxed' }), elevated({ gone: true }), detail()]) {
+    find = show(d);
+    assert.equal(find((n) => n.type === 'ExecutionModeNotice').length, 0);
+    assert.equal(find((n) => n.props?.['data-edit-script'] !== undefined).length, 0);
+  }
 });

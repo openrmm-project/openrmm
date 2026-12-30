@@ -24,7 +24,7 @@ function harness(code, component, props, permissions = null) {
     useQuery: (key) => ({ data: key[0] === 'script-variables' ? { variables } : {}, loading: false }),
     t: (key, vars) => (vars ? key + ' ' + JSON.stringify(vars) : key), cx: (...v) => v.filter(Boolean).join(' '), timeAgo: (v) => v,
     api: new Proxy({}, { get: (_, name) => async (...args) => { calls.push([name, ...args]); } }),
-    ...Object.fromEntries(['Card', 'Modal', 'Drawer', 'Field', 'Input', 'Button', 'Select', 'Combobox', 'ConfirmDialog', 'Icon', 'CodeEditor', 'CodeBlock', 'ScriptParamsEditor', 'AIReleasePanel', 'RunOnDevice', 'ScriptVariableDefinition', 'ScriptVariableValueEditor', 'ReviewModal', 'ReviewRow', 'ReviewSection'].map((n) => [n, n])),
+    ...Object.fromEntries(['ExecutionModeField', 'ExecutionModeBadge', 'ExecutionModeNotice', 'Card', 'Modal', 'Drawer', 'Field', 'Input', 'Button', 'Select', 'Combobox', 'ConfirmDialog', 'Icon', 'CodeEditor', 'CodeBlock', 'ScriptParamsEditor', 'ScriptSignaturePanel', 'ScriptVisibilityPanel', 'AIReleasePanel', 'RunOnDevice', 'ScriptVariableDefinition', 'ScriptVariableValueEditor', 'ReviewModal', 'ReviewRow', 'ReviewSection'].map((n) => [n, n])),
   };
   vm.createContext(sandbox); vm.runInContext(transformSync(code, { loader: 'jsx' }).code, sandbox);
   const render = () => { cursor = 0; tree = sandbox[component](props); return tree; };
@@ -67,7 +67,7 @@ test('a proposed variable cannot be bound in the script editor', () => {
 
 test('a proposed library script is approved from the editor and cannot run or be released before', async () => {
   const code = slice('function ScriptEditor(', 'function RunOnDevice(');
-  const pending = harness(code, 'ScriptEditor', { script: { id: 's9', name: 'From the AI', shell: 'bash', body: 'echo hi', variables: [], pending: true, proposed_by: 'ai:dana' }, onClose() {} });
+  const pending = harness(code, 'ScriptEditor', { script: { id: 's9', name: 'From the AI', shell: 'bash', body: 'echo hi', variables: [], pending: true, proposed_by: 'ai:dana', content_hash: 'reviewed-hash' }, onClose() {} });
   assert.equal(button(pending, 'script.runOnDevice').length, 0);
   assert.equal(pending.find((n) => n.type === 'AIReleasePanel').length, 0);
   assert.ok(pending.find((n) => n.props?.role === 'note').length === 1 && pending.text().includes('script.pendingHint'));
@@ -77,7 +77,7 @@ test('a proposed library script is approved from the editor and cannot run or be
   const review = pending.find((n) => n.type === 'ReviewModal' && n.props.open)[0];
   assert.ok(review && JSON.stringify(review).includes('echo hi'), 'the review shows the script as it will run');
   await review.props.onConfirm();
-  assert.deepEqual(pending.calls, [['approveScript', 's9']]);
+  assert.deepEqual(pending.calls, [['approveScript', 's9', 'reviewed-hash']]);
   const approved = harness(code, 'ScriptEditor', { script: { id: 's8', name: 'Reviewed', shell: 'bash', body: 'echo hi', variables: [], pending: false }, onClose() {} });
   assert.equal(button(approved, 'proposal.approve').length, 0);
   assert.equal(button(approved, 'script.runOnDevice').length, 1);

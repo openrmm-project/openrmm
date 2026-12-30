@@ -73,7 +73,7 @@ func taskManagerRequest(method, target, body string, perms ...string) *http.Requ
 // reads anything: a Server with no store would panic past these.
 func TestCreateCheckFailureTaskRefusesBeforeReading(t *testing.T) {
 	task := func(extra string) string {
-		return `{"name":"Restart Spooler","shell":"bash","script":"systemctl restart cups","schedule_kind":"on_check_failure"` + extra + `}`
+		return `{"name":"Restart Spooler","script_id":"00000000-0000-4000-8000-0000000000aa","schedule_kind":"on_check_failure"` + extra + `}`
 	}
 	checks := `,"trigger_check_ids":["` + triggerCheckA + `"]`
 	all := []string{models.PermTasksManage, models.PermChecksView}

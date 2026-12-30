@@ -124,7 +124,7 @@ func TestJobAndTaskTimeoutsE2E(t *testing.T) {
 	// a key spelled in capitals are validated too, and the answer names the
 	// field rather than passing on a database constraint error.
 	for _, bad := range []map[string]any{{"timeout_sec": 0}, {"timeout_sec": nil}, {"TIMEOUT_SEC": 0}, {"TIMEOUT_SEC": 999999}} {
-		body := map[string]any{"name": "Bad timeout", "agent_id": agent.ID, "shell": "bash", "script": "echo 1", "schedule_kind": "interval", "interval_sec": 3600}
+		body := map[string]any{"name": "Bad timeout", "agent_id": agent.ID, "script_id": script.ID, "schedule_kind": "interval", "interval_sec": 3600}
 		for k, v := range bad {
 			body[k] = v
 		}
@@ -135,7 +135,7 @@ func TestJobAndTaskTimeoutsE2E(t *testing.T) {
 	}
 
 	rec := call("POST", "/api/tasks", map[string]any{
-		"name": "VPS Backup", "agent_id": agent.ID, "shell": "bash", "script": "echo backup",
+		"name": "VPS Backup", "agent_id": agent.ID, "script_id": script.ID,
 		"schedule_kind": "interval", "interval_sec": 3600, "timeout_sec": 7200,
 	})
 	if rec.Code != http.StatusCreated {
@@ -149,7 +149,7 @@ func TestJobAndTaskTimeoutsE2E(t *testing.T) {
 
 	// PUT omitting timeout_sec preserves 7200; explicit invalid returns 400.
 	rec = call("PUT", "/api/tasks/"+task.ID, map[string]any{
-		"name": "VPS Backup v2", "shell": "bash", "script": "echo backup",
+		"name": "VPS Backup v2", "script_id": script.ID,
 		"schedule_kind": "interval", "interval_sec": 3600, "enabled": true,
 	})
 	if rec.Code != http.StatusOK {
@@ -161,7 +161,7 @@ func TestJobAndTaskTimeoutsE2E(t *testing.T) {
 	}
 
 	for _, bad := range []map[string]any{{"timeout_sec": 86401}, {"timeout_sec": nil}} {
-		body := map[string]any{"name": "VPS Backup v2", "shell": "bash", "script": "echo backup", "schedule_kind": "interval", "interval_sec": 3600, "enabled": true}
+		body := map[string]any{"name": "VPS Backup v2", "script_id": script.ID, "schedule_kind": "interval", "interval_sec": 3600, "enabled": true}
 		for k, v := range bad {
 			body[k] = v
 		}
@@ -171,7 +171,7 @@ func TestJobAndTaskTimeoutsE2E(t *testing.T) {
 	}
 	// A capitalised key is the same field: it changes the limit, not ignored.
 	rec = call("PUT", "/api/tasks/"+task.ID, map[string]any{
-		"name": "VPS Backup v2", "shell": "bash", "script": "echo backup",
+		"name": "VPS Backup v2", "script_id": script.ID,
 		"schedule_kind": "interval", "interval_sec": 3600, "enabled": true, "TIMEOUT_SEC": 3600,
 	})
 	if rec.Code != http.StatusOK {
@@ -182,7 +182,7 @@ func TestJobAndTaskTimeoutsE2E(t *testing.T) {
 		t.Fatalf("PUT with TIMEOUT_SEC=3600 left timeout at %d", task.TimeoutSec)
 	}
 	rec = call("PUT", "/api/tasks/"+task.ID, map[string]any{
-		"name": "VPS Backup v2", "shell": "bash", "script": "echo backup",
+		"name": "VPS Backup v2", "script_id": script.ID,
 		"schedule_kind": "interval", "interval_sec": 3600, "enabled": true, "timeout_sec": 7200,
 	})
 	if rec.Code != http.StatusOK {

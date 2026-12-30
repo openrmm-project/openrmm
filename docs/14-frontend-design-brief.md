@@ -194,14 +194,14 @@ approval-gated job. CRUD requires `scripts.manage`.
 - Per device **and** per policy: list checks with their **live status pill**
   (passing/warning/failing) from the latest result.
 - Create/edit check: type (diskspace/memory/cpuload/ping/winservice/linuxservice/macservice/script),
-  type-specific config (path / host / service / inline script), warn/err
+  type-specific config (path / host / service / library script), warn/err
   thresholds, interval. Note the threshold direction per type (disk/mem = alert
   when low; cpu = alert when high).
 - Check detail: a **time-series / history** of results (value + status) from
   `GET /api/checks/{id}/results?agent_id=`.
 
 ### 10.4 Scheduled tasks
-List + create/edit tasks (pick a library script or inline; schedule = interval or
+List + create/edit tasks (pick a library script; schedule = interval or
 daily-at-time; enabled toggle). Show last run + link to the jobs it produced
 (`jobs.task_id`). Per device and per policy.
 

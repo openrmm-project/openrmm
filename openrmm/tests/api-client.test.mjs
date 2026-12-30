@@ -534,6 +534,13 @@ test('AI release approval carries the hash of the reviewed script', async () => 
   assert.deepEqual(JSON.parse(last().body), { release: false });
 });
 
+test('approving a proposed script carries the hash of the reviewed content', async () => {
+  const { api, last } = await loadApi();
+  await api.approveScript('script-1', 'reviewed-hash');
+  assert.equal(last().url, 'https://console.test/api/scripts/script-1/approve');
+  assert.deepEqual(JSON.parse(last().body), { content_hash: 'reviewed-hash' });
+});
+
 test('template preview does not invalidate drafts and the example sends a selected kind', async () => {
   const { api, last, sandbox } = await loadApi();
   let invalidations = 0;

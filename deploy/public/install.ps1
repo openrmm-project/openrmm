@@ -212,6 +212,38 @@ function Get-PreviousServer($Service) {
     return $null
 }
 
+# The local policy and the script signing keys are the endpoint administrator's
+# (docs/26), not this command's. When they are given as options of the service
+# they live only in its command line, which this installer replaces: it reads
+# them first and writes them back. Dropping them without a word would leave the
+# endpoint accepting what its administrator had refused.
+function Get-KeptServiceOptions([string]$PathName) {
+    $kept = @()
+    foreach ($option in @('-policy-file', '-script-signing-public-key')) {
+        if (-not $PathName -or -not $PathName.Contains($option)) { continue }
+        $pattern = '(?:^|\s)"?-?' + [regex]::Escape($option) + '(?:"?\s+|=)(?:"([^"]+)"|([^"\s]+))'
+        $m = [regex]::Match($PathName, $pattern)
+        $value = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }
+        if (-not $m.Success -or -not $value -or $value.StartsWith('-')) {
+            throw "The rmm-agent service sets $option in a form this installer cannot read. Nothing was changed. Correct or remove it (sc.exe qc rmm-agent shows it), then run this command again."
+        }
+        $kept += @($option, $value)
+    }
+    return $kept
+}
+
+# Given as environment variables of the service they would be lost with it.
+# $Environment is the service's own list of NAME=value, not the computer's.
+function Assert-NoPolicyInServiceEnvironment([string[]]$Environment) {
+    $options = @{ RMM_POLICY_FILE = '-policy-file'; RMM_SCRIPT_SIGNING_PUBLIC_KEY = '-script-signing-public-key' }
+    foreach ($entry in $Environment) {
+        $name = ($entry -split '=', 2)[0].Trim()
+        if ($options.ContainsKey($name)) {
+            throw "The rmm-agent service sets the variable $name, which this installer would remove with the service. Nothing was changed. Give the service the option $($options[$name]) instead, or set the variable for the whole computer, then run this command again."
+        }
+    }
+}
+
 # What the agent wrote to agent.log while this installer waited, so a failed
 # install names its reason. The agent holds the file open, hence the sharing.
 function Show-AgentLog {
@@ -292,6 +324,48 @@ function Set-AgentDirectoryAcl {
         Write-Warning "Could not take ownership of ${Path}: $($_.Exception.Message)"
         Write-Warning 'Its permissions were restricted, but the previous owner may still change them.'
     }
+}
+
+# The agent refuses a local policy file it cannot trust: one whose owner is not
+# SYSTEM, Administrators or TrustedInstaller, or that anyone else can write. It
+# does not ignore it, it falls back to read_only until the file is recreated, so
+# an existing policy.json that fails either test is worth saying so at install
+# time (an ordinary user can create the directory and the file before the
+# installer first runs). Returns $null when the file is absent or acceptable,
+# otherwise what the agent would object to.
+function Get-AgentPolicyFileProblem {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    $trusted = @('S-1-5-18', 'S-1-5-32-544',
+        'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    # As numbers: an entry may carry the generic rights (GENERIC_ALL 0x10000000,
+    # GENERIC_WRITE 0x40000000), which FileSystemRights has no names for.
+    $write = 0x10000000 -bor 0x40000000 -bor [int](
+        [Security.AccessControl.FileSystemRights]::WriteData -bor
+        [Security.AccessControl.FileSystemRights]::AppendData -bor
+        [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+        [Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+        [Security.AccessControl.FileSystemRights]::Delete -bor
+        [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [Security.AccessControl.FileSystemRights]::TakeOwnership)
+    try {
+        if ((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            return 'a link'
+        }
+        $acl = Get-Acl -LiteralPath $Path
+        $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+        if ($trusted -notcontains $owner) { return "owned by $owner" }
+        foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+            if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+            if (([int]$rule.FileSystemRights -band $write) -eq 0) { continue }
+            if ($trusted -notcontains $rule.IdentityReference.Value) {
+                return "writable by $($rule.IdentityReference.Value)"
+            }
+        }
+    } catch {
+        return "unreadable ($($_.Exception.Message))"
+    }
+    return $null
 }
 
 # The program a service runs, from its ImagePath: quoted ("C:\x y\a.exe" -args)
@@ -411,6 +485,12 @@ try {
     # Before anything is written into it, and on every run: an upgrade of an
     # endpoint installed by an older installer is where the weak ACL gets fixed.
     Set-AgentDirectoryAcl -Path $Dir
+    $PolicyFile = Join-Path $Dir 'policy.json'
+    $policyProblem = Get-AgentPolicyFileProblem -Path $PolicyFile
+    if ($policyProblem) {
+        Write-Warning "The existing policy file $PolicyFile is $policyProblem."
+        Write-Warning 'The agent treats a policy file that is not owned by SYSTEM or Administrators, or that anyone else can write, as unsafe: it stays in read_only mode (no scripts, terminal, file transfer or patch installs) until an administrator recreates the file, for example with scripts/set-local-policy.ps1.'
+    }
     if (Test-Path $Backup) { throw "Unresolved installer backup exists at $Backup" }
     if (Test-Path $SignatureBackup) { throw "Unresolved signature backup exists at $SignatureBackup" }
     if (Test-Path $StateBackup) { throw "Unresolved state backup exists at $StateBackup" }
@@ -508,6 +588,14 @@ try {
         }
     }
 
+    $keptOptions = @()
+    if ($existingService) {
+        Assert-NoPolicyInServiceEnvironment (Get-ItemProperty -ErrorAction SilentlyContinue `
+            -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\rmm-agent' -Name 'Environment').Environment
+        $keptOptions = @(Get-KeptServiceOptions $existingService.PathName)
+    }
+    if ($keptOptions.Count) { Write-Host "Keeping this computer's own local policy options." }
+
     Write-Host 'Installing agent transactionally...'
     $transactionStarted = $true
     if ($existingService) {
@@ -562,7 +650,7 @@ try {
 
     Remove-Item -Force -ErrorAction SilentlyContinue $Health
     if (Test-Path $AgentLog) { $agentLogStart = (Get-Item $AgentLog).Length }
-    $installArgs = @('-server', "$Ws/ws/agent", '-state', $State, '-health-file', $Health) + $securityArgs
+    $installArgs = @('-server', "$Ws/ws/agent", '-state', $State, '-health-file', $Health) + $securityArgs + $keptOptions
     if ($serviceExisted) {
         $newServicePath = ConvertTo-ServiceCommand -Executable $Exe -Arguments $installArgs
         & sc.exe config rmm-agent binPath= $newServicePath | Out-Null

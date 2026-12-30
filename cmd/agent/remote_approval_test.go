@@ -192,6 +192,55 @@ func TestStartRemoteSessionDeniesWhenNoUserSignedIn(t *testing.T) {
 	}
 }
 
+// A device whose policy.json refuses the remote desktop answers that, and asks
+// nobody to approve a session it will not open.
+func TestLocalPolicyRefusesBeforeTheUserIsAsked(t *testing.T) {
+	prev := currentLoggedInUser
+	t.Cleanup(func() { currentLoggedInUser = prev })
+	currentLoggedInUser = func() string {
+		t.Error("the user was looked up for a session the policy refuses")
+		return ""
+	}
+	gotFrame := make(chan []byte, 1)
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		if _, raw, err := c.ReadMessage(); err == nil {
+			gotFrame <- raw
+		}
+	}))
+	defer srv.Close()
+
+	policy := filepath.Join(t.TempDir(), "policy.json")
+	if err := os.WriteFile(policy, []byte(`{"allow_remote_desktop":false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := &agent{
+		wsURL:          "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/agent",
+		send:           make(chan []byte, 4),
+		policyPath:     policy,
+		policyExplicit: true,
+	}
+	a.startRemoteSession(protocol.RemoteStartMsg{SessionID: "sess-policy", AgentTicket: "ticket-policy",
+		Kind: protocol.RemoteKindDesktop, RequireApproval: true})
+
+	select {
+	case raw := <-gotFrame:
+		if !strings.Contains(string(raw), `"notice"`) || !strings.Contains(string(raw), "allow_remote_desktop=false") {
+			t.Fatalf("the viewer was told %s", raw)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the viewer was not told why the session was refused")
+	}
+	if len(a.send) != 0 {
+		t.Fatalf("an approval outcome was reported: %s", <-a.send)
+	}
+}
+
 func TestReadConsentResultBoundedRejectsOversizedFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "consent.json")
 	if err := os.WriteFile(path, []byte(strings.Repeat("A", maxConsentResultBytes+64)), 0o600); err != nil {

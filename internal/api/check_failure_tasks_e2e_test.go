@@ -15,6 +15,7 @@ import (
 // A, and may not change one that also runs for a check in company B.
 func TestCheckFailureTaskAPIE2EIntegration(t *testing.T) {
 	f := newSharedFixture(t)
+	lib := f.libraryScript()
 	check := func(name string, att models.Attachment, kind, config string) string {
 		t.Helper()
 		c, err := f.store.CreateCheck(f.ctx, &models.Check{Attachments: []models.Attachment{att}, Type: kind, Name: name,
@@ -25,13 +26,13 @@ func TestCheckFailureTaskAPIE2EIntegration(t *testing.T) {
 		return c.ID
 	}
 	script := models.CheckScript
-	onA1 := check("Spooler A1", models.Attachment{AgentID: &f.a1}, script, `{"shell":"bash","script":"exit 0"}`)
-	onB1 := check("Spooler B1", models.Attachment{AgentID: &f.b1}, script, `{"shell":"bash","script":"exit 0"}`)
-	onPolicy := check("Spooler policy", models.Attachment{PolicyID: &f.policy}, script, `{"shell":"bash","script":"exit 0"}`)
+	onA1 := check("Spooler A1", models.Attachment{AgentID: &f.a1}, script, `{"script_id":"`+lib+`"}`)
+	onB1 := check("Spooler B1", models.Attachment{AgentID: &f.b1}, script, `{"script_id":"`+lib+`"}`)
+	onPolicy := check("Spooler policy", models.Attachment{PolicyID: &f.policy}, script, `{"script_id":"`+lib+`"}`)
 	rule := check("Job failures", models.Attachment{AgentID: &f.a1}, models.CheckJobFailure, `{"mode":"alert","scope":"tasks"}`)
 	task := func(checks ...string) string {
 		ids, _ := json.Marshal(checks)
-		return `{"name":"Restart Spooler","shell":"bash","script":"systemctl restart cups","schedule_kind":"on_check_failure","trigger_check_ids":` + string(ids) + `}`
+		return `{"name":"Restart Spooler","script_id":"` + lib + `","schedule_kind":"on_check_failure","trigger_check_ids":` + string(ids) + `}`
 	}
 	id := func(body string) string {
 		t.Helper()
@@ -73,7 +74,7 @@ func TestCheckFailureTaskAPIE2EIntegration(t *testing.T) {
 	f.expect("POST", "/api/tasks/"+shared+"/attachments", `{"agent_id":"`+f.a1+`"}`, 409, "attach a target")
 
 	// An update that leaves the trigger out keeps it.
-	f.expect("PUT", "/api/tasks/"+shared, `{"name":"Restart Spooler now","shell":"bash","script":"systemctl restart cups","schedule_kind":"on_check_failure","trigger_max_runs":5}`, 200, "rename")
+	f.expect("PUT", "/api/tasks/"+shared, `{"name":"Restart Spooler now","script_id":"`+lib+`","schedule_kind":"on_check_failure","trigger_max_runs":5}`, 200, "rename")
 	body = read(shared, "read the rename")
 	if !strings.Contains(body, onA1) || !strings.Contains(body, onB1) || !strings.Contains(body, `"trigger_max_runs":5`) {
 		t.Fatalf("an update without checks lost them: %s", body)
@@ -94,7 +95,7 @@ func TestCheckFailureTaskAPIE2EIntegration(t *testing.T) {
 	f.expect("PUT", "/api/tasks/"+shared, task(onA1), 403, "restricted change of a task that runs in B")
 	f.expect("DELETE", "/api/tasks/"+shared, "", 403, "restricted delete of a task that runs in B")
 	f.expect("PUT", "/api/tasks/"+own, task(onA1, onB1), 400, "restricted links a check in B")
-	f.expect("PUT", "/api/tasks/"+own, `{"name":"Restart Spooler","shell":"bash","script":"true","schedule_kind":"on_check_failure","trigger_check_ids":["`+onA1+`"],"trigger_cooldown_sec":30}`, 400, "a cooldown under a minute")
+	f.expect("PUT", "/api/tasks/"+own, `{"name":"Restart Spooler","script_id":"`+lib+`","schedule_kind":"on_check_failure","trigger_check_ids":["`+onA1+`"],"trigger_cooldown_sec":30}`, 400, "a cooldown under a minute")
 	restore()
 
 	// A technician of another company does not see a task that runs only in A.
@@ -112,7 +113,7 @@ func TestCheckFailureTaskAPIE2EIntegration(t *testing.T) {
 	// A task linked to both an in-scope check and an unattached ("Not in use")
 	// check must not be editable or deletable by a restricted technician.
 	unattached, err := f.store.CreateCheck(f.ctx, &models.Check{Type: script, Name: "Unattached check",
-		Config: json.RawMessage(`{"shell":"bash","script":"exit 0"}`), Enabled: true, IntervalSec: 60, TimeoutSec: 30, FailureCount: 1, RecoveryCount: 1})
+		Config: json.RawMessage(`{"script_id":"` + lib + `"}`), Enabled: true, IntervalSec: 60, TimeoutSec: 30, FailureCount: 1, RecoveryCount: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +126,7 @@ func TestCheckFailureTaskAPIE2EIntegration(t *testing.T) {
 
 	// Unreviewed AI check proposals cannot be linked to an on_check_failure task.
 	pendingCheck, err := f.store.CreateCheck(f.ctx, &models.Check{Attachments: []models.Attachment{{AgentID: &f.a1}}, Type: script, Name: "AI check",
-		Config: json.RawMessage(`{"shell":"bash","script":"exit 0"}`), Enabled: false, ProposedBy: "mcp:claude", IntervalSec: 60, TimeoutSec: 30, FailureCount: 1, RecoveryCount: 1})
+		Config: json.RawMessage(`{"script_id":"` + lib + `"}`), Enabled: false, ProposedBy: "mcp:claude", IntervalSec: 60, TimeoutSec: 30, FailureCount: 1, RecoveryCount: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,6 +144,6 @@ func TestCheckFailureTaskAPIE2EIntegration(t *testing.T) {
 	}
 
 	// Switching a scheduled task with targets to on_check_failure atomically via clear_targets.
-	sched := id(f.expect("POST", "/api/tasks", `{"name":"Scheduled","shell":"bash","script":"true","schedule_kind":"interval","interval_sec":300,"agent_id":"`+f.a1+`"}`, 201, "create scheduled"))
-	f.expect("PUT", "/api/tasks/"+sched, `{"name":"Scheduled","shell":"bash","script":"true","schedule_kind":"on_check_failure","trigger_check_ids":["`+onA1+`"],"clear_targets":true}`, 200, "atomic clear_targets switch")
+	sched := id(f.expect("POST", "/api/tasks", `{"name":"Scheduled","script_id":"`+lib+`","schedule_kind":"interval","interval_sec":300,"agent_id":"`+f.a1+`"}`, 201, "create scheduled"))
+	f.expect("PUT", "/api/tasks/"+sched, `{"name":"Scheduled","script_id":"`+lib+`","schedule_kind":"on_check_failure","trigger_check_ids":["`+onA1+`"],"clear_targets":true}`, 200, "atomic clear_targets switch")
 }

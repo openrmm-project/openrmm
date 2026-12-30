@@ -23,6 +23,7 @@ import (
 //     their own endpoints, which an AI proposal awaiting review refuses.
 func TestSharedMonitoringAPIAccessE2EIntegration(t *testing.T) {
 	f := newScriptFixture(t)
+	lib := f.libraryScript()
 	ctx := context.Background()
 	mk := func(company string, hosts ...string) (string, []string) {
 		t.Helper()
@@ -76,7 +77,7 @@ func TestSharedMonitoringAPIAccessE2EIntegration(t *testing.T) {
 	}
 
 	// Admin: the one-owner body still works and still reads back as one owner.
-	rec := f.do("POST", "/api/checks", `{"agent_id":"`+a[0]+`","type":"script","config":{"shell":"bash","script":"true"},"name":"memory"}`)
+	rec := f.do("POST", "/api/checks", `{"agent_id":"`+a[0]+`","type":"script","config":{"script_id":"`+lib+`"},"name":"memory"}`)
 	if rec.Code != 201 {
 		t.Fatalf("create with agent_id = %d %s", rec.Code, rec.Body.String())
 	}
@@ -84,18 +85,18 @@ func TestSharedMonitoringAPIAccessE2EIntegration(t *testing.T) {
 	if keys(shared.Attachments) != "agent:"+a[0] || shared.SingleAgentID == nil || *shared.SingleAgentID != a[0] {
 		t.Fatalf("one-owner create = %+v", shared)
 	}
-	expect(f.do("POST", "/api/checks", `{"agent_id":"`+a[0]+`","policy_id":"`+policy.ID+`","type":"script","config":{"shell":"bash","script":"true"}}`), 400, "both owner fields")
+	expect(f.do("POST", "/api/checks", `{"agent_id":"`+a[0]+`","policy_id":"`+policy.ID+`","type":"script","config":{"script_id":"`+lib+`"}}`), 400, "both owner fields")
 	rec = f.do("POST", "/api/checks/"+shared.ID+"/attachments", `{"agent_id":"`+b[0]+`"}`)
 	expect(rec, 200, "attach B1")
 	if got := decodeCheck(rec.Body.String()); len(got.Attachments) != 2 || got.SingleAgentID != nil {
 		t.Fatalf("after attaching = %+v", got)
 	}
 	expect(f.do("POST", "/api/checks/"+shared.ID+"/attachments", `{"agent_id":"`+b[0]+`"}`), 409, "attach twice")
-	rec = f.do("POST", "/api/checks", `{"attachments":[{"policy_id":"`+policy.ID+`"},{"agent_id":"`+b[0]+`"}],"type":"script","config":{"shell":"bash","script":"true"},"name":"cpu"}`)
+	rec = f.do("POST", "/api/checks", `{"attachments":[{"policy_id":"`+policy.ID+`"},{"agent_id":"`+b[0]+`"}],"type":"script","config":{"script_id":"`+lib+`"},"name":"cpu"}`)
 	expect(rec, 201, "create with attachments")
 	mixed := decodeCheck(rec.Body.String())
-	expect(f.do("PUT", "/api/checks/"+mixed.ID, `{"policy_id":"`+policy.ID+`","type":"script","config":{"shell":"bash","script":"true"},"name":"cpu"}`), 400, "edit naming other targets")
-	expect(f.do("POST", "/api/checks", `{"attachments":[{"policy_id":"`+policy.ID+`","agent_id":"`+b[0]+`"}],"type":"script","config":{"shell":"bash","script":"true"}}`), 400, "attachment naming both")
+	expect(f.do("PUT", "/api/checks/"+mixed.ID, `{"policy_id":"`+policy.ID+`","type":"script","config":{"script_id":"`+lib+`"},"name":"cpu"}`), 400, "edit naming other targets")
+	expect(f.do("POST", "/api/checks", `{"attachments":[{"policy_id":"`+policy.ID+`","agent_id":"`+b[0]+`"}],"type":"script","config":{"script_id":"`+lib+`"}}`), 400, "attachment naming both")
 
 	// A restricted technician on client A.
 	restore := f.asUser(t, "", []string{models.PermChecksView, models.PermChecksManage, models.PermTasksView, models.PermTasksManage,
@@ -127,19 +128,19 @@ func TestSharedMonitoringAPIAccessE2EIntegration(t *testing.T) {
 		t.Fatalf("the review leaks a device outside scope: %s", rec.Body.String())
 	}
 	for _, step := range []struct{ method, path, body, what string }{
-		{"PUT", "/api/checks/" + shared.ID, `{"type":"script","config":{"shell":"bash","script":"true"},"name":"renamed"}`, "edit a check that also applies outside scope"},
+		{"PUT", "/api/checks/" + shared.ID, `{"type":"script","config":{"script_id":"` + lib + `"},"name":"renamed"}`, "edit a check that also applies outside scope"},
 		{"DELETE", "/api/checks/" + shared.ID, "", "delete it"},
 		{"POST", "/api/checks/" + shared.ID + "/attachments", `{"agent_id":"` + a[1] + `"}`, "attach to it"},
 		{"DELETE", "/api/checks/" + shared.ID + "/attachments/device/" + a[0], "", "detach from it"},
 		{"POST", "/api/checks/" + shared.ID + "/copy", `{"agent_id":"` + a[0] + `"}`, "copy it"},
-		{"PUT", "/api/checks/" + mixed.ID, `{"type":"script","config":{"shell":"bash","script":"true"},"name":"x"}`, "edit a policy's check"},
-		{"POST", "/api/checks", `{"policy_id":"` + policy.ID + `","type":"script","config":{"shell":"bash","script":"true"}}`, "create for a policy"},
-		{"POST", "/api/checks", `{"attachments":[],"type":"script","config":{"shell":"bash","script":"true"}}`, "create applying nowhere"},
+		{"PUT", "/api/checks/" + mixed.ID, `{"type":"script","config":{"script_id":"` + lib + `"},"name":"x"}`, "edit a policy's check"},
+		{"POST", "/api/checks", `{"policy_id":"` + policy.ID + `","type":"script","config":{"script_id":"` + lib + `"}}`, "create for a policy"},
+		{"POST", "/api/checks", `{"attachments":[],"type":"script","config":{"script_id":"` + lib + `"}}`, "create applying nowhere"},
 		{"POST", "/api/alert-suppressions", `{"kind":"silence","scope_type":"check","scope_id":"` + shared.ID + `","ends_at":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `","reason":"x"}`, "silence it"},
 	} {
 		expect(f.do(step.method, step.path, step.body), 403, step.what)
 	}
-	rec = f.do("POST", "/api/checks", `{"attachments":[{"agent_id":"`+a[0]+`"},{"agent_id":"`+a[1]+`"}],"type":"script","config":{"shell":"bash","script":"true"},"name":"mine"}`)
+	rec = f.do("POST", "/api/checks", `{"attachments":[{"agent_id":"`+a[0]+`"},{"agent_id":"`+a[1]+`"}],"type":"script","config":{"script_id":"`+lib+`"},"name":"mine"}`)
 	expect(rec, 201, "create on two devices in scope")
 	mine := decodeCheck(rec.Body.String())
 	expect(f.do("POST", "/api/checks/"+mine.ID+"/attachments", `{"agent_id":"`+b[0]+`"}`), 403, "attach a device outside scope")
@@ -150,7 +151,7 @@ func TestSharedMonitoringAPIAccessE2EIntegration(t *testing.T) {
 	// Once the admin takes it off B1, the technician may change it.
 	expect(f.do("DELETE", "/api/checks/"+shared.ID+"/attachments/device/"+b[0], ""), 200, "admin detaches B1")
 	restore = f.asUser(t, "", []string{models.PermChecksView, models.PermChecksManage}, []models.UserScope{{ScopeType: models.ScopeClient, ScopeID: clientA}})
-	expect(f.do("PUT", "/api/checks/"+shared.ID, `{"type":"script","config":{"shell":"bash","script":"true"},"name":"renamed"}`), 200, "edit once every attachment is in scope")
+	expect(f.do("PUT", "/api/checks/"+shared.ID, `{"type":"script","config":{"script_id":"`+lib+`"},"name":"renamed"}`), 200, "edit once every attachment is in scope")
 	restore()
 
 	// Make a copy for one attachment: the copy takes it, the original keeps the rest.
@@ -177,7 +178,7 @@ func TestSharedMonitoringAPIAccessE2EIntegration(t *testing.T) {
 	expect(f.do("POST", "/api/checks/"+proposal.ID+"/attachments", `{"agent_id":"`+a[0]+`"}`), 409, "attach a pending proposal elsewhere")
 
 	// Tasks: one per device in scope, and "run now" counts only those.
-	rec = f.do("POST", "/api/tasks", `{"attachments":[{"agent_id":"`+a[0]+`"},{"agent_id":"`+b[0]+`"}],"name":"reboot","shell":"bash","script":"true","schedule_kind":"interval","interval_sec":3600}`)
+	rec = f.do("POST", "/api/tasks", `{"attachments":[{"agent_id":"`+a[0]+`"},{"agent_id":"`+b[0]+`"}],"name":"reboot","script_id":"`+lib+`","schedule_kind":"interval","interval_sec":3600}`)
 	expect(rec, 201, "create a task on two devices")
 	var task models.Task
 	if err := json.Unmarshal(rec.Body.Bytes(), &task); err != nil {
@@ -204,7 +205,7 @@ func TestSharedMonitoringAPIAccessE2EIntegration(t *testing.T) {
 	if strings.Contains(rec.Body.String(), b[0]) {
 		t.Fatalf("an out-of-scope device leaked into the task list: %s", rec.Body.String())
 	}
-	expect(f.do("PUT", "/api/tasks/"+task.ID, `{"name":"x","shell":"bash","script":"true","schedule_kind":"interval","interval_sec":3600}`), 403, "edit a task that also runs outside scope")
+	expect(f.do("PUT", "/api/tasks/"+task.ID, `{"name":"x","script_id":"`+lib+`","schedule_kind":"interval","interval_sec":3600}`), 403, "edit a task that also runs outside scope")
 	restore()
 }
 
@@ -216,6 +217,7 @@ func TestSharedMonitoringAPIAccessE2EIntegration(t *testing.T) {
 // is still refused.
 func TestMonitoringEditAcceptsWhatItReadE2EIntegration(t *testing.T) {
 	f := newScriptFixture(t)
+	lib := f.libraryScript()
 	ctx := context.Background()
 	c, err := f.store.CreateClient(ctx, "Echo-"+uuid.NewString()[:8])
 	if err != nil {
@@ -259,8 +261,8 @@ func TestMonitoringEditAcceptsWhatItReadE2EIntegration(t *testing.T) {
 		b, _ := json.Marshal(body)
 		return f.do("PUT", path, string(b)).Code
 	}
-	check := `"type":"script","config":{"shell":"bash","script":"true"},"name":"echo"`
-	task := `"name":"echo","shell":"bash","script":"true","schedule_kind":"interval","interval_sec":3600`
+	check := `"type":"script","config":{"script_id":"` + lib + `"},"name":"echo"`
+	task := `"name":"echo","script_id":"` + lib + `","schedule_kind":"interval","interval_sec":3600`
 	for _, tc := range []struct{ what, path, body, single, other string }{
 		{"check on a device", "/api/checks", `{"agent_id":"` + agents[0] + `",` + check + `}`, "agent_id", agents[1]},
 		{"check on a policy", "/api/checks", `{"policy_id":"` + policy.ID + `",` + check + `}`, "policy_id", agents[1]},

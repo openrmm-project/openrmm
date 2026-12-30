@@ -428,7 +428,8 @@ func validPatchIdentifier(goos, id string) bool {
 	case "windows":
 		return windowsPatchID.MatchString(id)
 	case "linux":
-		return linuxPatchID.MatchString(id)
+		// dnf reads a name that ends in .rpm as a file to install.
+		return linuxPatchID.MatchString(id) && !strings.HasSuffix(id, ".rpm")
 	default:
 		if id == "" || len(id) > 256 || strings.HasPrefix(id, "-") {
 			return false
@@ -650,17 +651,15 @@ func installOutput(cmd *exec.Cmd) ([]byte, error) {
 
 func installLinuxPatches(ctx context.Context, ids []string) ([]protocol.PatchResultItem, bool) {
 	if hasCmd("apt-get") {
-		args := []string{"-y", "-o", "Dpkg::Options::=--force-confold"}
+		ids, refused := installedDebPackages(ctx, runPatchCommand, ids)
 		if len(ids) == 0 {
-			args = append(args, "upgrade")
-		} else {
-			args = append(args, "install", "--only-upgrade")
-			args = append(args, ids...)
+			return refused, false
 		}
-		cmd := exec.CommandContext(ctx, "apt-get", args...)
+		cmd := exec.CommandContext(ctx, "apt-get", aptInstallArgs(ids)...)
 		cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
 		out, err := installOutput(cmd)
-		return uniformResult(ids, err == nil, fileExists("/var/run/reboot-required"), errOut(err, out))
+		results, reboot := uniformResult(ids, err == nil, fileExists("/var/run/reboot-required"), errOut(err, out))
+		return append(results, refused...), reboot
 	}
 	if hasCmd("dnf") {
 		args := append([]string{"-y", "upgrade"}, ids...)
@@ -669,6 +668,41 @@ func installLinuxPatches(ctx context.Context, ids []string) ([]protocol.PatchRes
 		return uniformResult(ids, err == nil, reboot, errOut(err, out))
 	}
 	return uniformResult(ids, false, false, "no supported package manager")
+}
+
+// aptInstallArgs is how the packages of ids, none of them empty, are upgraded.
+// The scan lists what "apt-get upgrade" would do, which never removes a package,
+// so an install that would remove one is not what was approved: it stops.
+func aptInstallArgs(ids []string) []string {
+	return append([]string{"-y", "-o", "Dpkg::Options::=--force-confold", "--no-remove",
+		"install", "--only-upgrade", "--"}, ids...)
+}
+
+// installedDebPackages keeps the identifiers that are the exact name of an
+// installed package and reports the others as failed.
+//
+// apt-get gives a meaning to a name no package has: "nano-" removes nano, and
+// "na.o" is a regular expression. An update is always of an installed package,
+// and dpkg-query reads neither form, so what it does not know never gets there.
+func installedDebPackages(ctx context.Context, run patchCommandRunner, ids []string) ([]string, []protocol.PatchResultItem) {
+	var installed []string
+	var refused []protocol.PatchResultItem
+	for _, id := range ids {
+		out, err := run(ctx, "dpkg-query", "-W", "-f=${db:Status-Status}\\n", "--", id)
+		found := false
+		if err == nil {
+			for _, status := range strings.Split(string(out), "\n") {
+				found = found || status == "installed"
+			}
+		}
+		if found {
+			installed = append(installed, id)
+			continue
+		}
+		log.Printf("patch identifier refused: not the name of an installed package")
+		refused = append(refused, protocol.PatchResultItem{Identifier: id, Error: "refused: not an installed package"})
+	}
+	return installed, refused
 }
 
 // darwinListTimeout bounds the list read before an install, so that a stuck
@@ -779,7 +813,22 @@ func (a *agent) handlePatchInstall(m protocol.PatchInstallMsg) {
 		log.Printf("patch install %s rejected: explicit approved identifiers are required", m.RequestID)
 		return
 	}
-	results, reboot := installRequested(m)
+	// The local endpoint policy comes before any package manager: a read_only
+	// device answers every identifier with a failure that says why.
+	var results []protocol.PatchResultItem
+	var reboot bool
+	if err := a.effectiveLocalPolicy().allowPatchInstall(); err != nil {
+		log.Printf("patch install %s: %v", m.RequestID, err)
+		for _, id := range m.Identifiers {
+			results = append(results, protocol.PatchResultItem{Identifier: id, Error: err.Error()})
+		}
+	} else {
+		install := a.patchInstaller
+		if install == nil {
+			install = installRequested
+		}
+		results, reboot = install(m)
+	}
 	// Patch results have no outbox: one queued while the connection is down
 	// would be lost, and an install of hours often outlives a connection.
 	if !a.waitConnected() {
@@ -811,7 +860,17 @@ func (a *agent) runPatchScan(options protocol.PatchScanMsg) {
 func (a *agent) handlePatchReboot(m protocol.RebootMsg) {
 	a.patchMu.Lock()
 	defer a.patchMu.Unlock()
-	rebootHost(m.DelaySeconds)
+	// A reboot has no reply on the wire, so the refusal is logged on the device;
+	// the device stays up and its reboot-pending state stays in the heartbeat.
+	if err := a.effectiveLocalPolicy().allowPatchReboot(); err != nil {
+		log.Printf("reboot refused: %v", err)
+		return
+	}
+	reboot := a.rebooter
+	if reboot == nil {
+		reboot = rebootHost
+	}
+	reboot(m.DelaySeconds)
 }
 
 // ---------- reboot ----------

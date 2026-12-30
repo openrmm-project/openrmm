@@ -91,7 +91,9 @@ func TestPolicyReviewSealsTargeting(t *testing.T) {
 // A review opened, or an edit proposed, before an update must still be good
 // after it when nothing about the policy changed. These hashes were computed
 // by the release whose exceptions were devices only: the exceptions that can
-// also be a client, a site or a department must not move them.
+// also be a client, a site or a department must not move them. The policy
+// review's were computed again, still with exceptions of devices only, when the
+// execution mode and the library scripts became part of what it seals (#349).
 func TestDeviceOnlyExceptionsKeepTheirFingerprint(t *testing.T) {
 	const a, b = "0b9d3a52-6a0e-4f3e-9a51-3f1c7d2e4a10", "f3c1a7de-52b4-4a6d-8f0e-1d2c3b4a5968"
 	devices := []PolicyExclusion{
@@ -124,7 +126,7 @@ func TestDeviceOnlyExceptionsKeepTheirFingerprint(t *testing.T) {
 		hash           func([]PolicyExclusion) string
 		none, withDevs string
 	}{
-		{"policy review", policy, "07295cd82c66270c461e52c561fe9832d573e5d5944cf995c862ff6b0611eba8", "dd08963ba382d2424ed46c42bb72ce8c05dbf5c14140cfa657c6c98dc41d4361"},
+		{"policy review", policy, "83c02f9960efad3431566d67ffdcfae4b8a69ee462c8c531e50fd82699ccea49", "b7c3122277f9cfca7cbe423ea9ef381511a32447d59a2a624ca4ddd0a028efe0"},
 		{"patch policy review", patch, "82332c8ef321b5c3791a11c74e8c0f9703a3ce38b43f95e8ccffe166568fde04", "3dd7bb5009443b341ce397d67fab348e9bf722b791649d69b8480bfbca37b596"},
 		{"edit view", view, "c2aa5b9fb560a2c30a8b570cd261ac55f1fbc1664bfdc1d26876f00435e9813d", "1c8df65d4f757ba9732092643bd7d93ea0cb69ea1a190b65f21f589536d67168"},
 	} {

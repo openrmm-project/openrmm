@@ -366,6 +366,7 @@ const NAV = [
   ] },
   { section: 'nav.section.fleet', items: [
     { id: 'devices', label: 'nav.devices', icon: 'devices', min: 'devices.view' },
+    { id: 'docker', label: 'nav.docker', icon: 'container', min: 'devices.view', on: 'docker_monitoring' },
     { id: 'jobs', label: 'nav.jobs', icon: 'flash', badge: 'jobs', min: 'jobs.view' },
     { id: 'checks', label: 'nav.checks', icon: 'check', min: 'checks.view' },
     { id: 'tasks', label: 'nav.tasks', icon: 'tasks', min: 'tasks.view' },
@@ -385,6 +386,8 @@ function Sidebar({ route, navigate, mobileOpen, onClose }) {
   const { user, role, logout, can } = useAuth();
   const jobsQ = useQuery(['nav-jobs', role], () => can('jobs.view') ? api.listJobs({ status: 'awaiting_approval', limit: 1, counts: '0' }) : Promise.resolve({ jobs: [] }), { invalidateOn: ['jobs'], poll: can('jobs.view') ? 5000 : 0 });
   const alertsQ = useQuery(['nav-alerts', role], () => can('alerts.view') ? api.listAlerts() : Promise.resolve({ alerts: [] }), { invalidateOn: ['alerts'], poll: can('alerts.view') ? 8000 : 0 });
+  // An item with its own switch in Settings shows only while that is on (config.devices).
+  const cfgQ = useQuery(['nav-config', role], () => api.getConfig(), { invalidateOn: ['config'] });
   const awaiting = jobsQ.data?.total ?? jobsQ.data?.counts?.awaiting ?? (jobsQ.data?.jobs || []).filter((j) => j.status === 'awaiting_approval').length;
   const openAlerts = alertsQ.data?.counts?.new ?? (alertsQ.data?.alerts || []).filter((a) => a.status === 'new').length;
   const badges = { jobs: awaiting, alerts: openAlerts };
@@ -404,7 +407,7 @@ function Sidebar({ route, navigate, mobileOpen, onClose }) {
 
       <nav className="flex-1 overflow-y-auto overflow-x-hidden scroll-area px-2.5 py-3">
         {NAV.map((grp, gi) => {
-          const items = grp.items.filter((it) => !it.min || can(it.min));
+          const items = grp.items.filter((it) => (!it.min || can(it.min)) && (!it.on || cfgQ.data?.devices?.[it.on]));
           if (!items.length) return null;
           return (
           <div key={gi} className={gi > 0 ? 'mt-5' : ''}>
@@ -461,7 +464,7 @@ function Topbar({ route, navigate, onToggleTheme, theme, onOpenNav }) {
     alerts: t('title.alerts'), checks: t('title.checks'), tasks: t('title.tasks'),
     policies: t('title.policies'), scripts: t('title.scripts'), chat: t('title.chat'),
     clients: t('title.clients'), audit: t('title.audit'), settings: t('title.settings'),
-    reports: t('title.reports'), patches: t('title.patches'),
+    reports: t('title.reports'), patches: t('title.patches'), docker: t('title.docker'),
   };
   return (
     <header className="h-14 shrink-0 border-b border-line bg-panel flex items-center gap-3 px-3 sm:px-5">
@@ -599,9 +602,9 @@ function Shell() {
     alerts: window.AlertsScreen, checks: window.ChecksScreen, tasks: window.TasksScreen,
     policies: window.PoliciesScreen, scripts: window.ScriptsScreen, chat: window.ChatScreen,
     clients: window.ClientsScreen, audit: window.AuditScreen, settings: window.SettingsScreen,
-    reports: window.ReportsScreen, patches: window.PatchesScreen,
+    reports: window.ReportsScreen, patches: window.PatchesScreen, docker: window.DockerScreen,
   };
-  const screenMin = { devices: 'devices.view', clients: 'clients.view', chat: 'ai_chat.use', alerts: 'alerts.view', jobs: 'jobs.view', checks: 'checks.view', tasks: 'tasks.view', policies: 'policies.view', scripts: 'scripts.view', patches: 'patches.view', reports: 'reports.view', audit: 'audit.view' };
+  const screenMin = { docker: 'devices.view', devices: 'devices.view', clients: 'clients.view', chat: 'ai_chat.use', alerts: 'alerts.view', jobs: 'jobs.view', checks: 'checks.view', tasks: 'tasks.view', policies: 'policies.view', scripts: 'scripts.view', patches: 'patches.view', reports: 'reports.view', audit: 'audit.view' };
   const denied = screenMin[route.name] && !can(screenMin[route.name]);
   const Screen = denied
     ? (() => <Page><EmptyState icon="shield" title={t('app.denied')} msg={t('app.deniedMsg')} /></Page>)

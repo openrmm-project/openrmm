@@ -63,6 +63,10 @@ const (
 	// the OS reports (models.MacOSNameHostname, the default) or by the Computer
 	// Name set on the Mac (models.MacOSNameComputerName).
 	KeyDevicesMacOSName = "devices.macos_name"
+	// KeyDevicesDockerMonitoring makes the agents of Linux devices report the
+	// containers of their local Docker engine (docs/31-docker-monitoring.md).
+	// Off unless an administrator turns it on.
+	KeyDevicesDockerMonitoring = store.DockerMonitoringSetting
 )
 
 var publicKeys = map[string]bool{
@@ -83,6 +87,7 @@ var publicKeys = map[string]bool{
 	KeyAIAutonomyPaused:         true,
 	KeyJobsAllowUnapproved:      true,
 	KeyDevicesMacOSName:         true,
+	KeyDevicesDockerMonitoring:  true,
 }
 
 // Editable is the effective runtime subset that can be edited from the UI.
@@ -108,6 +113,7 @@ type Editable struct {
 	AIAutonomyPaused         bool
 	JobsAllowUnapproved      bool
 	MacOSNameSource          string
+	DockerMonitoring         bool
 }
 
 // FromConfig builds the env-only baseline.
@@ -180,7 +186,7 @@ func Effective(ctx context.Context, st *store.Store, cfg *config.Config) (Editab
 		}
 		return row.Value, true, nil
 	}
-	for _, key := range []string{KeyAIProvider, KeyAIBaseURL, KeyAIModel, KeyAIAPIKey, KeyRemoteDefaultProvider, KeyMeshCentralURL, KeyMeshCentralUser, KeyMeshCentralTokenKey, KeyMeshCentralEnabled, KeyMeshCentralMatchHostname, KeyMeshCentralSharedAccount, KeyRustDeskEnabled, KeyRemoteGuestAccess, KeyRemoteE2EPolicy, KeyRemoteShowTechnicianName, KeyRemoteCompanyName, KeyRemoteChatLogoPNG, KeyRemoteChatLogoSHA256, KeyAIAutonomyPaused, KeyJobsAllowUnapproved, KeyDevicesMacOSName} {
+	for _, key := range []string{KeyAIProvider, KeyAIBaseURL, KeyAIModel, KeyAIAPIKey, KeyRemoteDefaultProvider, KeyMeshCentralURL, KeyMeshCentralUser, KeyMeshCentralTokenKey, KeyMeshCentralEnabled, KeyMeshCentralMatchHostname, KeyMeshCentralSharedAccount, KeyRustDeskEnabled, KeyRemoteGuestAccess, KeyRemoteE2EPolicy, KeyRemoteShowTechnicianName, KeyRemoteCompanyName, KeyRemoteChatLogoPNG, KeyRemoteChatLogoSHA256, KeyAIAutonomyPaused, KeyJobsAllowUnapproved, KeyDevicesMacOSName, KeyDevicesDockerMonitoring} {
 		v, ok, err := get(key)
 		if err != nil {
 			return out, fmt.Errorf("load %s: %w", key, err)
@@ -235,6 +241,8 @@ func Effective(ctx context.Context, st *store.Store, cfg *config.Config) (Editab
 			if models.ValidMacOSNameSource(v) {
 				out.MacOSNameSource = v
 			}
+		case KeyDevicesDockerMonitoring:
+			out.DockerMonitoring = v == "true"
 		}
 	}
 	return out, nil
@@ -268,7 +276,8 @@ type SaveRequest struct {
 		AllowUnapproved *bool `json:"allow_unapproved"` // nil = preserve current
 	} `json:"jobs"`
 	Devices struct {
-		MacOSName string `json:"macos_name"` // "" = preserve current
+		MacOSName        string `json:"macos_name"`        // "" = preserve current
+		DockerMonitoring *bool  `json:"docker_monitoring"` // nil = preserve current
 	} `json:"devices"`
 }
 
@@ -400,6 +409,13 @@ func Save(ctx context.Context, st *store.Store, cfg *config.Config, in SaveReque
 		{KeyDevicesMacOSName, macOSName},
 	} {
 		if err := writePublic(op.key, op.value); err != nil {
+			return current, err
+		}
+	}
+	// Written only when the request carries it. The value read above may be older
+	// than another administrator's choice, and nobody would apply it.
+	if on := in.Devices.DockerMonitoring; on != nil {
+		if err := writePublic(KeyDevicesDockerMonitoring, strconv.FormatBool(*on)); err != nil {
 			return current, err
 		}
 	}

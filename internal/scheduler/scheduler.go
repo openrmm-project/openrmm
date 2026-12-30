@@ -460,6 +460,9 @@ func (s *Scheduler) evaluateOffline(ctx context.Context, a *models.Agent, now ti
 	}
 }
 
+// dockerCheckUnavailable is why a Docker check has no state on a connection.
+const dockerCheckUnavailable = "Docker monitoring is off, or the agent has not reported a local Docker engine since it connected."
+
 func (s *Scheduler) dispatchChecks(ctx context.Context, agentID string, siteID, clientID *string, now time.Time) {
 	checks, err := s.store.ChecksForAgent(ctx, agentID, siteID, clientID)
 	if err != nil {
@@ -472,7 +475,7 @@ func (s *Scheduler) dispatchChecks(ctx context.Context, agentID string, siteID, 
 		if models.IsServerRule(c.Type) {
 			continue // evaluated by the server, never sent to the agent
 		}
-		if models.IsPlatformServiceCheck(c.Type) {
+		if models.IsPlatformServiceCheck(c.Type) || c.Type == models.CheckDockerContainer {
 			if endpoint == nil {
 				endpoint, err = s.store.GetAgent(ctx, agentID)
 				if err != nil {
@@ -483,12 +486,22 @@ func (s *Scheduler) dispatchChecks(ctx context.Context, agentID string, siteID, 
 			if !models.ServiceCheckMatchesOS(c.Type, endpoint.OS) {
 				continue
 			}
-			if !models.AgentVersionAtLeast(endpoint.Version, models.MinAgentVersionServiceChecks) {
+			if models.IsPlatformServiceCheck(c.Type) && !models.AgentVersionAtLeast(endpoint.Version, models.MinAgentVersionServiceChecks) {
 				if _, err := s.store.MarkCheckUnknown(ctx, c.ID, agentID, "Requires agent "+models.MinAgentVersionServiceChecks+" or later.", now); err != nil {
 					s.recordError("mark unsupported service check "+c.ID, err)
 				}
 				continue
 			}
+		}
+		if c.Type == models.CheckDockerContainer && !s.hub.SupportsDocker(agentID) {
+			if _, err := s.store.CancelPendingCheckExecutions(ctx, c.ID, &agentID); err != nil {
+				s.recordError("cancel unsupported Docker check "+c.ID, err)
+				continue
+			}
+			if _, err := s.store.MarkCheckUnknown(ctx, c.ID, agentID, dockerCheckUnavailable, now); err != nil {
+				s.recordError("mark unsupported Docker check "+c.ID, err)
+			}
+			continue
 		}
 		last, err := s.store.LastCheckActivity(ctx, c.ID, agentID)
 		if err != nil {
@@ -512,7 +525,11 @@ func (s *Scheduler) dispatchChecks(ctx context.Context, agentID string, siteID, 
 			Config: c.Config, TimeoutSec: c.TimeoutSec,
 		}
 		if frame, err := encode(protocol.MsgRunCheck, msg); err == nil {
-			if !s.hub.Send(agentID, frame) {
+			send := s.hub.Send
+			if c.Type == models.CheckDockerContainer {
+				send = s.hub.SendDockerCheck
+			}
+			if !send(agentID, frame) {
 				s.dispatchFailures.Add(1)
 				log.Printf("scheduler: dispatch check %s to %s: agent queue unavailable", c.ID, agentID)
 				if _, cancelErr := s.store.CancelPendingCheckExecutions(ctx, c.ID, &agentID); cancelErr != nil {
@@ -649,6 +666,15 @@ func (s *Scheduler) OnCheckResult(ctx context.Context, agentID string, res proto
 	if !applies {
 		return true, fmt.Errorf("discard result for check %s outside device %s scope", res.CheckID, agentID)
 	}
+	if check.Type == models.CheckDockerContainer {
+		on, err := s.store.DockerMonitoringEnabled(ctx)
+		if err != nil {
+			return false, err
+		}
+		if !on { // turned off while this run was under way
+			res.Success, res.Unknown, res.Output = false, true, "Docker monitoring is off."
+		}
+	}
 	previous := models.CheckUnknown
 	if state, err := s.store.GetCheckState(ctx, res.CheckID, agentID); err == nil {
 		previous = state.Status
@@ -662,7 +688,9 @@ func (s *Scheduler) OnCheckResult(ctx context.Context, agentID string, res proto
 	}
 	state, disposition, err := s.store.RecordCheckResult(ctx, &models.CheckResult{
 		CheckID: res.CheckID, AgentID: agentID, ExecutionID: executionID,
-		Status: status, Value: res.Value, Output: res.Output, TimedOut: res.TimedOut && !res.Success,
+		Status: status, Value: res.Value, Output: res.Output,
+		// Unknown is not a failure for the timeout policy to count or ignore.
+		TimedOut: res.TimedOut && !res.Success && !res.Unknown,
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrConflict) {
@@ -788,6 +816,12 @@ func (s *Scheduler) evaluateTimedOutChecks(ctx context.Context, now time.Time) {
 			check, err := s.store.GetCheck(ctx, e.CheckID)
 			if err != nil {
 				s.recordError("load timed out check "+e.CheckID, err)
+				continue
+			}
+			if check.Type == models.CheckDockerContainer && !s.hub.SupportsDocker(e.AgentID) {
+				if _, err := s.store.MarkCheckUnknown(ctx, e.CheckID, e.AgentID, dockerCheckUnavailable, now); err != nil {
+					s.recordError("mark unsupported Docker check "+e.CheckID, err)
+				}
 				continue
 			}
 			output := fmt.Sprintf("No result before the deadline (%s timeout plus %s for the agent's result to arrive).",
@@ -987,6 +1021,14 @@ func computeStatus(c *models.Check, res protocol.CheckResultMsg) string {
 
 func computeStatusWithPrevious(c *models.Check, res protocol.CheckResultMsg, previous string) string {
 	switch c.Type {
+	case models.CheckDockerContainer:
+		if res.Unknown {
+			return models.CheckUnknown
+		}
+		if res.Success {
+			return models.CheckPassing
+		}
+		return models.CheckFailing
 	case models.CheckScript:
 		if res.Value == nil || math.IsNaN(*res.Value) || math.IsInf(*res.Value, 0) || math.Trunc(*res.Value) != *res.Value {
 			return models.CheckFailing

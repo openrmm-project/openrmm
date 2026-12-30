@@ -39,6 +39,7 @@ const sources = [
   'src/scope-tree.jsx',
   'src/screens-core.jsx',
   'src/screens-devices.jsx',
+  'src/screens-docker.jsx',
   'src/screens-jobs.jsx',
   'src/screens-chat.jsx',
   'src/screens-rmm.jsx',

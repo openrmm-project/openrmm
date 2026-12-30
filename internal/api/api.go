@@ -118,6 +118,10 @@ type Server struct {
 	// transitions without allowing slow DB I/O from one endpoint to stall others.
 	agentLifecycle sync.Map // agent id -> *sync.Mutex
 
+	// dockerMu keeps a change of the Docker monitoring setting apart from the
+	// connections and reports that act on it (api_docker.go).
+	dockerMu sync.RWMutex
+
 	// keyNotifier alerts on device key issues; conns watches for machines that
 	// share one identity (api_device_key.go).
 	keyNotifier DeviceKeyNotifier
@@ -314,6 +318,8 @@ func (s *Server) Router() http.Handler {
 		r.With(s.requirePermission(models.PermDevicesRemoteApproval)).Post("/remote-approval-proposals/{id}/reject", s.rejectRemoteApprovalProposal)
 
 		r.With(s.requirePermission(models.PermDevicesView)).Get("/devices", s.listDevices)
+		r.With(s.requirePermission(models.PermDevicesView)).Get("/docker", s.listDocker)
+		r.With(s.requirePermission(models.PermDevicesView)).Get("/devices/{id}/docker", s.getDeviceDocker)
 		r.With(s.requirePermission(models.PermDevicesView)).Get("/devices/limit", s.deviceLimitInfo)
 		r.With(s.requirePermission(models.PermSettingsManage)).Get("/support", s.supportInfo)
 		r.With(s.requirePermission(models.PermSettingsManage)).Put("/support", s.setSupportKey)
@@ -867,7 +873,8 @@ func (s *Server) getConfig(w http.ResponseWriter, r *http.Request) {
 			"allow_unapproved": eff.JobsAllowUnapproved,
 		},
 		"devices": map[string]any{
-			"macos_name": eff.MacOSNameSource,
+			"macos_name":        eff.MacOSNameSource,
+			"docker_monitoring": eff.DockerMonitoring,
 		},
 		"server": map[string]any{
 			"version":  serverVersion(s.cfg),
@@ -934,6 +941,12 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// Before anything else can end the request: the switch may be saved although
+	// a later setting was not. Saving again repeats what this left undone.
+	var dockerErr error
+	if in.Devices.DockerMonitoring != nil {
+		dockerErr = s.applyDockerMonitoring(r.Context())
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -975,6 +988,10 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 		if n > 0 {
 			log.Printf("config: devices.macos_name=%s renamed %d Mac(s)", eff.MacOSNameSource, n)
 		}
+	}
+	if dockerErr != nil {
+		writeErr(w, http.StatusInternalServerError, "devices.docker_monitoring saved, but applying it failed (save again to retry): "+dockerErr.Error())
+		return
 	}
 	s.getConfig(w, r)
 }
@@ -1021,6 +1038,7 @@ func changedSettings(before, after settings.Editable, in settings.SaveRequest) [
 	add("ai.autonomy_paused", before.AIAutonomyPaused != after.AIAutonomyPaused)
 	add("jobs.allow_unapproved", before.JobsAllowUnapproved != after.JobsAllowUnapproved)
 	add("devices.macos_name", before.MacOSNameSource != after.MacOSNameSource)
+	add("devices.docker_monitoring", before.DockerMonitoring != after.DockerMonitoring)
 	return out
 }
 

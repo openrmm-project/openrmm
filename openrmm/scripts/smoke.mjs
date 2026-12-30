@@ -96,6 +96,13 @@ const complianceRows = [
   { agent_id: 'dev-3', client_id: 'client-south', client: 'Acme South', site_id: 'site-remote', site: 'Remote site', hostname: 'BETA-SRV', description: '', os: 'windows', status: 'unknown', missing_total: 0, missing_security: 0, approved: 0, failed: 0, reboot_pending: false },
 ];
 
+// Docker fixtures use receipt times generated per request, so long browser suites
+// do not age a deliberately fresh sample while testing unrelated screens.
+let dockerFailure = false;
+const dockerContainer = { id: 'a'.repeat(64), name: 'web', image: 'example/web:v1', state: 'running', health: 'healthy', cpu_percent: 125.5, memory_used_bytes: 2097152, memory_limit_bytes: 1073741824, restart_count: 2, compose_project: 'demo', compose_service: 'web' };
+const dockerHost = () => ({ agent_id: 'dev-1', hostname: 'SMOKE-PC', description: 'Smoke device', agent_status: 'online', status: dockerFailure ? 'unavailable' : 'available', error_code: dockerFailure ? 'engine_unavailable' : '', stale: dockerFailure, last_attempt_at: new Date().toISOString(), last_success_at: new Date(Date.now() - (dockerFailure ? 180000 : 0)).toISOString() });
+const dockerContainers = () => [dockerContainer, { ...dockerContainer, id: 'b'.repeat(64), name: 'worker', state: 'exited', health: 'none', cpu_percent: null, memory_used_bytes: null, memory_limit_bytes: null }];
+
 // Reports ▸ Hardware & System: the last logged-in user, kept after logoff; one
 // is endpoint text that would be a formula in a spreadsheet.
 const hardwareRows = [
@@ -145,7 +152,7 @@ const suppressionQueries = [];
 const remoteConfig = {
   ai: { provider: 'openai-compatible', base_url: '', model: '', api_key_set: true, configured: true },
   remote: { default: 'native', providers: ['native', 'meshcentral', 'rustdesk'], meshcentral_enabled: true, meshcentral_url: 'https://mesh.example.invalid', meshcentral_user: 'admin', meshcentral_token_set: true, meshcentral_shared_account: true, meshcentral_match_hostname: false, rustdesk_enabled: false, guest_access: false, e2e_policy: 'preferred' },
-  jobs: { allow_unapproved: false }, server: { version: 'e2e', base_url: 'https://agents.example.invalid' },
+  jobs: { allow_unapproved: false }, devices: { macos_name: 'hostname', docker_monitoring: false }, server: { version: 'e2e', base_url: 'https://agents.example.invalid' },
 };
 
 function json(res, status, body) {
@@ -349,6 +356,15 @@ const server = createServer(async (req, res) => {
       if (pathname === '/api/scripts/script-e2e' && req.method === 'PUT') {
         Object.assign(libraryScripts[0], payload); return json(res, 200, libraryScripts[0]);
       }
+      if (pathname === '/api/docker') {
+        const q = (url.searchParams.get('q') || '').toLowerCase();
+        if (q === 'http-error') return json(res, 403, { error: 'Forbidden' });
+        dockerFailure = q === 'engine-error';
+        const rows = dockerContainers().filter((c) => (dockerFailure || !q || (c.name + c.image).includes(q)) && (!url.searchParams.get('state') || c.state === url.searchParams.get('state')) && (!url.searchParams.get('health') || c.health === url.searchParams.get('health'))).map((c) => ({ ...c, ...dockerHost() }));
+        if (url.searchParams.get('scope') && url.searchParams.get('id') !== 'client-north') return json(res, 200, { hosts: [], hosts_total: 0, containers: [], total: 0, limit: 100, offset: 0 });
+        return json(res, 200, { hosts: [{ agent_id: 'dev-3', hostname: 'BETA-SRV', agent_status: 'online', status: 'unavailable', stale: true, error_code: 'engine_unavailable' }, dockerHost()], hosts_total: 201, containers: rows, total: rows.length, limit: 100, offset: 0 });
+      }
+      if (pathname === '/api/devices/dev-1/docker') return json(res, 200, remoteConfig.devices.docker_monitoring ? { ...dockerHost(), containers:dockerContainers() } : { agent_id: 'dev-1', status: 'unknown', stale: true });
       if (pathname === '/api/devices/dev-1' && req.method === 'GET') return json(res, 200, smokeDevice());
       if (pathname === '/api/devices/dev-1/role' && req.method === 'PUT') {
         if (!['', 'workstation', 'server'].includes(payload?.role)) return json(res, 400, { error: 'invalid role' });
@@ -451,6 +467,7 @@ const server = createServer(async (req, res) => {
           if (payload?.remote?.default === 'rustdesk' && !(payload.remote.rustdesk_enabled ?? remoteConfig.remote.rustdesk_enabled)) return json(res, 400, { error: 'RustDesk must be enabled to be the default remote provider' });
           const { meshcentral_token_key, ...remote } = payload.remote || {};
           Object.assign(remoteConfig.remote, remote);
+          Object.assign(remoteConfig.devices, payload.devices);
           if (meshcentral_token_key?.trim()) remoteConfig.remote.meshcentral_token_set = true;
         }
         return json(res, 200, remoteConfig);
@@ -1200,6 +1217,83 @@ async function deviceLibraryRunBrowserFlow() {
   (await wait(() => button(create) && !button(create).disabled && button(create))).click();
   await wait(() => !bound());
   document.documentElement.dataset.deviceLibraryRunE2e = 'passed'; return true;
+}
+
+async function dockerBrowserFlow() {
+  const wait = async (fn) => { for (let i=0;i<150;i++) { const v=fn(); if(v)return v; await new Promise(r=>setTimeout(r,50)); } throw new Error('Docker E2E timed out: '+fn.toString()); };
+  const button = (text) => [...document.querySelectorAll('button')].find(el=>el.textContent.trim()===text);
+  const change = (el,value) => { Object.getOwnPropertyDescriptor(el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype,'value').set.call(el,value); el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); };
+  const rows = () => document.querySelectorAll('[data-docker-name]');
+  const search = () => document.querySelector('input[aria-label="Search containers or images"]');
+  // Off until an administrator turns it on: no menu item, check type or tab.
+  (await wait(()=>button('Checks'))).click();
+  (await wait(()=>button('New check'))).click();
+  const types = () => [...document.querySelectorAll('select')].map((el)=>[...el.options].map((o)=>o.value)).find((values)=>values.includes('linuxservice'));
+  if ((await wait(types)).includes('dockercontainer')) throw new Error('The Docker check is offered while monitoring is off');
+  (await wait(()=>button('Cancel'))).click();
+  if (button('Docker')) throw new Error('Docker is in the menu while monitoring is off');
+  (await wait(()=>button('Users & Settings'))).click();
+  (await wait(()=>button('Configuration'))).click();
+  const monitoring = await wait(()=>[...document.querySelectorAll('label')].find((el)=>el.textContent.startsWith('Docker monitoring'))?.querySelector('select'));
+  if (monitoring.value !== 'off') throw new Error('Docker monitoring is not off by default');
+  change(monitoring,'on');
+  (await wait(()=>button('Save configuration'))).click();
+  (await wait(()=>button('Docker'))).click();
+  await wait(()=>rows().length===2);
+  // One client, site or department at a time, chosen in the tree.
+  const place = async (key) => {
+    (await wait(()=>document.querySelector('button[aria-label^="Where: "]'))).click();
+    (await wait(()=>document.querySelector('[data-scope-tree] [data-scope="'+key+'"] input'))).click();
+    await wait(()=>!document.querySelector('[data-scope-tree]'));
+  };
+  await place('client:client-south');
+  await wait(()=>rows().length===0 && document.body.textContent.includes('No matching containers'));
+  await place('client:client-north');
+  await wait(()=>rows().length===2 && document.querySelector('button[aria-label="Where: Acme North"]'));
+  await place('global:');
+  await wait(()=>rows().length===2);
+  if (!document.querySelector('[data-docker-name="worker"]').textContent.includes('Not sampled')) throw new Error('Stopped metrics must be absent');
+  change(document.querySelector('select[aria-label="State"]'),'running');
+  await wait(()=>rows().length===1);
+  change(document.querySelector('select[aria-label="State"]'),'');
+  await wait(()=>rows().length===2);
+  change(document.querySelector('select[aria-label="Health"]'),'none');
+  await wait(()=>rows().length===1 && rows()[0].dataset.dockerName==='worker');
+  change(document.querySelector('select[aria-label="Health"]'),'');
+  await wait(()=>rows().length===2);
+  change(search(),'http-error');
+  await wait(()=>document.body.textContent.includes('Unable to load Docker inventory') && rows().length===0);
+  change(search(),'engine-error');
+  await wait(()=>rows().length===2 && rows()[0].dataset.stale==='true');
+  document.querySelector('details summary').click();
+  await wait(()=>document.body.textContent.includes('The local Docker engine could not be read.'));
+  if (document.querySelectorAll('[data-docker-collection="unavailable"]').length !== 2 || !document.body.textContent.includes('Showing 2 of 201')) throw new Error('Devices needing attention are not listed');
+  (await wait(()=>button('Smoke device'))).click();
+  await wait(()=>[...document.querySelectorAll('h2')].some(el=>el.textContent.trim()==='SMOKE-PC'));
+  const tab = await wait(()=>[...document.querySelectorAll('button')].find(el=>el.textContent.trim()==='Docker' && el.parentElement.classList.contains('border-b')));
+  tab.click();
+  await wait(()=>rows().length===2 && rows()[0].dataset.stale==='true');
+  if (!document.querySelector('[data-docker-collection="unavailable"]')) throw new Error('Device collection failure hidden');
+  change(search(),'worker');
+  await wait(()=>rows().length===1 && rows()[0].dataset.dockerName==='worker');
+  // Turned off somewhere else while the tab is open: the panel shows another one.
+  const shown = (label) => [...document.querySelectorAll('button.border-brand')].some(el=>el.textContent.trim()===label);
+  if (!shown('Docker')) throw new Error('The Docker tab is not the open one');
+  await window.api.updateConfig({ devices: { docker_monitoring: false } });
+  window.dataBus.emit('devices');
+  await wait(()=>shown('Inventory') && rows().length===0);
+  await window.api.updateConfig({ devices: { docker_monitoring: true } });
+  (await wait(()=>button('Checks'))).click();
+  (await wait(()=>button('New check'))).click();
+  change(await wait(()=>[...document.querySelectorAll('select')].find(el=>[...el.options].some(o=>o.value==='dockercontainer'))),'dockercontainer');
+  change(await wait(()=>document.querySelector('input[placeholder="web"]')),'web');
+  change(await wait(()=>[...document.querySelectorAll('select')].find(el=>[...el.options].some(o=>o.value==='healthy'))),'healthy');
+  (await wait(()=>button('Add devices…'))).click();
+  change(await wait(()=>document.querySelector('[data-scope-tree] input[aria-label^="Search company"]')),'smoke');
+  (await wait(()=>document.querySelector('[data-scope-tree] [data-scope="agent:dev-1"] input'))).click();
+  (await wait(()=>button('Create check') && !button('Create check').disabled && button('Create check'))).click();
+  await wait(()=>!button('Create check'));
+  document.documentElement.dataset.dockerE2e='passed'; return true;
 }
 
 async function servicesAndRemoteSettingsBrowserFlow() {
@@ -2692,6 +2786,16 @@ try {
     assert.equal(remoteConfig.remote.rustdesk_enabled, true);
     assert.equal(remoteConfig.remote.e2e_policy, 'required');
     assert.equal('meshcentral_token_key' in remoteConfig.remote, false, 'GET config stays write-only');
+    const dockerFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width:1280, flow:dockerBrowserFlow });
+    assertBrowser(dockerFlow, /data-docker-e2e="passed"/);
+    const dockerCheck = apiRequests.find(r=>r.method==='POST' && r.pathname==='/api/checks' && r.payload?.type==='dockercontainer')?.payload;
+    assert.deepEqual(dockerCheck?.config, {container:'web',mode:'healthy'});
+    assert.deepEqual(dockerCheck?.attachments, [{agent_id:'dev-1'}]);
+    dockerFailure = false;
+    assert.equal(remoteConfig.devices.docker_monitoring, true);
+    assert.equal(remoteConfig.devices.macos_name, 'hostname');
+    assertMobile(await runMobileChrome(chrome, baseURL + '/authenticated/?route=Docker'), /Docker containers/);
+    remoteConfig.devices.docker_monitoring = false;
     const variablesFlow = await runMobileChrome(chrome, baseURL + '/authenticated/', { width: 1280, flow: scriptVariablesBrowserFlow });
     assertBrowser(variablesFlow, /data-script-variables-e2e="passed"/);
     assert.equal(scriptVariables[0]?.name, 'customerKey');

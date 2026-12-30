@@ -19,8 +19,9 @@ type Hub struct {
 }
 
 type client struct {
-	ch      chan []byte
-	closeFn func()
+	dockerSupport bool
+	ch            chan []byte
+	closeFn       func()
 }
 
 // New creates an empty hub.
@@ -101,6 +102,21 @@ func (h *Hub) Enqueue(agentID string, msg []byte) error {
 	}
 }
 
+// Broadcast queues a frame to every connected agent and reports how many did
+// not take it because their queue was full.
+func (h *Hub) Broadcast(msg []byte) (missed int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, c := range h.clients {
+		select {
+		case c.ch <- msg:
+		default:
+			missed++
+		}
+	}
+	return missed
+}
+
 // Disconnect closes a live device transport. It is used by credential revocation
 // so a compromised endpoint cannot keep using an already-authenticated socket.
 func (h *Hub) Disconnect(agentID string) bool {
@@ -151,4 +167,52 @@ func (h *Hub) IsOnline(agentID string) bool {
 	_, ok := h.clients[agentID]
 	h.mu.RUnlock()
 	return ok
+}
+
+// SetDockerSupport is bound to the reporting transport. Reconnects start without
+// this capability, so a downgraded agent cannot inherit its predecessor's checks.
+func (h *Hub) SetDockerSupport(agentID string, ch chan []byte, supported bool) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c, ok := h.clients[agentID]
+	if !ok || c.ch != ch {
+		return false
+	}
+	c.dockerSupport = supported
+	h.clients[agentID] = c
+	return true
+}
+
+// ResetDockerSupport drops the capability of every connection.
+func (h *Hub) ResetDockerSupport() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for id, c := range h.clients {
+		c.dockerSupport = false
+		h.clients[id] = c
+	}
+}
+
+func (h *Hub) SupportsDocker(agentID string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	c, ok := h.clients[agentID]
+	return ok && c.dockerSupport
+}
+
+// SendDockerCheck checks capability and sends under one lock: replacement between
+// an earlier eligibility check and dispatch cannot hand the new type to old code.
+func (h *Hub) SendDockerCheck(agentID string, msg []byte) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c, ok := h.clients[agentID]
+	if !ok || !c.dockerSupport {
+		return false
+	}
+	select {
+	case c.ch <- msg:
+		return true
+	default:
+		return false
+	}
 }

@@ -127,6 +127,7 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.detachAgentConnection(ctx, agentID, ch)
 	go s.writePump(conn, ch)
+	s.sendDockerConfig(ctx, agentID) // before the pending jobs can fill the queue
 	go s.jobs.DispatchPending(ctx, agentID)
 
 	conn.SetPongHandler(func(string) error {
@@ -295,6 +296,12 @@ func (s *Server) handleAgentFrame(ctx context.Context, agentID string, ch chan [
 		if err := s.store.ObserveReboot(ctx, agentID, hb.Reboot); err != nil {
 			logAgentStoreError("reboot", agentID, err)
 		}
+	case protocol.MsgDockerSnapshot:
+		var snapshot protocol.DockerSnapshot
+		if len(env.Data) > protocol.MaxDockerSnapshotBytes || json.Unmarshal(env.Data, &snapshot) != nil || snapshot.Validate() != nil {
+			return
+		}
+		s.recordDockerSnapshot(ctx, agentID, ch, snapshot)
 	case protocol.MsgInventory:
 		var inv protocol.InventoryMsg
 		if json.Unmarshal(env.Data, &inv) != nil || len(inv.Data) == 0 || string(inv.Data) == "null" {

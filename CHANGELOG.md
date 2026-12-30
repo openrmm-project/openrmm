@@ -6,6 +6,19 @@ tag.
 
 ## [Unreleased]
 
+### Changed
+
+- **The oldest supported PostgreSQL is now 15.** The database driver, updated to
+  pgx 5.14.1, no longer supports PostgreSQL 14, which reached its end of life on
+  November 12, 2026. The Compose files already use PostgreSQL 16
+  ([#440](https://github.com/openrmm-project/openrmm/pull/440)).
+- **`sslmode=verify-ca` without a root certificate now also checks the host
+  name.** This only concerns an external database whose `RMM_DATABASE_URL` uses
+  that mode. If the server does not start after the update because the name does
+  not match, set `sslrootcert` to the certificate of the authority that signed
+  the database's certificate
+  ([#440](https://github.com/openrmm-project/openrmm/pull/440)).
+
 ## [0.15.1] - 2026-12-26
 
 ### Fixed

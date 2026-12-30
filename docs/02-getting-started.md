@@ -4,7 +4,7 @@
 
 - Go 1.26 (to build; `go.mod` pins the toolchain, currently go1.26.12) or Docker
   (to run via compose).
-- PostgreSQL 14+.
+- PostgreSQL 15+.
 - Node/npm only when building the console outside Docker.
 - A browser for the console: Safari 16.4+, Chrome or Edge 111+, or Firefox 128+.
   Its stylesheet is built with Tailwind CSS 4, which relies on cascade layers,

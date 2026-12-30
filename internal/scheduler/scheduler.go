@@ -11,6 +11,7 @@ import (
 	"log"
 	"math"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -511,6 +512,16 @@ func (s *Scheduler) dispatchChecks(ctx context.Context, agentID string, siteID, 
 			CheckID: c.ID, ExecutionID: execution.ID, Type: c.Type,
 			Config: c.Config, TimeoutSec: c.TimeoutSec,
 		}
+		if c.Type == models.CheckDiskSpace {
+			if endpoint == nil {
+				if endpoint, err = s.store.GetAgent(ctx, agentID); err != nil {
+					s.recordError("read disk check agent "+agentID, err)
+				}
+			}
+			if endpoint != nil && macStartupDiskCheck(c, endpoint.OS) {
+				msg = macDiskCheck(c, msg)
+			}
+		}
 		if frame, err := encode(protocol.MsgRunCheck, msg); err == nil {
 			if !s.hub.Send(agentID, frame) {
 				s.dispatchFailures.Add(1)
@@ -648,6 +659,17 @@ func (s *Scheduler) OnCheckResult(ctx context.Context, agentID string, res proto
 	}
 	if !applies {
 		return true, fmt.Errorf("discard result for check %s outside device %s scope", res.CheckID, agentID)
+	}
+	// The agent's own disk check starts with "free"; anything else from a Mac is
+	// the script sent in its place, or an error from either.
+	if check.Type == models.CheckDiskSpace && !strings.HasPrefix(res.Output, "free ") {
+		endpoint, err := s.store.GetAgent(ctx, agentID)
+		if err != nil {
+			return false, err
+		}
+		if macStartupDiskCheck(check, endpoint.OS) {
+			res = macDiskResult(res)
+		}
 	}
 	previous := models.CheckUnknown
 	if state, err := s.store.GetCheckState(ctx, res.CheckID, agentID); err == nil {

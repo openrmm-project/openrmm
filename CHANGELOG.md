@@ -6,6 +6,12 @@ tag.
 
 ## [Unreleased]
 
+### Changed
+
+- **A connectivity rule can wait up to 90 days before it alerts.** The limit was
+  7 days, too short for a laptop that is away for weeks. It is now the same as
+  for a pending restart.
+
 ## [0.15.1] - 2026-12-26
 
 ### Fixed

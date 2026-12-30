@@ -992,12 +992,12 @@ async function alertRulesBrowserFlow() {
   (await wait(() => button('Create check') && !button('Create check').disabled && button('Create check'))).click();
   await wait(() => !button('Create check'));
   (await wait(() => button('Fleet defaults'))).click();
-  const delayInput = await wait(() => document.querySelector('input[max="10080"]'));
+  const delayInput = await wait(() => document.querySelector('input[max="129600"]'));
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(delayInput, '30');
   delayInput.dispatchEvent(new Event('input', { bubbles: true }));
   delayInput.dispatchEvent(new Event('change', { bubbles: true }));
   (await wait(() => button('Save'))).click();
-  await wait(() => !document.querySelector('input[max="10080"]'));
+  await wait(() => !document.querySelector('input[max="129600"]'));
   (await wait(() => button('Users & Settings'))).click();
   const card = await wait(() => [...document.querySelectorAll('div')].find((el) => el.textContent.trim() === 'Email notifications')?.closest('.max-w-2xl'));
   const ruleMode = await wait(() => card.querySelector('select'));

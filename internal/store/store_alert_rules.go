@@ -75,7 +75,7 @@ var governingCandidates = `
 	  JOIN check_attachments pca ON pca.policy_id = pa.policy_id
 	  JOIN checks c ON c.id = pca.check_id AND c.type = $1
 	  WHERE pa.policy_id IN ` + activePoliciesSQL + ` AND ` + assignmentReachesSQL("pa", "a") + `
-	    AND NOT EXISTS (SELECT 1 FROM policy_exclusions pe WHERE pe.policy_id = pa.policy_id AND pe.agent_id = a.id)
+	    AND NOT ` + policyExcludesSQL(false, "pa.policy_id", "a") + `
 	) src ON true
 	JOIN checks c ON c.id = src.check_id
 	LEFT JOIN policies p ON p.id = src.policy_id

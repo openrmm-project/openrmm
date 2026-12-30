@@ -104,7 +104,7 @@ func Tools() []Tool {
 		}},
 		{Type: "function", Function: FunctionDef{
 			Name:        "list_patches",
-			Description: "List the OS patches/updates currently missing on a device (Windows KBs, Linux advisories) with their classification (security/critical/...), status, reboot requirement and scan_state freshness/last attempt/error, plus the device's reboot status (required/not_required/unknown; observation_fresh=false means it is the last known state, not a current one). Cached, legacy, failed or stale scans do not prove compliance; OS packages exclude Docker images and locally installed applications. Read-only — installing patches is a human/policy action.",
+			Description: "List the OS patches/updates currently missing on a device (Windows KBs, Linux advisories) with their classification (security/critical/...; upgrade is a Windows feature update, a new Windows version, which installs only once a person approves it), status, reboot requirement and scan_state freshness/last attempt/error, plus the device's reboot status (required/not_required/unknown; observation_fresh=false means it is the last known state, not a current one). Cached, legacy, failed or stale scans do not prove compliance; OS packages exclude Docker images and locally installed applications. Read-only — installing patches is a human/policy action.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"agent_id":{"type":"string","description":"target device id"}},"required":["agent_id"],"additionalProperties":false}`),
 		}},
 		{Type: "function", Function: FunctionDef{
@@ -189,7 +189,7 @@ func Tools() []Tool {
 		}},
 		{Type: "function", Function: FunctionDef{
 			Name:        "propose_policy",
-			Description: "Propose a policy in ONE call: its name, where it applies (clients, sites, departments or devices), and the scheduled tasks and monitoring checks or server alert rules it carries (same fields as propose_task and propose_check). EVERYTHING IS CREATED SWITCHED OFF: nothing in it applies to any device until a person reviews all of it in Policies and activates it with one confirmation. Get ids from list_org and list_devices. An assignment can be narrowed to one OS (windows, macos, linux) and/or one role (workstation, server) of its scope, or cover every device (global); exclude_devices leaves chosen devices out. Policies add up: a device gets every policy that reaches it. Tasks need the tasks.manage permission and checks checks.manage. Only unrestricted administrators may create policies. You cannot assign or activate an existing policy, and there is no tool to do so.",
+			Description: "Propose a policy in ONE call: its name, where it applies (clients, sites, departments or devices), and the scheduled tasks and monitoring checks or server alert rules it carries (same fields as propose_task and propose_check). EVERYTHING IS CREATED SWITCHED OFF: nothing in it applies to any device until a person reviews all of it in Policies and activates it with one confirmation. Get ids from list_org and list_devices. An assignment can be narrowed to one OS (windows, macos, linux) and/or one role (workstation, server) of its scope, or cover every device (global); exclude_scopes leaves whole clients, sites or departments out and exclude_devices single devices, and an exception always wins over an assignment. Policies add up: a device gets every policy that reaches it. Tasks need the tasks.manage permission and checks checks.manage. Only unrestricted administrators may create policies. You cannot assign or activate an existing policy, and there is no tool to do so.",
 			Parameters: json.RawMessage(`{"type":"object","properties":{
 				"name":{"type":"string","description":"policy name"},
 				"description":{"type":"string","description":"what this policy is for"},
@@ -200,6 +200,10 @@ func Tools() []Tool {
 					"role":{"type":"string","enum":["","workstation","server"],"description":"only devices of this role (list_devices shows it); empty = any"}
 				},"required":["scope_type"],"additionalProperties":false}},
 				"exclude_devices":{"type":"array","maxItems":100,"items":{"type":"string"},"description":"device ids the policy leaves out even where an assignment reaches them"},
+				"exclude_scopes":{"type":"array","maxItems":100,"description":"clients, sites, departments or devices the policy leaves out even where an assignment reaches them; a client, site or department covers every device in it, including devices that join later","items":{"type":"object","properties":{
+					"scope_type":{"type":"string","enum":["client","site","group","agent"],"description":"group is a department, agent a device"},
+					"scope_id":{"type":"string"}
+				},"required":["scope_type","scope_id"],"additionalProperties":false}},
 				"tasks":{"type":"array","maxItems":25,"items":{"type":"object","properties":{
 						"name":{"type":"string","description":"short name for the task"},
 						"shell":{"type":"string","enum":["bash","sh","powershell","cmd","python"]},
@@ -257,10 +261,10 @@ func Tools() []Tool {
 		}},
 		{Type: "function", Function: FunctionDef{
 			Name:        "propose_patch_policy",
-			Description: "Propose a patch policy: which classifications to auto-approve and after how many days, exclusions, the maintenance window (weekdays and minutes of the day in an IANA time zone), reboot behaviour, and the clients, sites or devices it covers (each assignment can be narrowed to one OS and/or role, or cover every device; exclude_devices leaves chosen devices out). It is CREATED SWITCHED OFF: it approves, installs and reboots nothing until a person reviews it in Patches > Policies and activates it. Only unrestricted administrators may create one. Ask for the time zone rather than guess.",
+			Description: "Propose a patch policy: which classifications to auto-approve and after how many days, exclusions, the maintenance window (weekdays and minutes of the day in an IANA time zone), reboot behaviour, and the clients, sites or devices it covers (each assignment can be narrowed to one OS and/or role, or cover every device; exclude_scopes leaves whole clients, sites or departments out and exclude_devices single devices). It is CREATED SWITCHED OFF: it approves, installs and reboots nothing until a person reviews it in Patches > Policies and activates it. Only unrestricted administrators may create one. Ask for the time zone rather than guess.",
 			Parameters: json.RawMessage(`{"type":"object","properties":{
 				"name":{"type":"string"},
-				"auto_approve":{"type":"array","items":{"type":"string","enum":["security","critical","important","moderate","optional","other"]},"description":"classifications approved automatically once old enough; empty = approve nothing automatically"},
+				"auto_approve":{"type":"array","items":{"type":"string","enum":["security","critical","important","moderate","optional","other"]},"description":"classifications approved automatically once old enough; empty = approve nothing automatically. Windows feature updates (\"upgrade\") are never approved automatically"},
 				"auto_approve_age_days":{"type":"integer","description":"days a patch must be known before it is auto-approved (default 7)"},
 				"exclusions":{"type":"array","items":{"type":"string"},"description":"patch identifiers or classifications never to install"},
 				"window_days":{"type":"array","items":{"type":"integer"},"description":"weekdays installs may run, 0 = Sunday; empty = any day"},
@@ -274,7 +278,11 @@ func Tools() []Tool {
 					"os":{"type":"string","enum":["","windows","macos","linux"],"description":"only devices of this OS; empty = any"},
 					"role":{"type":"string","enum":["","workstation","server"],"description":"only devices of this role; empty = any"}
 				},"required":["scope_type"],"additionalProperties":false}},
-				"exclude_devices":{"type":"array","maxItems":100,"items":{"type":"string"},"description":"device ids the patch policy leaves out"}
+				"exclude_devices":{"type":"array","maxItems":100,"items":{"type":"string"},"description":"device ids the patch policy leaves out"},
+				"exclude_scopes":{"type":"array","maxItems":100,"description":"clients, sites, departments or devices the patch policy leaves out; a client, site or department covers every device in it, including devices that join later","items":{"type":"object","properties":{
+					"scope_type":{"type":"string","enum":["client","site","group","agent"],"description":"group is a department, agent a device"},
+					"scope_id":{"type":"string"}
+				},"required":["scope_type","scope_id"],"additionalProperties":false}}
 			},"required":["name"],"additionalProperties":false}`),
 		}},
 		{Type: "function", Function: FunctionDef{
@@ -329,7 +337,7 @@ func Tools() []Tool {
 			},"additionalProperties":false}`),
 		}},
 	}
-	return append(append(append(append(base, highLevelTools()...), deviceToolDefs...), autonomyToolDefs...), editToolDefs...)
+	return append(append(append(append(append(base, highLevelTools()...), deviceToolDefs...), remoteApprovalToolDefs...), autonomyToolDefs...), editToolDefs...)
 }
 
 func ToolsForPermissions(perms map[string]bool) []Tool {
@@ -352,6 +360,9 @@ func toolPermission(name string) string {
 		return models.PermJobsCreate
 	}
 	if permission, ok := deviceToolPermission(name); ok {
+		return permission
+	}
+	if permission, ok := remoteApprovalToolPermission(name); ok {
 		return permission
 	}
 	if permission, ok := autonomyToolPermission(name); ok {
@@ -428,6 +439,9 @@ func Execute(ctx context.Context, tc ToolContext, name string, args json.RawMess
 		return res
 	}
 	if res, ok := executeDeviceTool(ctx, tc, name, args); ok {
+		return res
+	}
+	if res, ok := executeRemoteApprovalTool(ctx, tc, name, args); ok {
 		return res
 	}
 	if res, ok := executeEditTool(ctx, tc, name, args); ok {
@@ -524,13 +538,16 @@ func listDevices(ctx context.Context, tc ToolContext) (any, error) {
 		Role string `json:"role"`
 		// LoggedInUser is who is logged in interactively ("" when no one),
 		// so "which machine is Maria on?" has an answer. Device data.
-		LoggedInUser string `json:"logged_in_user"`
+		LoggedInUser            string `json:"logged_in_user"`
+		RemoteApprovalRequired  *bool  `json:"remote_approval_required,omitempty"`
+		EffectiveRemoteApproval bool   `json:"effective_remote_approval"`
+		RemoteApprovalSource    string `json:"remote_approval_source,omitempty"`
 	}
 	out := make([]dev, 0, len(agents))
 	for _, a := range agents {
-		out = append(out, dev{a.ID, a.Hostname, a.OS, a.Arch, a.Status, a.SiteID, a.GroupID, a.Role, a.LoggedInUser})
+		out = append(out, dev{a.ID, a.Hostname, a.OS, a.Arch, a.Status, a.SiteID, a.GroupID, a.Role, a.LoggedInUser, a.RemoteApprovalRequired, a.EffectiveRemoteApproval, a.RemoteApprovalSource})
 	}
-	return map[string]any{"devices": out}, nil
+	return map[string]any{"devices": out, "note": untrustedNote}, nil
 }
 
 func getInventory(ctx context.Context, tc ToolContext, args json.RawMessage) (any, error) {

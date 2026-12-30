@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 import { transformSync } from 'esbuild';
+import { scopeGlobals } from './scope-tree-helpers.mjs';
 
 const rmm = await readFile(new URL('../src/screens-rmm.jsx', import.meta.url), 'utf8');
 const rmm2 = await readFile(new URL('../src/screens-rmm2.jsx', import.meta.url), 'utf8');
@@ -89,6 +90,7 @@ function taskEditorHarness(task, { scripts = [] } = {}) {
     + slice(rmm, 'function TaskEditor(', '\nwindow.AlertsScreen = AlertsScreen;') + timeoutKit;
   const h = hooks(), calls = []; let tree;
   const sandbox = {
+    ...scopeGlobals(),
     React: { createElement, Fragment: 'Fragment' },
     useState: h.useState,
     useAuth: () => ({ can: () => true }),
@@ -201,6 +203,7 @@ test('TaskEditor cannot switch on an AI proposal: that goes through its review',
 test('TaskReview renders the exact timeout for review modals and policy activation', () => {
   const src = slice(rmm, 'function TaskReview(', '\n// CheckReview shows') + timeoutKit;
   const sandbox = {
+    ...scopeGlobals(),
     React: { createElement },
     t: tUnits, cx: (...v) => v.filter(Boolean).join(' '),
     taskSchedule: () => 'Daily at 03:00 UTC',
@@ -221,6 +224,7 @@ function runScriptFormHarness() {
   const scripts = [{ id: 's-vars', name: 'Backup', shell: 'bash', body: 'restic backup', params: [], variables: ['BACKUP_KEY'] }];
   const h = hooks(), calls = []; let tree;
   const sandbox = {
+    ...scopeGlobals(),
     React: { createElement },
     useState: h.useState,
     useAuth: () => ({ can: () => true }),
@@ -288,9 +292,10 @@ function bulkDeployHarness() {
   const fleet = [{ id: 'dev-1', hostname: 'SRV-1', status: 'online', os: 'linux', site_id: 'site-1' }];
   const h = hooks(), calls = []; let tree;
   const sandbox = {
+    ...scopeGlobals(),
     React: { createElement, Fragment: 'Fragment' },
     useState: h.useState,
-    useEffect() {},
+    useEffect() {}, useMemo: (fn) => fn(),
     useAuth: () => ({ can: () => true }),
     useToast: () => ({ success() {}, error() {} }),
     useQuery: (key) => ({ data: key[0] === 'scripts-pick' ? { scripts } : { groups: [] } }),
@@ -307,7 +312,7 @@ function bulkDeployHarness() {
 
 test('BulkDeployModal sends custom timeout_sec for both text and library deployments', async () => {
   const modal = bulkDeployHarness();
-  walk((n) => n.type === 'input' && n.props.type === 'checkbox', modal.tree())[0].props.onChange();
+  walk((n) => n.type === 'ScopeTree', modal.tree())[0].props.onChange(['agent:dev-1']);
   walk((n) => n.type === 'CodeEditor', modal.tree())[0].props.onChange('echo long');
   timeoutInput(modal.tree()).props.onChange({ target: { value: '5400' } });
   modal.render();
@@ -326,7 +331,7 @@ test('BulkDeployModal sends custom timeout_sec for both text and library deploym
 
 test('BulkDeployModal keeps its submit off while the timeout is invalid', () => {
   const modal = bulkDeployHarness();
-  walk((n) => n.type === 'input' && n.props.type === 'checkbox', modal.tree())[0].props.onChange();
+  walk((n) => n.type === 'ScopeTree', modal.tree())[0].props.onChange(['agent:dev-1']);
   walk((n) => n.type === 'CodeEditor', modal.tree())[0].props.onChange('echo long');
   modal.render();
   assert.ok(!primary(modal.tree()).props.disabled);
@@ -339,6 +344,7 @@ function runOnDeviceHarness(script) {
   const src = slice(rmm2, 'function RunOnDevice(', '\n// The values a script accepts') + timeoutKit;
   const h = hooks(), calls = []; let tree;
   const sandbox = {
+    ...scopeGlobals(),
     React: { createElement },
     useState: h.useState,
     useToast: () => ({ success() {}, error() {} }),
@@ -353,7 +359,7 @@ function runOnDeviceHarness(script) {
   vm.runInContext(transformSync(src, { loader: 'jsx' }).code, sandbox);
   const render = () => { h.reset(); tree = sandbox.RunOnDevice({ script, devMap: { a1: { id: 'a1', hostname: 'SRV-1', status: 'online' } }, onClose() {}, onDone() {} }); };
   render();
-  walk((n) => n.type === 'Select', tree)[0].props.onChange({ target: { value: 'a1' } });
+  walk((n) => n.type === 'ScopeTree', tree)[0].props.onChange(['agent:a1']);
   render();
   return { calls, render, tree: () => tree };
 }
@@ -386,6 +392,7 @@ test('RunOnDevice keeps Create job off while the timeout is invalid', () => {
 test('JobCard and BatchCard display the exact timeout when awaiting approval or customized', () => {
   const src = slice(jobsSrc, 'function JobCard(', '\n/* ================================= AUDIT') + timeoutKit;
   const sandbox = {
+    ...scopeGlobals(),
     React: { createElement, Fragment: 'Fragment' },
     useState: (v) => [typeof v === 'function' ? v() : v, () => {}],
     useRef: (v) => ({ current: v }),

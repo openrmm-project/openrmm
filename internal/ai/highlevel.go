@@ -135,20 +135,23 @@ func executeHighLevel(ctx context.Context, tc ToolContext, name string, args jso
 func pkgCmd(os, pkg string, install bool) (string, string, error) {
 	switch os {
 	case "windows":
+		// Jobs run as SYSTEM, whose PATH lacks winget's per-user alias, so a
+		// bare `winget` is "not recognized".
 		if install {
-			return models.ShellPowerShell, "winget install --id " + pkg + " --silent --accept-package-agreements --accept-source-agreements", nil
+			return models.ShellPowerShell, wingetRun("install --id " + pkg + " --exact --silent --accept-package-agreements --accept-source-agreements"), nil
 		}
-		return models.ShellPowerShell, "winget uninstall --id " + pkg + " --silent", nil
+		return models.ShellPowerShell, wingetRun("uninstall --id " + pkg + " --exact --silent --accept-source-agreements"), nil
 	case "linux":
 		if install {
 			return models.ShellBash, "sudo apt-get update -qq && sudo apt-get install -y " + pkg, nil
 		}
 		return models.ShellBash, "sudo apt-get remove -y " + pkg, nil
 	case "darwin":
+		// Jobs run as root, and Homebrew refuses to run as root.
 		if install {
-			return models.ShellBash, "brew install " + pkg, nil
+			return models.ShellBash, brewRun("install " + pkg), nil
 		}
-		return models.ShellBash, "brew uninstall " + pkg, nil
+		return models.ShellBash, brewRun("uninstall " + pkg), nil
 	}
 	return "", "", fmt.Errorf("unsupported OS %q for package management", os)
 }

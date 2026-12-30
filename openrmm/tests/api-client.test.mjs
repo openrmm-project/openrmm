@@ -234,6 +234,32 @@ test('the software report exposes its manufacturer column', async () => {
   assert.match(en, /'rep\.col\.manufacturer': 'Manufacturer'/);
 });
 
+// The catalog's drill-down names the row it was opened from. "No publisher" is
+// part of that name, and the query helper every other call uses would drop it.
+test('the software catalog asks for a row by name, publisher and kind', async () => {
+  const { api, last } = await loadApi();
+
+  await api.listSoftware({ kind: 'all', scope: 'client', id: 'c1' });
+  assert.equal(last().url, 'https://console.test/api/software?kind=all&scope=client&id=c1');
+  await api.listSoftware({ kind: 'application', scope: '', id: '' });
+  assert.equal(last().url, 'https://console.test/api/software?kind=application');
+  await api.listSoftware();
+  assert.equal(last().url, 'https://console.test/api/software');
+  assert.equal(last().method, 'GET');
+
+  await api.softwareInstalls({ name: 'Notepad++ (64-bit x64)', publisher: 'Notepad++ Team', kind: 'application', scope: 'site', id: 's1' });
+  const named = new URL(last().url);
+  assert.equal(named.pathname, '/api/software/installs');
+  assert.deepEqual([...named.searchParams], [['kind', 'application'], ['scope', 'site'], ['id', 's1'], ['name', 'Notepad++ (64-bit x64)'], ['publisher', 'Notepad++ Team']]);
+
+  // An empty publisher is sent: it asks for the entries that report none.
+  await api.softwareInstalls({ name: '7-Zip', publisher: '', kind: 'application' });
+  assert.equal(last().url, 'https://console.test/api/software/installs?kind=application&name=7-Zip&publisher=');
+  // No publisher at all asks for the name under any publisher.
+  await api.softwareInstalls({ name: '7-Zip' });
+  assert.equal(last().url, 'https://console.test/api/software/installs?name=7-Zip');
+});
+
 // An AI proposal is a row nobody has reviewed: created disabled and stamped with
 // its author. The console has to mark it, because a proposal that looks like
 // ordinary configuration is a proposal nobody will review.

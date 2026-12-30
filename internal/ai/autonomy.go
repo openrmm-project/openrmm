@@ -43,7 +43,7 @@ var toolRiskClass = map[string]string{
 	"fleet_summary": ClassConsoleRead, "list_patches": ClassConsoleRead, "inventory_report": ClassConsoleRead,
 	"export_inventory": ClassConsoleRead, "list_tasks": ClassConsoleRead, "list_checks": ClassConsoleRead, "list_script_variables": ClassConsoleRead,
 	"list_policies": ClassConsoleRead, "list_patch_policies": ClassConsoleRead, "query_audit": ClassConsoleRead, "export_audit": ClassConsoleRead,
-	"list_org": ClassConsoleRead, "list_preapproved_actions": ClassConsoleRead,
+	"list_org": ClassConsoleRead, "list_preapproved_actions": ClassConsoleRead, "software_catalog": ClassConsoleRead,
 
 	"query_device":           ClassDeviceQuery,
 	"run_preapproved_action": ClassPreapproved,

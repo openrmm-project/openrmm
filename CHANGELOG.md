@@ -6,6 +6,12 @@ tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A finished job is not run a second time.** An agent can answer before the
+  server has recorded the job as sent. The late record then replaced the result's
+  status, and the job was sent again, and run again, when the device reconnected.
+
 ## [0.15.1] - 2026-12-26
 
 ### Fixed

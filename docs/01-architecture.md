@@ -73,7 +73,8 @@ internal/
 - The server keeps a per-agent outbound channel in `hub`. Jobs and remote-start
   requests are **pushed** to online agents.
 - If an agent is offline, approved jobs stay `pending` and are delivered when it
-  reconnects (`DispatchPending`).
+  reconnects (`DispatchPending`). A job already `sent` is sent again then, in
+  case the first copy was lost; one that has finished stays finished.
 - Heartbeats (20s) keep `last_seen`/status fresh; the read deadline (90s) plus
   WebSocket pings detect dead links.
 

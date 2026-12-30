@@ -26,7 +26,7 @@ type Store interface {
 	GetAgent(ctx context.Context, id string) (*models.Agent, error)
 	CreateJob(ctx context.Context, j *models.Job) (*models.Job, error)
 	GetJob(ctx context.Context, id string) (*models.Job, error)
-	SetJobStatus(ctx context.Context, id, status string, approvedBy *string) error
+	MarkJobSent(ctx context.Context, id string) error
 	TransitionJobStatus(ctx context.Context, id, from, to string, actor *string) (bool, error)
 	SetJobResult(ctx context.Context, id, status string, exitCode int, stdout, stderr string) error
 	ListDispatchableJobs(ctx context.Context, agentID string) ([]models.Job, error)
@@ -346,7 +346,7 @@ func (s *Service) StartAutonomous(ctx context.Context, j *models.Job, basis, rel
 			"the device was offline: an action that runs without approval does not wait for it to come back")
 		return s.store.GetJob(ctx, created.ID)
 	}
-	_ = s.store.SetJobStatus(ctx, created.ID, models.JobSent, nil)
+	_ = s.store.MarkJobSent(ctx, created.ID)
 	return s.store.GetJob(ctx, created.ID)
 }
 
@@ -963,7 +963,7 @@ func (s *Service) dispatch(ctx context.Context, j *models.Job) {
 		return
 	}
 	if sent {
-		_ = s.store.SetJobStatus(ctx, j.ID, models.JobSent, nil)
+		_ = s.store.MarkJobSent(ctx, j.ID)
 	}
 	// If offline, the job stays 'pending' and is delivered by DispatchPending
 	// when the agent reconnects.
